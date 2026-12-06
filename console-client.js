@@ -276,7 +276,7 @@ async function createClientConsole(options = {}) {
         started.push({
           name: target.name,
           localPort: target.localPort,
-          mcpUrl: `http://127.0.0.1:${target.localPort}/mcp`,
+          url: `http://127.0.0.1:${target.localPort}`,
           session,
           everMuxActive: false,
           probingDrop: false
@@ -366,7 +366,7 @@ async function createClientConsole(options = {}) {
         const tunnels = await Promise.all(activeTunnels.map(async (t) => ({
           name: t.name,
           localPort: t.localPort,
-          mcpUrl: t.mcpUrl,
+          url: t.url,
           muxActive: t.session.muxActive,
           activeConnections: t.session.activeConnections,
           listening: await probeTcpPort(t.localPort)
@@ -437,7 +437,7 @@ async function createClientConsole(options = {}) {
           tunnels: activeTunnels.map((t) => ({
             name: t.name,
             localPort: t.localPort,
-            mcpUrl: t.mcpUrl
+            url: t.url
           }))
         });
         return;

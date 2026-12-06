@@ -2,12 +2,13 @@
 'use strict';
 
 /**
- * p2pbeam - P2P MCP tunnel CLI & Pairing Consoles.
+ * p2pbeam - Direct P2P File Sharing CLI & Web Consoles (zero Cloud, zero Tailscale).
  *
- *   node cli.js console   [--port 18889] [--state-dir ~/.p2pbeam]
+ *   node cli.js share     [dir] [--readonly|--upload|--full] [--name <label>] [--ttl 30m]
+ *   node cli.js console   [--host 127.0.0.1] [--port 18889] [--state-dir ~/.p2pbeam]
  *   node cli.js client-ui [--port 18888] [--state-dir ~/.p2pbeam]
- *   node cli.js setup     [--root <dir>] [--port 8787] [--password <pw>] [--dry-run]
- *   node cli.js pair      BEAM1.xxxxx | --from-file <path> [--passphrase <pw>] [--port 18790] [--dry-run]
+ *   node cli.js qr        <BEAM1.xxx|B2.xxx|URL> [--open]
+ *   node cli.js pair      <BEAM1.xxx|B2.xxx> | --from-file <path> [--passphrase <pw>] [--port 18894] [--dry-run]
  *   node cli.js doctor
  */
 
@@ -20,6 +21,7 @@ const {
   TARGET_RE,
   SECRET_RE,
   encodePair,
+  encodeCompactPair,
   decodePair,
   decryptPairBundle,
   isEncryptedPairInput,
@@ -35,7 +37,6 @@ const {
 const { createClientConsole } = require('./console-client');
 const { startQuickShare } = require('./lib/share');
 
-const MCP_CONFIG = path.join(os.homedir(), '.p2pbeam', 'config.json');
 const P2PGATE_DIR = path.join(os.homedir(), '.p2pgate');
 const P2PGATE_SERVER = path.join(P2PGATE_DIR, 'config.json');
 const P2PGATE_CLIENT = path.join(P2PGATE_DIR, 'client.json');
@@ -86,14 +87,6 @@ function writeJsonPrivate(file, value) {
   fs.renameSync(tmp, file);
 }
 
-function upsertTarget(serverCfg, name, port) {
-  const next = Object.assign({}, serverCfg);
-  const targets = Object.assign({}, next.targets || {});
-  targets[name] = Object.assign({}, targets[name] || {}, { port });
-  next.targets = targets;
-  return next;
-}
-
 function buildClientConfig(pair, localPort) {
   return {
     mode: 'client',
@@ -135,101 +128,6 @@ function portAnswers(port) {
   });
 }
 
-async function cmdSetup(args) {
-  const root = path.resolve(args.root || path.join(os.homedir(), 'work'));
-  const port = Number(args.port || 8787);
-  const target = String(args.target || 'mcp');
-  const dry = !!args['dry-run'];
-
-  head('p2pbeam setup');
-  info('root   : ' + root);
-  info('mcp    : 127.0.0.1:' + port);
-  info('target : ' + target + ' (p2pgate)');
-
-  if (!dry) fs.mkdirSync(root, { recursive: true });
-  step('workspace ' + (dry ? 'would be created' : 'ready'));
-
-  const mcpCfg = {
-    root,
-    host: '127.0.0.1',
-    port,
-    token: null,
-    auditPath: path.join(os.homedir(), '.p2pbeam', 'audit.jsonl'),
-    jobs: {
-      'git-status': { cmd: 'git', args: ['status', '--short'], timeoutMs: 30000 },
-      'node-version': { cmd: 'node', args: ['-v'], timeoutMs: 15000 }
-    }
-  };
-  if (!dry) writeJsonPrivate(MCP_CONFIG, mcpCfg);
-  step('mcp config ' + (dry ? '-> ' + MCP_CONFIG : 'written (600)'));
-
-  const serverCfg = readJson(P2PGATE_SERVER, null);
-  if (!serverCfg) {
-    fail('no p2pgate server config at ' + P2PGATE_SERVER);
-    info('run `p2pgate server` once (it generates config + masterSecret) then re-run setup');
-    return 2;
-  }
-  const withTarget = upsertTarget(serverCfg, target, port);
-  const changed = JSON.stringify(withTarget.targets) !== JSON.stringify(serverCfg.targets);
-  if (changed) {
-    if (!dry) writeJsonPrivate(P2PGATE_SERVER, withTarget);
-    step('p2pgate target "' + target + '" -> 127.0.0.1:' + port + (dry ? ' (dry run)' : ' added'));
-  } else {
-    step('p2pgate target "' + target + '" already points at :' + port);
-  }
-
-  if (!SECRET_RE.test(String(serverCfg.masterSecret || ''))) {
-    fail('p2pgate config has no usable masterSecret');
-    return 2;
-  }
-
-  let pairPassword = args.password ? String(args.password) : null;
-  if (!pairPassword && !args['no-password']) {
-    const bridge = require('./lib/p2pgate-bridge');
-    pairPassword = bridge.quickstart.generateConnectionPassword();
-    if (!dry) {
-      const verifier = await bridge.cryptoUtils.deriveScramVerifier(pairPassword);
-      const updatedCfg = Object.assign({}, withTarget, {
-        authMode: 'password',
-        verificationMode: withTarget.verificationMode || 'hybrid',
-        authPin: { enabled: true, unattended: bridge.cryptoUtils.serializeScramVerifier(verifier) }
-      });
-      writeJsonPrivate(P2PGATE_SERVER, updatedCfg);
-      step('one-step SCRAM password configured in ' + P2PGATE_SERVER);
-    } else {
-      step('would configure one-step SCRAM password in ' + P2PGATE_SERVER);
-    }
-  } else if (args['no-password']) {
-    warn('--no-password set: new devices must be enrolled in trusted_devices');
-  }
-
-  const pair = encodePair({
-    masterSecret: serverCfg.masterSecret,
-    password: pairPassword || undefined,
-    target,
-    localPort: Number(args['pair-port'] || 18790),
-    name: os.hostname()
-  });
-
-  head('next: keep both processes alive');
-  info('mcp    : node ' + path.join(__dirname, 'server.js') + ' --config ' + MCP_CONFIG);
-  info('p2pgate: p2pgate server --config ' + P2PGATE_SERVER);
-
-  const pairOut = args['pair-out'] ? path.resolve(args['pair-out']) : null;
-  if (pairOut) {
-    fs.mkdirSync(path.dirname(pairOut), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(pairOut, pair + '\n', { mode: 0o600 });
-    step('pairing string written to ' + pairOut + ' (600)');
-    info('copy it to the other machine, pair there, then delete it');
-  } else {
-    head('pairing string (shown once, treat it like a password)');
-    out(pair);
-    head('on the other machine');
-    out('  node ' + path.join(__dirname, 'cli.js') + ' pair ' + pair.slice(0, 12) + '…');
-  }
-  return 0;
-}
-
 async function cmdPair(args) {
   let blob = args._[1];
   if (!blob && args['from-file']) {
@@ -237,7 +135,7 @@ async function cmdPair(args) {
     catch (e) { fail('cannot read pairing file: ' + e.message); return 2; }
   }
   const dry = !!args['dry-run'];
-  if (!blob) { fail('usage: pair BEAM1.xxxxx | --from-file <path> [--passphrase <pw>] [--port 18790]'); return 2; }
+  if (!blob) { fail('usage: pair <BEAM1.xxx|B2.xxx> | --from-file <path> [--passphrase <pw>] [--port 18894]'); return 2; }
 
   const typedPassword = args.password ? String(args.password) : null;
 
@@ -252,7 +150,7 @@ async function cmdPair(args) {
     return 2;
   }
 
-  const localPort = Number(args.port || pair.localPort);
+  const localPort = Number(args.port || pair.localPort || 18894);
   step('target "' + pair.target + '" from ' + (pair.name || 'an unnamed machine'));
   const effectivePassword = typedPassword || pair.password;
   if (effectivePassword) info('password provided (challenge answered automatically)');
@@ -304,8 +202,8 @@ async function cmdPair(args) {
 
   const health = await httpHealth(localPort);
   if (health.ok) {
-    head('MCP endpoint for your agent');
-    out('  http://127.0.0.1:' + localPort + '/mcp');
+    head('File Share ready (loopback)');
+    out('  http://127.0.0.1:' + localPort + '/');
     return 0;
   }
 
@@ -315,10 +213,6 @@ async function cmdPair(args) {
 
 async function cmdDoctor(args) {
   head('p2pbeam doctor');
-  const mcp = readJson(MCP_CONFIG, null);
-  if (mcp) step('mcp config: ' + MCP_CONFIG + ' (root ' + mcp.root + ')');
-  else warn('no mcp config at ' + MCP_CONFIG + ' - run setup');
-
   const server = readJson(P2PGATE_SERVER, null);
   if (server && server.targets) step('p2pgate targets: ' + Object.keys(server.targets).join(', '));
   else warn('no p2pgate server config at ' + P2PGATE_SERVER);
@@ -348,11 +242,6 @@ async function cmdDoctor(args) {
   if (version.ok) step(version.stdout.split('\n')[0]);
   else warn('cannot run ' + p2p.display + ' --version');
 
-  if (mcp) {
-    const up = await portAnswers(Number(mcp.port));
-    if (up) step('mcp server answering on 127.0.0.1:' + mcp.port);
-    else warn('mcp server not answering on 127.0.0.1:' + mcp.port + ' — run `node server.js` or start Lite MCP from Console');
-  }
   return 0;
 }
 
@@ -504,7 +393,7 @@ async function cmdClientUi(args) {
   return 0;
 }
 
-const HELP = `p2pbeam - P2P MCP tunnel & pairing consoles
+const HELP = `p2pbeam - Direct P2P File Sharing (zero Cloud, zero Tailscale)
 
   node cli.js share     [dir] [--readonly|--upload|--full] [--name <label>] [--ttl 30m]
                         [--ephemeral|--persist] [--state-dir <dir>] [--passphrase <pw>]
@@ -514,20 +403,17 @@ const HELP = `p2pbeam - P2P MCP tunnel & pairing consoles
   node cli.js console   [--host 127.0.0.1] [--port 18889] [--state-dir ~/.p2pbeam]
                         [--token <secret>] [--name <label>] [--auto-start]
                         [--share-dir <dir>] [--access-mode readonly|upload|full]
-                        [--files-only] [--print-pairing] [--allowed-hosts <csv>] [--open]
-      server side: loopback or LAN/headless Console UI for p2pgate + file share + devices
+                        [--print-pairing] [--allowed-hosts <csv>] [--open]
+      server side: Web Console UI for File Share, pairing & device security
 
   node cli.js client-ui [--port 18888] [--state-dir ~/.p2pbeam] [--open]
-      client side: loopback Console UI to pair (BEAM1/.p2pbeam/QR) & open 127.0.0.1:<port>/mcp
+      client side: loopback Console UI to pair (B2/BEAM1/.p2pbeam/QR) & browse shared files
 
-  node cli.js qr        <BEAM1.xxx|URL> [--open]
+  node cli.js qr        <B2.xxx|BEAM1.xxx|URL> [--open]
       render QR code in terminal (and open with termux-open on Android if --open)
 
-  node cli.js setup [--root <dir>] [--port 8787] [--password <pw>] [--dry-run]
-      server side: workspace + mcp config + p2pgate target, then prints a pairing string
-
-  node cli.js pair BEAM1.xxxxx | --from-file <path> [--passphrase <pw>] [--port 18790] [--dry-run]
-      client side: writes the p2pgate client config, starts the mux listener, prints the MCP URL
+  node cli.js pair      <B2.xxx|BEAM1.xxx> | --from-file <path> [--passphrase <pw>] [--port 18894] [--dry-run]
+      client side: writes the p2pgate client config, starts the tunnel, prints local File Share URL
 
   node cli.js doctor
       what is configured and what is answering on this machine
@@ -541,7 +427,6 @@ async function main() {
   if (cmd === 'console') return cmdConsole(args);
   if (cmd === 'client-ui') return cmdClientUi(args);
   if (cmd === 'qr') return cmdQr(args);
-  if (cmd === 'setup') return cmdSetup(args);
   if (cmd === 'pair') return cmdPair(args);
   if (cmd === 'doctor') return cmdDoctor(args);
   fail(`unknown command: ${cmd}`);
@@ -549,7 +434,7 @@ async function main() {
   return 2;
 }
 
-module.exports = { encodePair, decodePair, upsertTarget, buildClientConfig, TARGET_RE, SECRET_RE };
+module.exports = { encodePair, encodeCompactPair, decodePair, buildClientConfig, TARGET_RE, SECRET_RE };
 
 if (require.main === module) {
   main().then((code) => process.exit(code)).catch((e) => { fail(e.message); process.exit(1); });

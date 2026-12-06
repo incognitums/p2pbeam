@@ -33,7 +33,7 @@ New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage 'node_module
 
 Copy-Item -LiteralPath $nodeExe -Destination (Join-Path $stage 'node.exe') -Force
 
-foreach ($item in @('cli.js', 'server.js', 'console-server.js', 'console-client.js', 'package.json', 'README.md', 'config.example.json')) {
+foreach ($item in @('cli.js', 'console-server.js', 'console-client.js', 'package.json', 'README.md')) {
     $src = Join-Path $root $item
     if (Test-Path $src) { Copy-Item -LiteralPath $src -Destination $stage -Force }
 }

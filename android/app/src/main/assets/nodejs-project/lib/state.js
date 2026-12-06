@@ -1,16 +1,15 @@
 'use strict';
 
 /**
- * Isolated state store for p2pbeam (~/.p2pbeam or --state-dir).
- * Keeps its own p2pgate server/client configs & trusted_devices so testing
- * or running alongside existing Tailscale/winhelm services never conflicts.
+ * Isolated File-Only state store for p2pbeam (~/.p2pbeam or --state-dir).
+ * Keeps its own p2pgate server config & trusted_devices cleanly isolated.
  */
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const bridge = require('./p2pgate-bridge');
-const { normalizeTargetList, buildP2pGateTargetsMap } = require('./targets');
+const { validateTargetEntry, buildP2pGateTargetsMap } = require('./targets');
 
 function defaultStateDir() {
   return path.join(os.homedir(), '.p2pbeam');
@@ -67,6 +66,21 @@ function readRecentLogs(stateDir, limit = 120) {
   }
 }
 
+function buildFilesTarget(fileShareCfg) {
+  const fsPort = Number((fileShareCfg && fileShareCfg.port) || 18894);
+  const validPort = Number.isInteger(fsPort) && fsPort >= 1024 && fsPort <= 65535 ? fsPort : 18894;
+  return validateTargetEntry({
+    name: 'files',
+    label: 'p2pbeam File Share',
+    host: '127.0.0.1',
+    port: validPort,
+    clientPort: validPort,
+    enabled: true,
+    healthPath: '/health',
+    authHint: 'Direct P2P File Share'
+  });
+}
+
 async function ensureServerState(stateDir = defaultStateDir()) {
   const dir = path.resolve(stateDir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -74,15 +88,14 @@ async function ensureServerState(stateDir = defaultStateDir()) {
   const consoleCfgPath = path.join(dir, 'console.json');
   const gateCfgPath = path.join(dir, 'p2pgate-server.json');
   const trustedPath = path.join(dir, 'trusted_devices');
-  const mcpCfgPath = path.join(dir, 'config.json');
 
   let consoleCfg = readJson(consoleCfgPath, null);
   let gateCfg = readJson(gateCfgPath, null);
 
   if (!gateCfg || typeof gateCfg.masterSecret !== 'string') {
     const generated = await bridge.quickstart.createServerPasswordConfig({
-      targetPort: 18790,
-      localPort: 18790
+      targetPort: 18894,
+      localPort: 18894
     });
     gateCfg = generated.config;
     gateCfg.trustedDevicesFile = trustedPath;
@@ -94,8 +107,7 @@ async function ensureServerState(stateDir = defaultStateDir()) {
     if (!consoleCfg) {
       consoleCfg = {
         consolePort: 18889,
-        connectionPassword: generated.password,
-        targets: normalizeTargetList()
+        connectionPassword: generated.password
       };
     } else if (!consoleCfg.connectionPassword) {
       consoleCfg.connectionPassword = generated.password;
@@ -105,33 +117,52 @@ async function ensureServerState(stateDir = defaultStateDir()) {
   if (!consoleCfg) {
     consoleCfg = {
       consolePort: 18889,
-      connectionPassword: null,
-      targets: normalizeTargetList()
+      connectionPassword: null
     };
   }
 
-  consoleCfg.targets = normalizeTargetList(consoleCfg.targets);
+  if (!consoleCfg.fileShare) {
+    const defaultShare = path.join(os.homedir(), 'beam-share');
+    consoleCfg.fileShare = {
+      port: 18894,
+      shareDir: defaultShare,
+      inboxDir: defaultShare,
+      inboxEnabled: true,
+      accessMode: 'upload',
+      maxFileMb: 4096,
+      dailyQuotaMb: 20480
+    };
+  }
+
+  if (consoleCfg.bridges !== undefined) {
+    delete consoleCfg.bridges;
+  }
+
+  // Migrate/lock targets cleanly to the single File Share target
+  consoleCfg.targets = [buildFilesTarget(consoleCfg.fileShare)];
+
   if (!fs.existsSync(trustedPath)) {
     fs.writeFileSync(trustedPath, '# p2pbeam trusted_devices\n', { mode: 0o600 });
   }
 
-  // Sync enabled targets into p2pgate-server.json
   const targetsMap = buildP2pGateTargetsMap(consoleCfg.targets);
-  const enabledNames = Object.keys(targetsMap);
   gateCfg.targets = targetsMap;
-  gateCfg.defaultTarget = enabledNames[0] || 'winhelm';
+  gateCfg.defaultTarget = 'files';
+  gateCfg.targetPort = consoleCfg.targets[0].port;
   gateCfg.trustedDevicesFile = trustedPath;
   gateCfg.verificationMode = gateCfg.verificationMode || 'hybrid';
 
   writeJsonPrivate(consoleCfgPath, consoleCfg);
   writeJsonPrivate(gateCfgPath, gateCfg);
 
+  const auditLogPath = (gateCfg.auditLog && gateCfg.auditLog.path) || path.join(dir, 'p2pgate-audit.jsonl');
+
   return {
     stateDir: dir,
     consoleCfgPath,
     gateCfgPath,
     trustedPath,
-    mcpCfgPath,
+    auditLogPath,
     consoleCfg,
     gateCfg
   };
@@ -143,7 +174,9 @@ async function rotateConnectionPassword(stateDir = defaultStateDir()) {
   const verifier = await bridge.cryptoUtils.deriveScramVerifier(password);
 
   state.consoleCfg.connectionPassword = password;
-  state.gateCfg.authMode = 'password';
+  if (state.gateCfg.authMode !== 'registry') {
+    state.gateCfg.authMode = 'password';
+  }
   state.gateCfg.authPin = {
     enabled: true,
     unattended: bridge.cryptoUtils.serializeScramVerifier(verifier)
@@ -154,23 +187,6 @@ async function rotateConnectionPassword(stateDir = defaultStateDir()) {
   return { password, state };
 }
 
-function readWinHelmToken() {
-  const candidates = [
-    process.env.WINHELM_AUTH_TOKEN,
-    path.join(os.homedir(), '.winhelm', 'auth-token')
-  ].filter(Boolean);
-  for (const c of candidates) {
-    if (c === process.env.WINHELM_AUTH_TOKEN) return String(c).trim();
-    try {
-      const t = fs.readFileSync(c, 'utf8').trim();
-      if (t) return t;
-    } catch {
-      // Ignore.
-    }
-  }
-  return null;
-}
-
 module.exports = {
   defaultStateDir,
   writeJsonPrivate,
@@ -178,6 +194,5 @@ module.exports = {
   appendLog,
   readRecentLogs,
   ensureServerState,
-  rotateConnectionPassword,
-  readWinHelmToken
+  rotateConnectionPassword
 };

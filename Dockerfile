@@ -13,7 +13,7 @@ ENV NODE_ENV=production \
     P2PBEAM_PRINT_PAIRING=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates gosu \
+    && apt-get install -y --no-install-recommends ca-certificates gosu tini \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -22,7 +22,7 @@ COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund \
     && npm cache clean --force
 
-COPY cli.js server.js console-server.js console-client.js config.example.json ./
+COPY cli.js console-server.js console-client.js ./
 COPY lib ./lib
 COPY ui ./ui
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
@@ -37,5 +37,5 @@ EXPOSE 18889 18894
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.P2PBEAM_CONSOLE_PORT || 18889) + '/healthz').then((r) => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"
 
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "cli.js", "console"]

@@ -56,7 +56,7 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
 
   <section class="card">
     <h2>Pair &amp; Connect</h2>
-    <textarea id="pair-input" rows="3" class="mono" placeholder="Paste BEAM1.xxxx, BEAM1E.xxxx, or .p2pbeam JSON"></textarea>
+    <textarea id="pair-input" rows="3" class="mono" placeholder="Paste B2.xxxx, BEAM1.xxxx, BEAM1E.xxxx, or .p2pbeam JSON"></textarea>
     <div style="display:grid;gap:.5rem;grid-template-columns:1fr 1fr;margin-top:.5rem">
       <input id="passphrase" type="password" placeholder="Bundle passphrase (if encrypted)">
       <input id="file-input" type="file" accept=".p2pbeam,.json,.txt">
@@ -79,21 +79,8 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
   </section>
 
   <section class="card" id="tunnels-card">
-    <h2>Local MCP Endpoints (127.0.0.1)</h2>
+    <h2>Connected File Share (127.0.0.1)</h2>
     <div id="tunnels-list" class="muted">Not connected.</div>
-    <div id="mcp-snippet-wrap" class="hidden" style="margin-top:.75rem">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.4rem;flex-wrap:wrap">
-        <div class="muted">IDE Config Snippet:</div>
-        <div class="actions" style="margin:0">
-          <button class="ide-tab" data-ide="agy" style="padding:.25rem .6rem;font-size:.8rem">agy</button>
-          <button class="ide-tab ghost" data-ide="claude" style="padding:.25rem .6rem;font-size:.8rem">Claude</button>
-          <button class="ide-tab ghost" data-ide="cursor" style="padding:.25rem .6rem;font-size:.8rem">Cursor</button>
-          <button class="ide-tab ghost" data-ide="codex" style="padding:.25rem .6rem;font-size:.8rem">Codex</button>
-        </div>
-      </div>
-      <pre id="mcp-snippet"></pre>
-      <div class="actions"><button id="copy-snippet" class="ghost">Copy Snippet</button></div>
-    </div>
   </section>
 
   <section class="card">
@@ -106,36 +93,8 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
 'use strict';
 const KEY = 'p2pbeam.client.token';
 let token = null;
-let activeIde = 'agy';
-let lastTunnels = [];
 
 function el(id) { return document.getElementById(id); }
-
-function buildIdeSnippet(ide, tunnels) {
-  if (!tunnels || !tunnels.length) return '';
-  if (ide === 'codex') {
-    return tunnels.map((t) => `[mcp_servers.${t.name}]\nurl = "${t.mcpUrl}"`).join('\n\n');
-  }
-  const mcpServers = {};
-  for (const t of tunnels) {
-    if (ide === 'claude') mcpServers[t.name] = { type: 'streamable-http', url: t.mcpUrl };
-    else if (ide === 'cursor') mcpServers[t.name] = { url: t.mcpUrl };
-    else mcpServers[t.name] = { serverUrl: t.mcpUrl };
-  }
-  return JSON.stringify({ mcpServers }, null, 2);
-}
-
-function renderIdeSnippet() {
-  el('mcp-snippet').textContent = buildIdeSnippet(activeIde, lastTunnels);
-}
-
-document.querySelectorAll('.ide-tab').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    activeIde = btn.dataset.ide;
-    document.querySelectorAll('.ide-tab').forEach((b) => b.classList.toggle('ghost', b !== btn));
-    renderIdeSnippet();
-  });
-});
 
 function readHashToken() {
   const m = location.hash.match(/[#&]t=([0-9a-f]{16,128})/);
@@ -165,33 +124,31 @@ async function refresh() {
   el('btn-disconnect').classList.toggle('hidden', s.tunnels.length === 0);
 
   const wrap = el('tunnels-list');
-  lastTunnels = s.tunnels || [];
-  if (!lastTunnels.length) {
+  const tunnels = s.tunnels || [];
+  if (!tunnels.length) {
     wrap.textContent = 'Not connected.';
-    el('mcp-snippet-wrap').classList.add('hidden');
   } else {
     wrap.innerHTML = '';
-    for (const t of lastTunnels) {
+    for (const t of tunnels) {
+      const url = t.url || ('http://127.0.0.1:' + t.localPort);
       const row = document.createElement('div');
       row.className = 'row';
       row.innerHTML = `
         <div>
           <div><b>${t.name}</b> <span class="pill ${t.listening ? 'ok' : 'err'}">${t.listening ? 'listening' : 'down'}</span></div>
-          <div class="mono muted">${t.mcpUrl}</div>
+          <div class="mono muted">${url}</div>
         </div>
         <div class="actions" style="margin:0">
-          ${t.name === 'files' ? `<a href="http://127.0.0.1:${t.localPort}/" target="_blank" rel="noopener" style="background:#10b981;color:#042f2e;font-weight:700;padding:.45rem .8rem;border-radius:9px;text-decoration:none">Open Files</a>` : ''}
+          <a href="${url}/" target="_blank" rel="noopener" style="background:#10b981;color:#042f2e;font-weight:700;padding:.45rem .8rem;border-radius:9px;text-decoration:none">Open Files</a>
           <button class="ghost">Copy URL</button>
         </div>
       `;
       row.querySelector('button').addEventListener('click', async () => {
-        await navigator.clipboard.writeText(t.mcpUrl);
-        el('pair-msg').textContent = 'Copied ' + t.mcpUrl;
+        await navigator.clipboard.writeText(url);
+        el('pair-msg').textContent = 'Copied ' + url;
       });
       wrap.appendChild(row);
     }
-    renderIdeSnippet();
-    el('mcp-snippet-wrap').classList.remove('hidden');
   }
 
   el('logs-box').textContent = s.logs && s.logs.length ? s.logs.join('\n') : 'No logs yet.';
@@ -241,11 +198,6 @@ el('token-save').addEventListener('click', async () => {
 el('copy-pubkey').addEventListener('click', async () => {
   await navigator.clipboard.writeText(el('pubkey').textContent);
   el('pair-msg').textContent = 'Public key copied.';
-});
-
-el('copy-snippet').addEventListener('click', async () => {
-  await navigator.clipboard.writeText(el('mcp-snippet').textContent);
-  el('pair-msg').textContent = 'mcp_config.json snippet copied.';
 });
 
 async function previewPairingInput() {

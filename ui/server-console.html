@@ -84,20 +84,18 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
       <div class="brand-icon">P2P</div>
       <div>
         <div class="brand-title">p2pbeam Console</div>
-        <div class="brand-sub">Loopback P2P Tunnel</div>
+        <div class="brand-sub">Direct P2P File Share</div>
       </div>
     </div>
     <nav class="nav">
-      <button class="nav-btn active" data-tab="setup"><span>Setup &amp; Connect</span></button>
-      <button class="nav-btn" data-tab="fileshare"><span>File Share</span><span class="pill" id="nav-fs-pill">Off</span></button>
+      <button class="nav-btn active" data-tab="fileshare"><span>File Share</span><span class="pill" id="nav-fs-pill">Off</span></button>
       <button class="nav-btn" data-tab="pairing"><span>Pairing &amp; QR</span></button>
-      <button class="nav-btn" data-tab="targets"><span>Targets Allowlist</span><span class="pill" id="nav-target-count">0</span></button>
       <button class="nav-btn" data-tab="devices"><span>Clients &amp; Security</span><span class="pill" id="nav-dev-count">0 online</span></button>
       <button class="nav-btn" data-tab="logs"><span>Live Logs</span></button>
     </nav>
     <div class="side-foot">
       <div class="stat-line"><span><span class="dot" id="dot-gate"></span>p2pgate</span><span id="lbl-gate">Stopped</span></div>
-      <div class="stat-line"><span><span class="dot" id="dot-lite"></span>Lite MCP</span><span id="lbl-lite">Stopped</span></div>
+      <div class="stat-line"><span><span class="dot" id="dot-fs"></span>File Share</span><span id="lbl-fs">Stopped</span></div>
       <div class="stat-line"><span><span class="dot ok"></span>Console</span><span id="lbl-host">127.0.0.1</span></div>
       <button id="side-toggle-gate" class="green" style="width:100%;margin-top:.25rem">Start Tunnel</button>
     </div>
@@ -105,7 +103,7 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
 
   <div class="main">
     <header class="topbar">
-      <h1 id="page-title">Setup &amp; Connect</h1>
+      <h1 id="page-title">File Share</h1>
       <div class="actions">
         <span class="pill" id="top-state-pill">checking…</span>
         <button id="top-restart" class="ghost">Restart Tunnel</button>
@@ -117,54 +115,58 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
         Configuration changed — click <b>Restart Tunnel</b> to apply changes.
       </div>
 
-      <!-- TAB: SETUP -->
-      <section id="tab-setup">
+      <!-- TAB: FILE SHARE -->
+      <section id="tab-fileshare">
         <div class="two-col">
           <div>
             <div class="card">
-              <h2>Tunnel &amp; Local Services</h2>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.75rem">
+                <h2 style="margin:0">Two-Way File Share</h2>
+                <span class="pill" id="fs-status-pill">Stopped</span>
+              </div>
+              <div style="display:grid;gap:.6rem">
+                <label class="muted">Shared Folder (Download &amp; Upload) <input id="fs-share-dir" placeholder="e.g. D:\beam-share"></label>
+                <label class="muted">Access Mode
+                  <select id="fs-access-mode">
+                    <option value="readonly">Read-Only (Download only)</option>
+                    <option value="upload">Read + Upload (Download, Upload &amp; New Folder)</option>
+                    <option value="full">Full File Manager (Upload, New Folder, Rename &amp; Delete)</option>
+                  </select>
+                </label>
+                <div style="display:flex;gap:.6rem">
+                  <label class="muted" style="flex:1">Max File (MB, 0=Unlimited) <input id="fs-max-mb" type="number" min="0" value="4096"></label>
+                  <label class="muted" style="flex:1">Daily Quota (MB, 0=Unlimited) <input id="fs-quota-mb" type="number" min="0" value="20480"></label>
+                </div>
+                <div class="actions" style="margin-top:.3rem">
+                  <button id="fs-start" class="green">Start File Share</button>
+                  <button id="fs-stop" class="danger">Stop / Revoke</button>
+                </div>
+                <div id="fs-msg" class="muted"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>P2P Tunnel (p2pgate)</h2>
               <div class="row">
                 <div>
-                  <div><b>p2pgate P2P Tunnel</b></div>
-                  <div class="muted">Headless SCRAM + trusted_devices (no Tailscale)</div>
+                  <div><b>Direct P2P File Tunnel</b></div>
+                  <div class="muted">Headless SCRAM + trusted_devices (no Cloud, no port-forwarding)</div>
                 </div>
                 <div class="actions">
                   <button id="gate-start">Start</button>
                   <button id="gate-stop" class="danger">Stop</button>
                 </div>
               </div>
-              <div class="row">
-                <div style="flex:1;min-width:0">
-                  <div><b>p2pbeam Lite Server (6 tools)</b></div>
-                  <div class="muted" id="lite-root-line">127.0.0.1:8787 workspace MCP</div>
-                  <div id="lite-ws-box" class="hidden" style="display:flex;gap:.4rem;align-items:center;margin-top:.45rem;flex-wrap:wrap">
-                    <input id="lite-ws-input" placeholder="e.g. D:\work" style="flex:1;min-width:180px;padding:.3rem .5rem">
-                    <button id="lite-ws-save" style="padding:.32rem .65rem">Save</button>
-                    <button id="lite-ws-cancel" class="ghost" style="padding:.32rem .65rem">Cancel</button>
-                  </div>
-                </div>
-                <div class="actions">
-                  <button id="lite-ws-edit" class="ghost">Workspace</button>
-                  <button id="lite-start">Start</button>
-                  <button id="lite-stop" class="danger">Stop</button>
-                </div>
-              </div>
-              <div class="row">
-                <div>
-                  <div><b>WinHelm Bearer Token</b></div>
-                  <div class="muted">Client/IDE sends Authorization header directly</div>
-                </div>
-                <button id="copy-winhelm-token" class="ghost">Copy Token</button>
-              </div>
-              <div id="service-msg" class="muted" style="margin-top:.5rem"></div>
             </div>
+          </div>
 
+          <div>
             <div class="card">
-              <h2>Quick Pairing</h2>
-              <div class="muted" style="margin-bottom:.6rem">Generate a <code>BEAM1</code> string + QR Code for all enabled targets.</div>
+              <h2>Quick Pairing &amp; QR</h2>
+              <div class="muted" style="margin-bottom:.6rem">Generate a pairing string + QR Code to scan from the <b>p2pbeam</b> mobile app.</div>
               <div class="actions">
                 <button id="quick-pair-btn">Generate Pairing &amp; QR</button>
-                <button id="quick-copy-btn" class="ghost hidden">Copy BEAM1</button>
+                <button id="quick-copy-btn" class="ghost hidden">Copy Code</button>
               </div>
               <div id="quick-pair-box" class="hidden" style="margin-top:.75rem">
                 <div class="qr-wrap" id="quick-qr"></div>
@@ -172,40 +174,11 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
                 <div id="quick-pair-msg" class="muted" style="margin-top:.4rem"></div>
               </div>
             </div>
-          </div>
 
-          <div class="card">
-            <h2>System Readiness</h2>
-            <div id="readiness-list"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB: FILE SHARE -->
-      <section id="tab-fileshare" class="hidden">
-        <div class="card">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.75rem">
-            <h2 style="margin:0">Two-Way File Share</h2>
-            <span class="pill" id="fs-status-pill">Stopped</span>
-          </div>
-          <div style="display:grid;gap:.6rem;max-width:560px">
-            <label class="muted">Shared Folder (Download &amp; Upload) <input id="fs-share-dir" placeholder="e.g. D:\beam-share"></label>
-            <label class="muted">Access Mode
-              <select id="fs-access-mode">
-                <option value="readonly">Read-Only (Download only)</option>
-                <option value="upload">Read + Upload (Download, Upload &amp; New Folder)</option>
-                <option value="full">Full File Manager (Upload, New Folder, Rename &amp; Delete)</option>
-              </select>
-            </label>
-            <div style="display:flex;gap:.6rem">
-              <label class="muted" style="flex:1">Max File (MB, 0=Unlimited) <input id="fs-max-mb" type="number" min="0" value="4096"></label>
-              <label class="muted" style="flex:1">Daily Quota (MB, 0=Unlimited) <input id="fs-quota-mb" type="number" min="0" value="20480"></label>
+            <div class="card">
+              <h2>System Readiness</h2>
+              <div id="readiness-list"></div>
             </div>
-            <div class="actions" style="margin-top:.3rem">
-              <button id="fs-start" class="green">Start File Share</button>
-              <button id="fs-stop" class="danger">Stop / Revoke</button>
-            </div>
-            <div id="fs-msg" class="muted"></div>
           </div>
         </div>
       </section>
@@ -229,31 +202,6 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
             </div>
           </div>
           <div id="pair-msg" class="muted" style="margin-top:.5rem"></div>
-        </div>
-      </section>
-
-      <!-- TAB: TARGETS -->
-      <section id="tab-targets" class="hidden">
-        <div class="card">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.75rem;flex-wrap:wrap">
-            <h2 style="margin:0">Loopback Target Allowlist (127.0.0.1 only)</h2>
-            <div class="actions">
-              <button id="t-detect" class="ghost">Auto Detect</button>
-              <button id="t-reset" class="ghost">Restore Defaults</button>
-            </div>
-          </div>
-          <div id="t-detect-msg" class="muted" style="margin-bottom:.5rem"></div>
-          <div id="targets-list"></div>
-          <details style="margin-top:.85rem">
-            <summary class="muted" style="cursor:pointer">+ Add custom loopback target</summary>
-            <div style="display:grid;gap:.5rem;margin-top:.6rem;max-width:420px">
-              <input id="t-name" placeholder="name (e.g. custom-mcp)">
-              <input id="t-label" placeholder="label">
-              <input id="t-port" type="number" placeholder="server port (1024-65535)">
-              <input id="t-client-port" type="number" placeholder="client local port (e.g. 18895)">
-              <button id="t-add">Add Target</button>
-            </div>
-          </details>
         </div>
       </section>
 
@@ -374,7 +322,7 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
       <!-- TAB: LOGS -->
       <section id="tab-logs" class="hidden">
         <div class="card">
-          <h2>Live Logs (p2pgate &amp; p2pbeam)</h2>
+          <h2>Live Logs (p2pgate &amp; File Share)</h2>
           <pre id="logs-box">Waiting for logs…</pre>
         </div>
       </section>
@@ -385,12 +333,11 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
 <script>
 'use strict';
 const KEY = 'p2pbeam.server.token';
-const TITLES = { setup:'Setup & Connect', fileshare:'File Share', pairing:'Pairing & QR', targets:'Targets Allowlist', devices:'Clients & Security', logs:'Live Logs' };
+const TITLES = { fileshare:'File Share', pairing:'Pairing & QR', devices:'Clients & Security', logs:'Live Logs' };
 let token = null;
 let lastStatus = null;
 let lastEncryptedBundle = null;
-let editingTarget = null;
-let activeTab = 'setup';
+let activeTab = 'fileshare';
 let editingClientKey = null;
 let editingGuestKey = null;
 let policyDirty = false;
@@ -830,11 +777,12 @@ async function refresh() {
   const s = await api('GET', '/api/status');
   lastStatus = s;
 
+  const fsRunning = Boolean(s.fileShare && s.fileShare.running);
   el('lbl-host').textContent = s.hostname;
   el('dot-gate').className = 'dot ' + (s.gate.running ? 'ok' : 'err');
   el('lbl-gate').textContent = s.gate.running ? ('PID ' + s.gate.pid) : 'Stopped';
-  el('dot-lite').className = 'dot ' + (s.lite.running ? 'ok' : '');
-  el('lbl-lite').textContent = s.lite.running ? ('PID ' + s.lite.pid) : 'Stopped';
+  el('dot-fs').className = 'dot ' + (fsRunning ? 'ok' : '');
+  el('lbl-fs').textContent = fsRunning ? (':' + s.fileShare.port) : 'Stopped';
 
   const sideBtn = el('side-toggle-gate');
   sideBtn.textContent = s.gate.running ? 'Stop Tunnel' : 'Start Tunnel';
@@ -846,14 +794,7 @@ async function refresh() {
 
   el('gate-start').disabled = s.gate.running;
   el('gate-stop').disabled = !s.gate.running;
-  el('lite-start').disabled = s.lite.running;
-  el('lite-stop').disabled = !s.lite.running;
-  if (s.liteRoot) el('lite-root-line').textContent = '127.0.0.1:8787 · root: ' + s.liteRoot;
-  el('copy-winhelm-token').disabled = !s.hasWinHelmToken;
 
-  const enabledTargets = s.targets.filter((t) => t.enabled);
-  const upTargets = enabledTargets.filter((t) => t.reachable);
-  el('nav-target-count').textContent = enabledTargets.length;
   const onlineCount = (s.clientsSummary && s.clientsSummary.connectedClients) || 0;
   el('nav-dev-count').textContent = onlineCount + ' online';
   el('nav-dev-count').className = 'pill ' + (onlineCount > 0 ? 'ok' : '');
@@ -874,11 +815,9 @@ async function refresh() {
 
   // Readiness checklist
   const checks = [
-    { ok: enabledTargets.length > 0, title: 'Target allowlist configured', sub: enabledTargets.map((t) => t.name + ':' + t.port).join(', ') || 'None enabled' },
-    { ok: upTargets.length > 0, title: 'Upstream MCP reachable', sub: upTargets.length ? upTargets.map((t) => t.name + ' (up)').join(', ') : 'No enabled target answering' },
-    { ok: s.hasWinHelmToken, title: 'WinHelm Bearer token detected', sub: s.hasWinHelmToken ? 'Ready (~/.winhelm/auth-token)' : 'Not found' },
-    { ok: s.hasConnectionPassword || s.devices.length > 0, title: 'Pairing auth ready', sub: s.devices.length + ' trusted device(s)' },
-    { ok: s.gate.running, title: 'p2pgate P2P tunnel running', sub: s.gate.running ? 'PID ' + s.gate.pid : 'Click Start Tunnel' }
+    { ok: fsRunning, title: 'File Share service active', sub: fsRunning ? ('Listening 127.0.0.1:' + s.fileShare.port + (s.fileShare.shareDir ? ' · ' + s.fileShare.shareDir : '')) : 'Set Shared Folder and click Start File Share' },
+    { ok: s.hasConnectionPassword || (s.devices && s.devices.length > 0), title: 'Pairing auth ready', sub: (s.devices ? s.devices.length : 0) + ' trusted device(s)' },
+    { ok: s.gate.running, title: 'p2pgate P2P tunnel running', sub: s.gate.running ? ('PID ' + s.gate.pid) : 'Click Start (auto-starts File Share too)' }
   ];
   el('readiness-list').innerHTML = checks.map((c) => `
     <div class="row">
@@ -890,82 +829,6 @@ async function refresh() {
     </div>
   `).join('');
 
-  // Targets (pause re-render while user is editing a port)
-  if (!editingTarget) {
-  const tWrap = el('targets-list');
-  tWrap.innerHTML = '';
-  for (const t of s.targets) {
-    const row = document.createElement('div');
-    row.className = 'row';
-    const dot = t.reachable ? '<span class="pill ok">up :' + esc(t.port) + '</span>' : '<span class="pill">down :' + esc(t.port) + '</span>';
-    row.innerHTML = `
-      <div style="flex:1;min-width:0">
-        <div><b>${esc(t.label)}</b> <span class="mono muted">(${esc(t.name)})</span> ${dot}</div>
-        <div class="muted">127.0.0.1:${esc(t.port)} → client :${esc(t.clientPort)} ${t.authHint ? '· ' + esc(t.authHint) : ''}</div>
-        <div class="edit-box hidden" style="display:flex;gap:.4rem;align-items:center;margin-top:.45rem;flex-wrap:wrap">
-          <label class="muted">Server port <input class="e-port" type="number" value="${esc(t.port)}" style="width:92px;padding:.28rem .45rem"></label>
-          <label class="muted">Client port <input class="e-cport" type="number" value="${esc(t.clientPort)}" style="width:92px;padding:.28rem .45rem"></label>
-          <button class="e-save" style="padding:.3rem .65rem">Save</button>
-          <button class="e-cancel ghost" style="padding:.3rem .65rem">Cancel</button>
-        </div>
-      </div>
-      <div class="actions">
-        <button class="a-btn ghost" style="padding:.3rem .65rem">Auto</button>
-        <button class="e-btn ghost" style="padding:.3rem .65rem">Edit</button>
-        <button class="d-btn danger" style="padding:.3rem .65rem">Delete</button>
-        <label style="display:flex;align-items:center;gap:.35rem;cursor:pointer">
-          <input class="t-toggle" type="checkbox" ${t.enabled ? 'checked' : ''} style="width:auto"><span>Allow</span>
-        </label>
-      </div>`;
-    const editBox = row.querySelector('.edit-box');
-    row.querySelector('.a-btn').addEventListener('click', async () => {
-      try {
-        el('t-detect-msg').textContent = `Auto-detecting ${t.name}…`;
-        const r = await api('POST', '/api/targets/auto-detect', { name: t.name });
-        if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
-        el('t-detect-msg').textContent = r.detected.length
-          ? `Detected ${t.name}:${r.detected[0].port} (${r.detected[0].source})`
-          : `${t.name} not found on local ports`;
-        await refresh();
-      } catch (e) { el('t-detect-msg').textContent = e.message; }
-    });
-    row.querySelector('.e-btn').addEventListener('click', () => {
-      const opening = editBox.classList.contains('hidden');
-      editBox.classList.toggle('hidden');
-      editingTarget = opening ? t.name : null;
-    });
-    row.querySelector('.d-btn').addEventListener('click', async () => {
-      try {
-        editingTarget = null;
-        const r = await api('POST', '/api/targets/delete', { name: t.name });
-        if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
-        await refresh();
-      } catch (e) { el('t-detect-msg').textContent = e.message; }
-    });
-    row.querySelector('.e-cancel').addEventListener('click', () => {
-      editBox.classList.add('hidden');
-      editingTarget = null;
-    });
-    row.querySelector('.e-save').addEventListener('click', async () => {
-      const port = Number(row.querySelector('.e-port').value);
-      const clientPort = Number(row.querySelector('.e-cport').value || port);
-      editingTarget = null;
-      const r = await api('POST', '/api/targets/upsert', {
-        name: t.name, label: t.label, port, clientPort, enabled: t.enabled,
-        healthPath: t.healthPath, authHint: t.authHint
-      });
-      if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
-      await refresh();
-    });
-    row.querySelector('.t-toggle').addEventListener('change', async (ev) => {
-      const r = await api('POST', '/api/targets/toggle', { name: t.name, enabled: ev.target.checked });
-      if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
-      await refresh();
-    });
-    tWrap.appendChild(row);
-  }
-  }
-
   if (activeTab === 'devices') {
     await refreshClients().catch((e) => { el('clients-msg').textContent = e.message; });
   } else {
@@ -973,7 +836,7 @@ async function refresh() {
   }
 
   const logs = await api('GET', '/api/logs');
-  const combined = [...logs.gate.map((l) => '[gate] ' + l), ...logs.lite.map((l) => '[lite] ' + l)];
+  const combined = Array.isArray(logs.gate) ? logs.gate.map((l) => '[gate] ' + l) : [];
   el('logs-box').textContent = combined.length ? combined.join('\n') : 'No logs yet.';
 }
 
@@ -1011,7 +874,7 @@ el('fs-start').addEventListener('click', async () => {
     });
     delete el('fs-share-dir').dataset.dirty;
     if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
-    el('fs-msg').textContent = 'File Share running on http://127.0.0.1:' + r.port + ' (added "files" target)';
+    el('fs-msg').textContent = 'File Share running on http://127.0.0.1:' + r.port;
     await refresh();
   } catch (e) { el('fs-msg').textContent = e.message; }
 });
@@ -1038,31 +901,6 @@ el('side-toggle-gate').addEventListener('click', async () => {
 el('top-restart').addEventListener('click', async () => { await api('POST', '/api/gate/restart', {}); el('restart-banner').classList.add('hidden'); await refresh(); });
 el('gate-start').addEventListener('click', async () => { await api('POST', '/api/gate/start', {}); el('restart-banner').classList.add('hidden'); await refresh(); });
 el('gate-stop').addEventListener('click', async () => { await api('POST', '/api/gate/stop', {}); await refresh(); });
-el('lite-start').addEventListener('click', async () => { await api('POST', '/api/lite/start', {}); await refresh(); });
-el('lite-stop').addEventListener('click', async () => { await api('POST', '/api/lite/stop', {}); await refresh(); });
-el('lite-ws-edit').addEventListener('click', () => {
-  const box = el('lite-ws-box');
-  box.classList.toggle('hidden');
-  if (!box.classList.contains('hidden') && lastStatus && lastStatus.liteRoot) {
-    el('lite-ws-input').value = lastStatus.liteRoot;
-  }
-});
-el('lite-ws-cancel').addEventListener('click', () => { el('lite-ws-box').classList.add('hidden'); });
-el('lite-ws-save').addEventListener('click', async () => {
-  try {
-    const r = await api('POST', '/api/lite/workspace', { root: el('lite-ws-input').value.trim() });
-    el('lite-ws-box').classList.add('hidden');
-    el('service-msg').textContent = 'Workspace saved: ' + r.root + (r.restarted ? ' (Lite MCP restarted)' : '');
-    await refresh();
-  } catch (e) { el('service-msg').textContent = e.message; }
-});
-el('copy-winhelm-token').addEventListener('click', async () => {
-  try {
-    const r = await api('POST', '/api/winhelm-token', {});
-    await navigator.clipboard.writeText(r.token);
-    el('service-msg').textContent = 'WinHelm Bearer token copied.';
-  } catch (e) { el('service-msg').textContent = e.message; }
-});
 
 let quickGenerated = false;
 async function handleQuickPairing() {
@@ -1088,36 +926,6 @@ async function handleQuickPairing() {
 
 el('quick-pair-btn').addEventListener('click', handleQuickPairing);
 el('quick-copy-btn').addEventListener('click', async () => { await navigator.clipboard.writeText(el('quick-pair-text').value); });
-
-el('t-detect').addEventListener('click', async () => {
-  el('t-detect-msg').textContent = 'Scanning local MCP ports…';
-  try {
-    const r = await api('POST', '/api/targets/auto-detect', {});
-    if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
-    el('t-detect-msg').textContent = r.detected.length
-      ? 'Detected: ' + r.detected.map((d) => `${d.name}:${d.port} (${d.source})`).join(', ')
-      : 'No active local MCP services detected.';
-    await refresh();
-  } catch (e) { el('t-detect-msg').textContent = e.message; }
-});
-
-el('t-reset').addEventListener('click', async () => {
-  editingTarget = null;
-  const r = await api('POST', '/api/targets/reset', {});
-  if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
-  el('t-detect-msg').textContent = 'Default targets restored.';
-  await refresh();
-});
-
-el('t-add').addEventListener('click', async () => {
-  const r = await api('POST', '/api/targets/upsert', {
-    name: el('t-name').value.trim(), label: el('t-label').value.trim(),
-    port: Number(el('t-port').value), clientPort: Number(el('t-client-port').value || el('t-port').value)
-  });
-  if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
-  el('t-name').value = ''; el('t-label').value = ''; el('t-port').value = ''; el('t-client-port').value = '';
-  await refresh();
-});
 
 let tabPairGenerated = false;
 async function handlePairingTab() {

@@ -31,7 +31,7 @@ const {
   isTargetPortAllowed
 } = require('./lib/targets');
 const { readTrustedDevices, approveDevice, revokeDevice } = require('./lib/devices');
-const { createStdioBridge, createHttpProxyBridge } = require('./lib/bridges');
+const { ensureServerState } = require('./lib/state');
 const { isAllowedHost, isAllowedOrigin } = require('./lib/http-ui');
 const { createServerConsole, serverConsoleOptionsFromArgs } = require('./console-server');
 const { parseDurationMs, startQuickShare } = require('./lib/share');
@@ -102,14 +102,33 @@ async function main() {
     try { validateTargetEntry({ name: 'bad', host: '0.0.0.0', port: 18790 }); return false; } catch { return true; }
   })());
   const map = buildP2pGateTargetsMap([
-    { name: 'winhelm', host: '127.0.0.1', port: 18790, enabled: true },
-    { name: 'browse', host: '127.0.0.1', port: 19989, enabled: false }
+    { name: 'files', host: '127.0.0.1', port: 18894, enabled: true },
+    { name: 'extra', host: '127.0.0.1', port: 18900, enabled: false }
   ]);
   check('buildP2pGateTargetsMap only includes enabled targets',
-    Object.keys(map).join(',') === 'winhelm' && isTargetPortAllowed([{ name: 'winhelm', port: 18790, enabled: true }], 18790));
+    Object.keys(map).join(',') === 'files' && isTargetPortAllowed([{ name: 'files', port: 18894, enabled: true }], 18894));
 
-  // 3. Trusted devices
+  // 3. Trusted devices & legacy File-Only migration
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2pbeam_console_test_'));
+  const migDir = path.join(tmpDir, 'mig-state');
+  fs.mkdirSync(migDir, { recursive: true });
+  fs.writeFileSync(path.join(migDir, 'console.json'), JSON.stringify({
+    consolePort: 18889,
+    connectionPassword: 'keep-me-password',
+    bridges: [{ name: 'old' }],
+    targets: [
+      { name: 'winhelm', port: 18790, enabled: true },
+      { name: 'p2pbeam', port: 8787, enabled: true }
+    ],
+    fileShare: { port: 18894, shareDir: tmpDir }
+  }));
+  const mig = await ensureServerState(migDir);
+  check('ensureServerState migrates legacy MCP/bridge configs cleanly to File-Only',
+    mig.consoleCfg.targets.length === 1 &&
+    mig.consoleCfg.targets[0].name === 'files' &&
+    mig.consoleCfg.bridges === undefined &&
+    mig.gateCfg.defaultTarget === 'files' &&
+    Object.keys(mig.gateCfg.targets).join(',') === 'files');
   try {
     const trustFile = path.join(tmpDir, 'trusted_devices');
     approveDevice(trustFile, { key: KEY1, mode: 'trusted', permanent: true, label: 'lindesk' });
@@ -188,8 +207,8 @@ async function main() {
       check('server console rejects cross-origin API call (403)', badOrigin.status === 403);
 
       const st = await requestJson(srv.port, '/api/status', { token: srv.token });
-      check('server console /api/status returns targets, devices & clientsSummary',
-        st.status === 200 && st.json.ok && Array.isArray(st.json.targets) && st.json.clientsSummary && st.json.clientsSummary.connectedClients === 2);
+      check('server console /api/status returns File-Only state without lite',
+        st.status === 200 && st.json.ok && st.json.filesOnly === true && st.json.lite === undefined && Array.isArray(st.json.targets) && st.json.targets.length === 1 && st.json.targets[0].name === 'files' && st.json.clientsSummary && st.json.clientsSummary.connectedClients === 2);
 
       const gen = await requestJson(srv.port, '/api/pairing/generate', {
         method: 'POST',
@@ -315,43 +334,6 @@ async function main() {
         prev.status === 200 && prev.json.ok && prev.json.hostName === 'test-host' && prev.json.targets.length === 2 && !prev.json.masterSecret);
     } finally {
       await cliUi.close();
-    }
-
-    // 6. Local MCP Bridges (stdio -> HTTP MCP, and http-proxy with Host rewrite)
-    const stdioBridge = createStdioBridge({
-      name: 'echo-stdio',
-      type: 'stdio',
-      listenPort: 0,
-      command: process.execPath,
-      args: ['-e', 'process.stdin.on("data",d=>{for(const l of d.toString().split(/\\r?\\n/)){if(!l)continue;const m=JSON.parse(l);process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{echo:m.method}}) + "\\n")}})']
-    });
-    const stdioInfo = await stdioBridge.start();
-    try {
-      const mcpRes = await requestJson(stdioInfo.port, '/mcp', {
-        method: 'POST',
-        body: { jsonrpc: '2.0', id: 7, method: 'tools/list' }
-      });
-      check('stdio bridge converts JSON-RPC stdio to POST /mcp',
-        mcpRes.status === 200 && mcpRes.json.result && mcpRes.json.result.echo === 'tools/list');
-    } finally {
-      await stdioBridge.stop();
-    }
-
-    const upstream = http.createServer((req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ host: req.headers.host }));
-    });
-    await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
-    const upPort = upstream.address().port;
-    const proxyBridge = createHttpProxyBridge({ name: 'test-proxy', listenPort: 0, targetPort: upPort, rewriteHost: true });
-    const proxyInfo = await proxyBridge.start();
-    try {
-      const pxRes = await requestJson(proxyInfo.port, '/health', { headers: { host: 'evil.example:9999' } });
-      check('http-proxy bridge rewrites Host to 127.0.0.1:<port>',
-        pxRes.status === 200 && pxRes.json.host === `127.0.0.1:${upPort}`);
-    } finally {
-      await proxyBridge.stop();
-      await new Promise((r) => upstream.close(r));
     }
 
     // 7. Phase 5B: Headless / LAN Host & Origin guards + CLI arg parsing + DS224 headless console
@@ -485,9 +467,9 @@ async function main() {
     const multiB2 = encodeCompactPair({
       masterSecret: SECRET,
       password: 'custom-Utf8-pw!',
-      target: 'winhelm',
-      localPort: 18890,
-      targets: [{ name: 'winhelm', localPort: 18890 }, { name: 'files', localPort: 18894 }],
+      target: 'custom',
+      localPort: 18900,
+      targets: [{ name: 'custom', localPort: 18900 }, { name: 'files', localPort: 18894 }],
       name: 'NAS-บ้าน'
     });
     const multiB2Dec = decodePair(multiB2);

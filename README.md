@@ -1,87 +1,80 @@
 # p2pbeam
 
-เชื่อม **MCP แบบเครื่องต่อเครื่อง (Local Port Forwarding)** ผ่านท่อ P2P ของ [p2pgate](../p2pgate) บน `127.0.0.1` ทั้งสองฝั่ง — **ไม่ต้องใช้ Tailscale, ไม่เปิด public port, ไม่แก้ `/etc/hosts`**
+รับส่งไฟล์แบบ **Direct P2P (เครื่องต่อเครื่อง)** บน loopback `127.0.0.1` ผ่านท่อเข้ารหัสของ [p2pgate](../p2pgate) — **ไม่ผ่าน Cloud, ไม่ต้องใช้ Tailscale, ไม่ต้องเปิด Port Forwarding**
 
-รองรับทั้ง:
-1. **Console UI (Server & Client):** จัดการ target allowlist, สร้าง Pairing (`BEAM1` / ไฟล์เข้ารหัส `.p2pbeam` / QR Code), อนุมัติ/เพิกถอน `trusted_devices`, และเปิดท่อ `--mux` เข้า `http://127.0.0.1:<port>/mcp`
-2. **โหมดเบา 6 tools (`server.js`):** MCP server เฉพาะทางสำหรับ workspace เดียว (รันบน Termux/Windows ได้โดยไม่มี dependency ภายนอก)
+> เวอร์ชันนี้เป็น **p2pbeam v1 (File-Only)** สำหรับแชร์ไฟล์โดยเฉพาะ (โค้ดเวอร์ชันเดิมที่รวม MCP bridge ถูกเก็บไว้ที่ Git tag `archive-with-mcp`)
 
-> รายละเอียดสถาปัตยกรรมและ API ทั้งหมดดูได้ที่ [docs/SPEC.md](docs/SPEC.md)
+> รายละเอียดสถาปัตยกรรมและ Deployment บน Docker/NAS อ่านต่อได้ที่ [docs/SPEC.md](docs/SPEC.md) และ [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
 
 ---
 
-## สถาปัตยกรรมและการแยกพอร์ต (ไม่ชนกับ `winhelm-console-gateway`)
+## 1. Quick Terminal Share (`p2pbeam share`)
 
-| หน้าที่ | Address | ค่าเริ่มต้น | หมายเหตุ |
-|---|---|---|---|
-| **Server Console UI** (Windows) | `127.0.0.1` | `18889` | แยกจาก `winhelm-console-gateway` admin (`18789`) |
-| **Client Console UI** (`lindesk` / Termux / PC) | `127.0.0.1` | `18888` | วาง `BEAM1`, อัปโหลด `.p2pbeam`, หรือสแกน QR |
-| `winhelm` target | `127.0.0.1` | `18790` → client `18890` | ส่ง TCP ตรง (Client/IDE ส่ง Bearer token เอง) |
-| `lnwjud` target | `127.0.0.1` | `64465` → client `18891` | Local bridge target |
-| `browse` target | `127.0.0.1` | `19989` → client `18892` | Local bridge target |
-| `p2pbeam` Lite (6 tools) | `127.0.0.1` | `8787` → client `18893` | MCP server โหมดเบาในโปรเจกต์นี้ |
+แชร์โฟลเดอร์จากเทอร์มินัลทันทีโดยไม่ต้องเปิด Web Console พร้อมแสดงรหัสขนาดกะทัดรัด **`B2.`** และ **QR 33×33 บนเทอร์มินัล (ANSI white card)**:
+
+```sh
+# แชร์แบบ Read-Only (ค่าเริ่มต้น) พร้อมลบสถานะชั่วคราวเมื่อกด Ctrl+C
+p2pbeam share /path/to/folder
+
+# อนุญาตให้อัปโหลด / จัดการไฟล์เต็มรูปแบบ + ตั้งชื่อและอายุลิงก์
+p2pbeam share /path/to/folder --upload --name DS224-QUICK --ttl 30m
+p2pbeam share /path/to/folder --full --persist --passphrase my-secret
+```
 
 ---
 
-## วิธีใช้งานผ่าน Console UI
+## 2. Server Console Web UI (`p2pbeam console`)
 
-### 1. ฝั่ง Server (Windows)
-```powershell
-node D:\tunnel\p2pbeam\cli.js console --port 18889
+จัดการโฟลเดอร์แชร์, รหัส Pairing / QR, อุปกรณ์ที่เชื่อถือ (`trusted_devices`) และการ Revoke/Unblock แบบเรียลไทม์:
+
+```sh
+p2pbeam console --port 18889 [--open]
 # เปิดลิงก์ UI: http://127.0.0.1:18889/#t=<token>
 ```
-ในหน้า Server Console:
-1. เลือกเปิด/ปิด target ใน **Target Allowlist** (`winhelm`, `lnwjud`, `browse`, `p2pbeam` หรือเพิ่มพอร์ต `127.0.0.1` เอง)
-2. กด **Start** เพื่อรัน `p2pgate server` แบบ background (ใช้ SCRAM + `trusted_devices` ไม่ต้องมี interactive TTY)
-3. กด **Generate Pairing** เพื่อสร้าง `BEAM1.` + **QR Code** (หรือใส่ passphrase เพื่อดาวน์โหลดไฟล์เข้ารหัส `.p2pbeam`)
-4. จัดการอุปกรณ์ใน **Trusted Devices** (`trusted` fastpath / `scram` / `Revoke`)
 
-### 2. ฝั่ง Client (`lindesk` / Termux / PC อื่น)
-```sh
-node cli.js client-ui --port 18888
-# เปิดลิงก์ UI: http://127.0.0.1:18888/#t=<token>
-```
-1. วาง `BEAM1.` / `BEAM1E.`, อัปโหลดไฟล์ `.p2pbeam` (+ passphrase), หรือกด **Scan QR**
-2. กด **Connect (`--mux`)** — ระบบจะเปิด `http://127.0.0.1:<port>/mcp` พร้อมสร้าง JSON snippet สำหรับ `agy` / IDE ให้คัดลอกได้ทันที
-3. ถ้าใช้ `winhelm` (`18890`) ให้ใส่ `Authorization: Bearer <token>` (คัดลอกจากปุ่ม **Copy Token** ใน Server Console) ใน config ของ Client/IDE
+- เมื่อกด **Start** ที่ P2P Tunnel (`p2pgate`) ระบบจะ **Auto-start File Share** ให้พร้อมใช้งานทันที
+- สร้างรหัส **Pairing & QR** (`B2.` / `BEAM1.` / ไฟล์เข้ารหัส `.p2pbeam`)
+- จัดการสิทธิ์อุปกรณ์ (`trusted` fastpath, `scram` password, **Revoke** / **Unblock**) และดู **Live Logs**
+- สำหรับรันแบบ Headless / LAN / Docker / Synology NAS ดูขั้นตอนใน [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
 
 ---
 
-## วิธีใช้งานผ่าน CLI (One-command Pairing)
+## 3. ฝั่ง Client (Desktop / Linux / Termux / Android APK)
 
+### Client Web UI
 ```sh
-# Server side
-node cli.js setup --password <pw> [--pair-out pair.txt]
-
-# Client side (รองรับทั้ง BEAM1 และไฟล์เข้ารหัส .p2pbeam / BEAM1E)
-node cli.js pair BEAM1.xxxxx
-node cli.js pair --from-file p2pbeam-pair.p2pbeam --passphrase <pw>
-
-# ตรวจสถานะ
-node cli.js doctor
+p2pbeam client-ui --port 18888 [--open]
 ```
+วางรหัส `B2.` / `BEAM1.` / `BEAM1E.`, อัปโหลด `.p2pbeam`, หรือกด **Scan QR** แล้วกด **Open Files** ที่ `http://127.0.0.1:18894/`
+
+### One-command CLI Pairing & Doctor
+```sh
+p2pbeam pair <B2.xxx|BEAM1.xxx> [--port 18894]
+p2pbeam pair --from-file p2pbeam-pair.p2pbeam --passphrase <pw>
+p2pbeam doctor
+```
+
+### Android App
+รองรับแอป Android (`v0.4.7-slim`) สแกน QR `B2.` / `BEAM1.` เพื่อเปิดหน้าจัดการไฟล์ผ่านท่อ loopback `127.0.0.1:18894` โดยตรง
 
 ---
 
-## โหมดเบา 6 Tools (`server.js`)
+## พอร์ต Loopback เริ่มต้น
 
-| tool | ทำอะไร | ขอบเขต |
-|---|---|---|
-| `sys_info` | platform, arch, node, root, ชื่อ job ที่อนุญาต | — |
-| `fs_list` | รายการในโฟลเดอร์ (ชื่อ/ชนิด/ขนาด/mtime) | ใต้ root |
-| `fs_read` | อ่านไฟล์ (utf8 หรือ base64, มี offset/length, max 256 KiB) | ใต้ root |
-| `fs_write` | เขียน/ต่อท้าย (utf8/base64) | ใต้ root |
-| `fs_stat` | ขนาด/ชนิด/mtime/mode | ใต้ root |
-| `job_run` | รัน job ที่ประกาศใน config | เฉพาะชื่อใน allowlist |
+| บริการ | Address | พอร์ตเริ่มต้น | หมายเหตุ |
+|---|---|---|---|
+| **Server Console UI** | `127.0.0.1` | `18889` | ใช้ `--host 0.0.0.0` เมื่อรัน Headless/NAS (แยกจาก admin port อื่น) |
+| **Client Console UI** | `127.0.0.1` | `18888` | วางโค้ด / สแกน QR / เปิดหน้า File Share |
+| **File Share Endpoint** | `127.0.0.1` | `18894` | ทั้งฝั่ง Server (`files`) และ Client tunnel |
 
 ---
 
 ## ทดสอบ
 
-ทุกชุดทดสอบใช้ temp directory และพอร์ตแยก ไม่แตะ `~/.p2pbeam`, `~/.p2pgate` หรือ service ที่รันอยู่จริง:
+ทุกชุดทดสอบใช้โฟลเดอร์ชั่วคราวและพอร์ตแยก ไม่กระทบ `~/.p2pbeam`, `~/.p2pgate` หรือโปรเซสที่รันอยู่จริง:
 
 ```sh
-node test-cli.js      # pairing string, config helpers, CLI dry-run
-node test-console.js  # encrypted pairing, QR, allowlist, devices, Console HTTP APIs
-node selftest.js      # server.js protocol, tools, boundary, jobs, hardening
+npm run check
+npm test
+# รันแยกได้: node test-cli.js && node test-console.js && node test-fileshare.js
 ```

@@ -16,18 +16,16 @@ const { spawn } = require('node:child_process');
 const bridge = require('./lib/p2pgate-bridge');
 const {
   encodePair,
+  encodeCompactPair,
   encryptPairBundle,
   encodeEncryptedPair,
   renderPairQrSvg,
   renderPairQrTerminal
 } = require('./lib/pairing');
 const {
-  DEFAULT_PRESET_TARGETS,
-  normalizeTargetList,
   validateTargetEntry,
   buildP2pGateTargetsMap,
-  probeTargetStatus,
-  autoDetectTargets
+  probeTargetStatus
 } = require('./lib/targets');
 const { readTrustedDevices, approveDevice, revokeDevice } = require('./lib/devices');
 const {
@@ -37,7 +35,6 @@ const {
   unblockAllClients,
   defaultLockoutStatePath
 } = require('./lib/clients');
-const { createBridgeManager } = require('./lib/bridges');
 const { createFileShareServer } = require('./lib/fileshare');
 const {
   createToken,
@@ -53,8 +50,7 @@ const {
   appendLog,
   readRecentLogs,
   ensureServerState,
-  rotateConnectionPassword,
-  readWinHelmToken
+  rotateConnectionPassword
 } = require('./lib/state');
 
 const MAX_LOG_LINES = 150;
@@ -171,7 +167,6 @@ function ensurePosixPerms({ stateDir, state, controlSocketPath, controlTokenPath
     path.join(stateDir, 'console.runtime.json'),
     state && state.consoleCfgPath,
     state && state.gateCfgPath,
-    state && state.mcpCfgPath,
     state && state.trustedPath,
     controlTokenPath,
     lockoutStatePath
@@ -190,7 +185,6 @@ function serverConsoleOptionsFromArgs(args = {}) {
     token: args.token !== undefined && args.token !== true ? String(args.token) : undefined,
     stateDir: args['state-dir'] !== undefined && args['state-dir'] !== true ? String(args['state-dir']) : undefined,
     p2pgateBin: args.p2pgate !== undefined && args.p2pgate !== true ? String(args.p2pgate) : undefined,
-    workspaceRoot: args.root !== undefined && args.root !== true ? String(args.root) : undefined,
     hostName: args.name !== undefined && args.name !== true ? String(args.name) : undefined,
     autoStart: args['auto-start'] !== undefined ? parseBoolFlag(args['auto-start'], true) : undefined,
     shareDir: args['share-dir'] !== undefined && args['share-dir'] !== true ? String(args['share-dir']) : undefined,
@@ -361,7 +355,6 @@ async function createServerConsole(options = {}) {
   }
 
   const gateProc = new ManagedProcess('p2pgate', (stream, line) => appendLog(stateDir, `gate:${stream}`, line));
-  const liteProc = new ManagedProcess('p2pbeam-lite', (stream, line) => appendLog(stateDir, `lite:${stream}`, line));
   let fileShareHandle = null;
   if (!state.consoleCfg.fileShare) {
     state.consoleCfg.fileShare = {
@@ -397,26 +390,25 @@ async function createServerConsole(options = {}) {
   if (overrideFsPort !== undefined && overrideFsPort !== '') {
     state.consoleCfg.fileShare.port = Number(overrideFsPort);
   }
-  if (filesOnly) {
-    for (const t of state.consoleCfg.targets) {
-      if (t.name !== 'files') t.enabled = false;
-    }
-  }
-  const bridgeManager = Array.isArray(state.consoleCfg.bridges) && state.consoleCfg.bridges.length > 0
-    ? createBridgeManager(state.consoleCfg.bridges, (msg) => gateProc.pushLog('bridge', msg))
-    : null;
   const htmlPath = path.join(__dirname, 'ui', 'server-console.html');
 
   function syncGateConfig() {
-    if (filesOnly) {
-      for (const t of state.consoleCfg.targets) {
-        if (t.name !== 'files') t.enabled = false;
-      }
-    }
+    const fTarget = state.consoleCfg.targets.find((t) => t.name === 'files') || validateTargetEntry({
+      name: 'files',
+      label: 'p2pbeam File Share',
+      host: '127.0.0.1',
+      port: Number(state.consoleCfg.fileShare.port || 18894),
+      clientPort: Number(state.consoleCfg.fileShare.port || 18894),
+      enabled: true,
+      healthPath: '/health',
+      authHint: 'Direct P2P File Share'
+    });
+    fTarget.enabled = true;
+    state.consoleCfg.targets = [fTarget];
     const targetsMap = buildP2pGateTargetsMap(state.consoleCfg.targets);
-    const enabledNames = Object.keys(targetsMap);
     state.gateCfg.targets = targetsMap;
-    state.gateCfg.defaultTarget = enabledNames[0] || 'winhelm';
+    state.gateCfg.defaultTarget = 'files';
+    state.gateCfg.targetPort = fTarget.port;
     writeJsonPrivate(state.consoleCfgPath, state.consoleCfg);
     writeJsonPrivate(state.gateCfgPath, state.gateCfg);
   }
@@ -489,7 +481,9 @@ async function createServerConsole(options = {}) {
       name: hostName
     };
 
-    const pairString = encodePair(payload);
+    const compactString = encodeCompactPair(payload);
+    const legacyPairString = encodePair(payload);
+    const pairString = opts.compact ? compactString : legacyPairString;
     const qrSvg = renderPairQrSvg(pairString, { margin: 2 });
     const qrTerminal = opts.includeTerminalQr ? renderPairQrTerminal(pairString) : undefined;
     let encryptedBundle = null;
@@ -502,6 +496,7 @@ async function createServerConsole(options = {}) {
 
     return {
       pairString,
+      compactString,
       qrSvg,
       qrTerminal,
       encryptedBundle,
@@ -512,38 +507,12 @@ async function createServerConsole(options = {}) {
   }
 
   async function startGate() {
-    syncGateConfig();
-    if (Object.keys(state.gateCfg.targets).length === 0) {
-      throw new Error('enable at least one target before starting p2pgate');
+    if (!fileShareHandle) {
+      await startFileShare();
     }
-    if (bridgeManager) await bridgeManager.startAll();
+    syncGateConfig();
     const cmd = bridge.resolveP2pGateCommand(options.p2pgateBin);
     return gateProc.start(cmd.bin, cmd.prefix.concat(['server', '--config', state.gateCfgPath]), {
-      cwd: __dirname
-    });
-  }
-
-  function getLiteConfig() {
-    const liteTarget = state.consoleCfg.targets.find((t) => t.name === 'p2pbeam') || { port: 8787 };
-    let existing = {};
-    try { existing = JSON.parse(fs.readFileSync(state.mcpCfgPath, 'utf8')); } catch {}
-    return {
-      root: existing.root || options.workspaceRoot || path.join(os.homedir(), 'work'),
-      host: '127.0.0.1',
-      port: liteTarget.port,
-      token: existing.token !== undefined ? existing.token : null,
-      auditPath: existing.auditPath || path.join(stateDir, 'mcp-audit.jsonl'),
-      jobs: existing.jobs || {
-        'node-version': { cmd: 'node', args: ['-v'], timeoutMs: 15000 }
-      }
-    };
-  }
-
-  function startLite() {
-    const cfg = getLiteConfig();
-    writeJsonPrivate(state.mcpCfgPath, cfg);
-    fs.mkdirSync(cfg.root, { recursive: true });
-    return liteProc.start(process.execPath, [path.join(__dirname, 'server.js'), '--config', state.mcpCfgPath], {
       cwd: __dirname
     });
   }
@@ -611,11 +580,9 @@ async function createServerConsole(options = {}) {
           hostname: hostName,
           bindHost: host,
           allowRemote,
-          filesOnly,
+          filesOnly: true,
           stateDir,
           gate: gateProc.status(),
-          lite: liteProc.status(),
-          liteRoot: getLiteConfig().root,
           fileShare: {
             running: Boolean(fileShareHandle),
             ...state.consoleCfg.fileShare
@@ -632,8 +599,7 @@ async function createServerConsole(options = {}) {
             liveAccessPolicy: null,
             restartPending: false
           },
-          hasConnectionPassword: Boolean(state.consoleCfg.connectionPassword),
-          hasWinHelmToken: Boolean(readWinHelmToken())
+          hasConnectionPassword: Boolean(state.consoleCfg.connectionPassword)
         });
         return;
       }
@@ -642,7 +608,6 @@ async function createServerConsole(options = {}) {
         sendJson(res, 200, {
           ok: true,
           gate: gateProc.logs,
-          lite: liteProc.logs,
           persisted: readRecentLogs(stateDir, 120)
         });
         return;
@@ -742,16 +707,6 @@ async function createServerConsole(options = {}) {
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/winhelm-token') {
-        const t = readWinHelmToken();
-        if (!t) {
-          sendJson(res, 404, { ok: false, error: 'WinHelm auth-token not found (~/.winhelm/auth-token)' });
-          return;
-        }
-        sendJson(res, 200, { ok: true, token: t });
-        return;
-      }
-
       if (req.method === 'POST' && pathname === '/api/gate/start') {
         const started = await startGate();
         sendJson(res, 200, { ok: true, started, gate: gateProc.status() });
@@ -772,46 +727,6 @@ async function createServerConsole(options = {}) {
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/lite/start') {
-        const started = startLite();
-        sendJson(res, 200, { ok: true, started, lite: liteProc.status() });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/lite/stop') {
-        const stopped = liteProc.stop();
-        sendJson(res, 200, { ok: true, stopped, lite: liteProc.status() });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/lite/workspace') {
-        const body = await readJsonBody(req);
-        const raw = String(body.root || '').trim();
-        if (!raw) {
-          sendJson(res, 400, { ok: false, error: 'workspace path is required' });
-          return;
-        }
-        const resolved = path.resolve(raw);
-        if (resolved === path.parse(resolved).root) {
-          sendJson(res, 400, { ok: false, error: 'refusing filesystem root as workspace' });
-          return;
-        }
-        fs.mkdirSync(resolved, { recursive: true });
-        const cfg = getLiteConfig();
-        cfg.root = resolved;
-        writeJsonPrivate(state.mcpCfgPath, cfg);
-
-        let restarted = false;
-        if (liteProc.running) {
-          liteProc.stop();
-          await new Promise((r) => setTimeout(r, 500));
-          startLite();
-          restarted = true;
-        }
-        sendJson(res, 200, { ok: true, root: resolved, restarted });
-        return;
-      }
-
       if (req.method === 'POST' && pathname === '/api/fileshare/start') {
         const body = await readJsonBody(req);
         const result = await startFileShare(body);
@@ -825,82 +740,6 @@ async function createServerConsole(options = {}) {
           fileShareHandle = null;
         }
         sendJson(res, 200, { ok: true, running: false });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/targets/toggle') {
-        const body = await readJsonBody(req);
-        const name = String(body.name || '').trim();
-        const found = state.consoleCfg.targets.find((t) => t.name === name);
-        if (!found) {
-          sendJson(res, 404, { ok: false, error: `target "${name}" not found` });
-          return;
-        }
-        found.enabled = Boolean(body.enabled);
-        syncGateConfig();
-        sendJson(res, 200, { ok: true, targets: state.consoleCfg.targets, restartRecommended: gateProc.running });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/targets/auto-detect') {
-        const body = await readJsonBody(req);
-        const onlyName = body && body.name ? String(body.name).trim() : null;
-        const result = await autoDetectTargets(state.consoleCfg.targets);
-        if (onlyName) {
-          const match = result.targets.find((t) => t.name === onlyName);
-          if (match) {
-            const idx = state.consoleCfg.targets.findIndex((t) => t.name === onlyName);
-            if (idx >= 0) state.consoleCfg.targets[idx] = match;
-            else state.consoleCfg.targets.push(match);
-          }
-          result.detected = result.detected.filter((d) => d.name === onlyName);
-        } else {
-          state.consoleCfg.targets = result.targets;
-        }
-        syncGateConfig();
-        sendJson(res, 200, {
-          ok: true,
-          detected: result.detected,
-          targets: state.consoleCfg.targets,
-          restartRecommended: gateProc.running
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/targets/delete') {
-        const body = await readJsonBody(req);
-        const name = String(body.name || '').trim();
-        state.consoleCfg.targets = state.consoleCfg.targets.filter((t) => t.name !== name);
-        syncGateConfig();
-        sendJson(res, 200, { ok: true, targets: state.consoleCfg.targets, restartRecommended: gateProc.running });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/targets/reset') {
-        state.consoleCfg.targets = normalizeTargetList(DEFAULT_PRESET_TARGETS.map((t) => ({ ...t })));
-        syncGateConfig();
-        sendJson(res, 200, { ok: true, targets: state.consoleCfg.targets, restartRecommended: gateProc.running });
-        return;
-      }
-
-      if (req.method === 'POST' && pathname === '/api/targets/upsert') {
-        const body = await readJsonBody(req);
-        const entry = validateTargetEntry({
-          name: body.name,
-          label: body.label || body.name,
-          host: '127.0.0.1',
-          port: Number(body.port),
-          clientPort: Number(body.clientPort || body.port),
-          enabled: body.enabled !== false,
-          healthPath: body.healthPath || null,
-          authHint: body.authHint || ''
-        });
-        const idx = state.consoleCfg.targets.findIndex((t) => t.name === entry.name);
-        if (idx >= 0) state.consoleCfg.targets[idx] = entry;
-        else state.consoleCfg.targets.push(entry);
-        state.consoleCfg.targets = normalizeTargetList(state.consoleCfg.targets);
-        syncGateConfig();
-        sendJson(res, 200, { ok: true, targets: state.consoleCfg.targets, restartRecommended: gateProc.running });
         return;
       }
 
@@ -927,7 +766,8 @@ async function createServerConsole(options = {}) {
         const bundle = generatePairingBundle({
           targets: body.targets,
           includePassword: body.includePassword,
-          passphrase: body.passphrase
+          passphrase: body.passphrase,
+          compact: Boolean(body.compact)
         });
         if (!bundle) {
           sendJson(res, 400, { ok: false, error: 'no enabled targets selected' });
@@ -937,6 +777,7 @@ async function createServerConsole(options = {}) {
         sendJson(res, 200, {
           ok: true,
           pairString: bundle.pairString,
+          compactString: bundle.compactString,
           qrSvg: bundle.qrSvg,
           encryptedBundle: bundle.encryptedBundle,
           encryptedString: bundle.encryptedString,
@@ -1013,12 +854,10 @@ async function createServerConsole(options = {}) {
 
   async function closeAll() {
     gateProc.stop();
-    liteProc.stop();
     if (fileShareHandle) {
       await fileShareHandle.close();
       fileShareHandle = null;
     }
-    if (bridgeManager) await bridgeManager.stopAll();
     try { fs.unlinkSync(runtimePath); } catch {}
     await new Promise((resolve) => server.close(resolve));
   }
