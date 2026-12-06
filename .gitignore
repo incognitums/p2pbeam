@@ -1,0 +1,38 @@
+# Runtime state and credentials — never commit these
+config.json
+pair.txt
+*.bak-*
+audit.jsonl
+state.json
+client.mcp.json
+console-admin.token
+console.runtime.json
+trusted_devices
+lockout-state.json
+p2pgate-server.json
+.env
+.env.*
+
+# Logs from local runs
+*.log
+
+# Dependencies & packaged artifacts
+node_modules/
+dist/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Android build outputs & downloaded native runtime artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+android/app/src/main/jniLibs/
+android/app/src/main/cpp/libnode/
+
+# Templates that ARE meant to be committed:
+#   config.example.json   (desktop)
+#   config.termux.json    (phone; paths only, no secrets)

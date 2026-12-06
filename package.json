@@ -1,0 +1,34 @@
+{
+  "name": "p2pbeam",
+  "version": "0.1.0",
+  "description": "P2P loopback file & MCP beam over p2pgate (zero Cloud, zero Tailscale)",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "p2pbeam": "cli.js"
+  },
+  "files": [
+    "cli.js",
+    "server.js",
+    "console-server.js",
+    "console-client.js",
+    "lib/",
+    "ui/",
+    "tray/",
+    "start-tray.cmd",
+    "config.example.json",
+    "docs/",
+    "README.md"
+  ],
+  "scripts": {
+    "console": "node cli.js console",
+    "client-ui": "node cli.js client-ui",
+    "check": "node --check cli.js && node --check server.js && node --check console-server.js && node --check console-client.js && node --check lib/p2pgate-bridge.js && node --check lib/pairing.js && node --check lib/targets.js && node --check lib/devices.js && node --check lib/clients.js && node --check lib/http-ui.js && node --check lib/state.js && node --check lib/bridges.js && node --check lib/fileshare.js",
+    "test": "node test-cli.js && node test-console.js && node test-fileshare.js && node selftest.js"
+  },
+  "dependencies": {
+    "p2pgate": ">=1.16.0 <2.0.0"
+  }
+}

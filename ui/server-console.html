@@ -1,0 +1,1208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>p2pbeam Console</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232563eb'/%3E%3Cstop offset='1' stop-color='%2310b981'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M9 16L23 10M9 16L23 22' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='9' cy='16' r='3' fill='%23fff'/%3E%3Ccircle cx='23' cy='10' r='3' fill='%23fff'/%3E%3Ccircle cx='23' cy='22' r='3' fill='%23fff'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:dark;--bg:#090d16;--side:#0c1220;--card:#11192b;--card2:#0e1524;--line:#1f2b45;--fg:#e8eefc;--muted:#8b9dc3;--ok:#22c55e;--warn:#f59e0b;--err:#f87171;--accent:#2563eb;--green:#10b981}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);height:100vh;overflow:hidden}
+.shell{display:grid;grid-template-columns:236px 1fr;height:100vh}
+.sidebar{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:1rem .85rem}
+.brand{display:flex;align-items:center;gap:.65rem;padding:.25rem .4rem 1rem;border-bottom:1px solid var(--line);margin-bottom:.75rem}
+.brand-icon{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#2563eb,#10b981);display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff}
+.brand-title{font-weight:700;font-size:.98rem;line-height:1.15}
+.brand-sub{font-size:.74rem;color:var(--muted)}
+.nav{display:flex;flex-direction:column;gap:.25rem;flex:1}
+.nav-btn{display:flex;align-items:center;justify-content:space-between;background:transparent;color:var(--muted);border:0;border-radius:10px;padding:.55rem .75rem;text-align:left;cursor:pointer;font:inherit}
+.nav-btn:hover{background:rgba(255,255,255,.04);color:var(--fg)}
+.nav-btn.active{background:rgba(37,99,235,.18);color:#93c5fd;border:1px solid rgba(59,130,246,.3)}
+.side-foot{border-top:1px solid var(--line);padding-top:.75rem;display:flex;flex-direction:column;gap:.55rem}
+.stat-line{display:flex;align-items:center;justify-content:space-between;font-size:.82rem;color:var(--muted)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#64748b;margin-right:.4rem}
+.dot.ok{background:var(--ok)}.dot.err{background:var(--err)}.dot.warn{background:var(--warn)}
+.main{display:flex;flex-direction:column;overflow:hidden}
+.topbar{display:flex;align-items:center;justify-content:space-between;padding:.85rem 1.35rem;border-bottom:1px solid var(--line);background:var(--side)}
+.topbar h1{font-size:1.05rem;margin:0}
+.content{padding:1.25rem 1.35rem;overflow:auto;flex:1}
+.two-col{display:grid;gap:1rem;grid-template-columns:1.35fr 1fr;align-items:start}
+@media(max-width:980px){.two-col{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1rem;margin-bottom:1rem}
+.card h2{font-size:.82rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 .75rem}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.75rem;flex-wrap:wrap}
+.card-head h2{margin:0}
+.row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.55rem .7rem;border-radius:10px;background:var(--card2);border:1px solid var(--line);margin-bottom:.5rem}
+.row:last-child{margin-bottom:0}
+.stats-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin-bottom:.85rem}
+@media(max-width:980px){.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat-box{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:.65rem .75rem}
+.stat-val{font-size:1.12rem;font-weight:700;line-height:1.2}
+.stat-lbl{font-size:.74rem;color:var(--muted);margin-top:.15rem}
+button{font:inherit;background:var(--accent);color:#fff;border:0;border-radius:9px;padding:.48rem .85rem;cursor:pointer;font-weight:500}
+button.green{background:var(--green);color:#042f2e;font-weight:700}
+button.ghost{background:#24324d;color:var(--fg)}
+button.danger{background:#b91c1c}
+button.btn-sm{padding:.3rem .6rem;font-size:.8rem}
+button:disabled{opacity:.5;cursor:not-allowed}
+input,select,textarea{font:inherit;background:#080d17;color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:.5rem .65rem;width:100%}
+.actions{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.inline-form{display:flex;gap:.45rem;align-items:center;margin-top:.45rem;flex-wrap:wrap}
+.hist-row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.45rem .65rem;border-radius:8px;background:var(--card2);border:1px solid var(--line);margin-bottom:.4rem;font-size:.82rem}
+.hist-row:last-child{margin-bottom:0}
+.pill{display:inline-flex;align-items:center;justify-content:center;padding:.2rem .6rem;border-radius:999px;font-size:.75rem;line-height:1.2;background:#1b2a44;color:var(--muted)}
+.pill.ok{background:rgba(34,197,94,.16);color:var(--ok)}
+.pill.warn{background:rgba(245,158,11,.16);color:var(--warn)}
+.pill.err{background:rgba(248,113,113,.16);color:var(--err)}
+.pill.info{background:rgba(59,130,246,.18);color:#93c5fd}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.82rem;word-break:break-all}
+.muted{color:var(--muted);font-size:.84rem}
+.qr-wrap{background:#fff;padding:10px;border-radius:10px;width:220px;max-width:100%;margin:.75rem 0}
+.qr-wrap svg{display:block;width:100%;height:auto}
+pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.75rem;max-height:420px;overflow:auto;font-size:.78rem;margin:0}
+.banner{padding:.6rem .85rem;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);color:var(--warn);font-size:.85rem;margin-bottom:1rem}
+.hidden{display:none!important}
+.login-wrap{display:grid;place-items:center;height:100vh}
+</style>
+</head>
+<body>
+
+<section id="login" class="login-wrap hidden">
+  <div class="card" style="width:400px;max-width:92vw">
+    <h2>p2pbeam Console Token</h2>
+    <p class="muted">Open via the p2pbeam Tray icon, paste the token from the console URL, or enter your headless Console Admin Token (<code>P2PBEAM_CONSOLE_TOKEN</code> / <code>console-admin.token</code>).</p>
+    <input id="token-input" type="password" placeholder="Console Admin Token">
+    <div class="actions" style="margin-top:.75rem"><button id="token-save">Connect</button></div>
+    <p id="login-err" class="muted" style="color:var(--err)"></p>
+  </div>
+</section>
+
+<div id="app" class="shell hidden">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon">P2P</div>
+      <div>
+        <div class="brand-title">p2pbeam Console</div>
+        <div class="brand-sub">Loopback P2P Tunnel</div>
+      </div>
+    </div>
+    <nav class="nav">
+      <button class="nav-btn active" data-tab="setup"><span>Setup &amp; Connect</span></button>
+      <button class="nav-btn" data-tab="fileshare"><span>File Share</span><span class="pill" id="nav-fs-pill">Off</span></button>
+      <button class="nav-btn" data-tab="pairing"><span>Pairing &amp; QR</span></button>
+      <button class="nav-btn" data-tab="targets"><span>Targets Allowlist</span><span class="pill" id="nav-target-count">0</span></button>
+      <button class="nav-btn" data-tab="devices"><span>Clients &amp; Security</span><span class="pill" id="nav-dev-count">0 online</span></button>
+      <button class="nav-btn" data-tab="logs"><span>Live Logs</span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="stat-line"><span><span class="dot" id="dot-gate"></span>p2pgate</span><span id="lbl-gate">Stopped</span></div>
+      <div class="stat-line"><span><span class="dot" id="dot-lite"></span>Lite MCP</span><span id="lbl-lite">Stopped</span></div>
+      <div class="stat-line"><span><span class="dot ok"></span>Console</span><span id="lbl-host">127.0.0.1</span></div>
+      <button id="side-toggle-gate" class="green" style="width:100%;margin-top:.25rem">Start Tunnel</button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <h1 id="page-title">Setup &amp; Connect</h1>
+      <div class="actions">
+        <span class="pill" id="top-state-pill">checking…</span>
+        <button id="top-restart" class="ghost">Restart Tunnel</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div id="restart-banner" class="banner hidden">
+        Configuration changed — click <b>Restart Tunnel</b> to apply changes.
+      </div>
+
+      <!-- TAB: SETUP -->
+      <section id="tab-setup">
+        <div class="two-col">
+          <div>
+            <div class="card">
+              <h2>Tunnel &amp; Local Services</h2>
+              <div class="row">
+                <div>
+                  <div><b>p2pgate P2P Tunnel</b></div>
+                  <div class="muted">Headless SCRAM + trusted_devices (no Tailscale)</div>
+                </div>
+                <div class="actions">
+                  <button id="gate-start">Start</button>
+                  <button id="gate-stop" class="danger">Stop</button>
+                </div>
+              </div>
+              <div class="row">
+                <div style="flex:1;min-width:0">
+                  <div><b>p2pbeam Lite Server (6 tools)</b></div>
+                  <div class="muted" id="lite-root-line">127.0.0.1:8787 workspace MCP</div>
+                  <div id="lite-ws-box" class="hidden" style="display:flex;gap:.4rem;align-items:center;margin-top:.45rem;flex-wrap:wrap">
+                    <input id="lite-ws-input" placeholder="e.g. D:\work" style="flex:1;min-width:180px;padding:.3rem .5rem">
+                    <button id="lite-ws-save" style="padding:.32rem .65rem">Save</button>
+                    <button id="lite-ws-cancel" class="ghost" style="padding:.32rem .65rem">Cancel</button>
+                  </div>
+                </div>
+                <div class="actions">
+                  <button id="lite-ws-edit" class="ghost">Workspace</button>
+                  <button id="lite-start">Start</button>
+                  <button id="lite-stop" class="danger">Stop</button>
+                </div>
+              </div>
+              <div class="row">
+                <div>
+                  <div><b>WinHelm Bearer Token</b></div>
+                  <div class="muted">Client/IDE sends Authorization header directly</div>
+                </div>
+                <button id="copy-winhelm-token" class="ghost">Copy Token</button>
+              </div>
+              <div id="service-msg" class="muted" style="margin-top:.5rem"></div>
+            </div>
+
+            <div class="card">
+              <h2>Quick Pairing</h2>
+              <div class="muted" style="margin-bottom:.6rem">Generate a <code>BEAM1</code> string + QR Code for all enabled targets.</div>
+              <div class="actions">
+                <button id="quick-pair-btn">Generate Pairing &amp; QR</button>
+                <button id="quick-copy-btn" class="ghost hidden">Copy BEAM1</button>
+              </div>
+              <div id="quick-pair-box" class="hidden" style="margin-top:.75rem">
+                <div class="qr-wrap" id="quick-qr"></div>
+                <textarea id="quick-pair-text" rows="2" readonly class="mono"></textarea>
+                <div id="quick-pair-msg" class="muted" style="margin-top:.4rem"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>System Readiness</h2>
+            <div id="readiness-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: FILE SHARE -->
+      <section id="tab-fileshare" class="hidden">
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.75rem">
+            <h2 style="margin:0">Two-Way File Share</h2>
+            <span class="pill" id="fs-status-pill">Stopped</span>
+          </div>
+          <div style="display:grid;gap:.6rem;max-width:560px">
+            <label class="muted">Shared Folder (Download &amp; Upload) <input id="fs-share-dir" placeholder="e.g. D:\beam-share"></label>
+            <label class="muted">Access Mode
+              <select id="fs-access-mode">
+                <option value="readonly">Read-Only (Download only)</option>
+                <option value="upload">Read + Upload (Download, Upload &amp; New Folder)</option>
+                <option value="full">Full File Manager (Upload, New Folder, Rename &amp; Delete)</option>
+              </select>
+            </label>
+            <div style="display:flex;gap:.6rem">
+              <label class="muted" style="flex:1">Max File (MB, 0=Unlimited) <input id="fs-max-mb" type="number" min="0" value="4096"></label>
+              <label class="muted" style="flex:1">Daily Quota (MB, 0=Unlimited) <input id="fs-quota-mb" type="number" min="0" value="20480"></label>
+            </div>
+            <div class="actions" style="margin-top:.3rem">
+              <button id="fs-start" class="green">Start File Share</button>
+              <button id="fs-stop" class="danger">Stop / Revoke</button>
+            </div>
+            <div id="fs-msg" class="muted"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: PAIRING -->
+      <section id="tab-pairing" class="hidden">
+        <div class="card">
+          <h2>Pairing Generator (BEAM1 / Encrypted .p2pbeam / QR)</h2>
+          <label class="muted">Optional passphrase (creates AES-256-GCM encrypted <code>.p2pbeam</code> bundle)</label>
+          <input id="pair-pass" type="password" placeholder="min 6 chars (leave blank for BEAM1 + QR)" style="margin:.35rem 0 .7rem;max-width:420px;display:block">
+          <div class="actions">
+            <button id="pair-gen">Generate Pairing</button>
+            <button id="pair-rotate" class="ghost">Rotate Connection Password</button>
+          </div>
+          <div id="pair-out" class="hidden" style="margin-top:.85rem">
+            <div class="qr-wrap" id="pair-qr"></div>
+            <textarea id="pair-text" rows="3" readonly class="mono"></textarea>
+            <div class="actions" style="margin-top:.5rem">
+              <button id="pair-copy" class="ghost">Copy BEAM1</button>
+              <button id="pair-download" class="ghost hidden">Download .p2pbeam</button>
+            </div>
+          </div>
+          <div id="pair-msg" class="muted" style="margin-top:.5rem"></div>
+        </div>
+      </section>
+
+      <!-- TAB: TARGETS -->
+      <section id="tab-targets" class="hidden">
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.75rem;flex-wrap:wrap">
+            <h2 style="margin:0">Loopback Target Allowlist (127.0.0.1 only)</h2>
+            <div class="actions">
+              <button id="t-detect" class="ghost">Auto Detect</button>
+              <button id="t-reset" class="ghost">Restore Defaults</button>
+            </div>
+          </div>
+          <div id="t-detect-msg" class="muted" style="margin-bottom:.5rem"></div>
+          <div id="targets-list"></div>
+          <details style="margin-top:.85rem">
+            <summary class="muted" style="cursor:pointer">+ Add custom loopback target</summary>
+            <div style="display:grid;gap:.5rem;margin-top:.6rem;max-width:420px">
+              <input id="t-name" placeholder="name (e.g. custom-mcp)">
+              <input id="t-label" placeholder="label">
+              <input id="t-port" type="number" placeholder="server port (1024-65535)">
+              <input id="t-client-port" type="number" placeholder="client local port (e.g. 18895)">
+              <button id="t-add">Add Target</button>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- TAB: CLIENTS & SECURITY -->
+      <section id="tab-devices" class="hidden">
+        <div class="card">
+          <div class="card-head">
+            <h2>Security &amp; Live Telemetry</h2>
+            <span class="pill" id="sec-live-pill">Checking…</span>
+          </div>
+          <div class="stats-grid" id="sec-stats">
+            <div class="stat-box">
+              <div class="stat-lbl">Online Clients</div>
+              <div class="stat-val" id="stat-online">0</div>
+              <div class="muted" id="stat-conns">0 active connections</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-lbl">Traffic (In / Out)</div>
+              <div class="stat-val" id="stat-traffic">0 B / 0 B</div>
+              <div class="muted" id="stat-uptime">Uptime -</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-lbl">Trusted Devices</div>
+              <div class="stat-val" id="stat-trusted">0 / 0</div>
+              <div class="muted" id="stat-trusted-sub">Trusted + password</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-lbl">Blocked / Revoked</div>
+              <div class="stat-val" id="stat-blocked">0</div>
+              <div class="muted" id="stat-blocked-sub">0 rejected handshakes</div>
+            </div>
+          </div>
+          <div class="row" style="flex-wrap:wrap">
+            <div style="flex:1;min-width:220px">
+              <div><b>Access Policy</b></div>
+              <div class="muted" id="sec-policy-hint">Allow trusted devices (fastpath) or clients pairing with BEAM1 + password.</div>
+            </div>
+            <div class="actions">
+              <select id="sec-policy-select" style="width:auto;min-width:240px">
+                <option value="password">Password + Trusted (Default)</option>
+                <option value="approved-only">Strict: Approved-Only (Registry)</option>
+              </select>
+              <button id="sec-policy-apply" class="btn-sm">Apply Policy</button>
+            </div>
+          </div>
+          <div id="sec-msg" class="muted" style="margin-top:.45rem"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Live Connected Clients</h2>
+            <div class="actions">
+              <span class="pill" id="ctrl-status-pill">Checking…</span>
+              <button id="clients-refresh" class="ghost btn-sm">Refresh</button>
+            </div>
+          </div>
+          <div id="live-clients-list" class="muted">No active clients connected.</div>
+          <div id="clients-msg" class="muted" style="margin-top:.5rem"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Recent Unapproved Devices</h2>
+              <div class="muted">Unique guest keys seen in recent connections (1 row per device).</div>
+            </div>
+            <span class="pill" id="guests-count-pill">0</span>
+          </div>
+          <div id="recent-guests-list" class="muted">No unapproved guest devices in recent history.</div>
+          <div id="guests-msg" class="muted" style="margin-top:.5rem"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Trusted Devices</h2>
+            <span class="pill" id="trusted-count-pill">0</span>
+          </div>
+          <div id="devices-list" class="muted">No devices enrolled yet.</div>
+          <details id="dev-manual-details" style="margin-top:.85rem">
+            <summary class="muted" style="cursor:pointer">+ Add device manually by 64-hex key</summary>
+            <div style="display:grid;gap:.5rem;margin-top:.6rem;max-width:540px">
+              <input id="dev-key" class="mono" placeholder="64-hex client public key">
+              <div style="display:flex;gap:.5rem">
+                <select id="dev-mode">
+                  <option value="trusted">trusted (fastpath)</option>
+                  <option value="scram">scram (password required)</option>
+                </select>
+                <input id="dev-label" placeholder="label (e.g. lindesk)">
+              </div>
+              <button id="dev-approve">Approve / Add Device</button>
+            </div>
+          </details>
+          <div id="dev-msg" class="muted" style="margin-top:.5rem"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Blocked &amp; Revoked Clients</h2>
+            <div class="actions">
+              <span class="pill" id="blocked-count-pill">0</span>
+              <button id="unblock-all-btn" class="ghost btn-sm hidden">Unblock All</button>
+            </div>
+          </div>
+          <div id="blocked-clients-list" class="muted">No blocked or revoked clients.</div>
+        </div>
+
+        <div class="card">
+          <details id="audit-details">
+            <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:.75rem;list-style:none">
+              <span class="muted" style="font-size:.82rem;text-transform:uppercase;letter-spacing:.06em;font-weight:600">&#9656; Raw Audit Log (click to expand)</span>
+              <span class="pill" id="history-count-pill">0</span>
+            </summary>
+            <div id="audit-history-list" style="margin-top:.75rem;max-height:320px;overflow:auto" class="muted">No audit history yet.</div>
+          </details>
+        </div>
+      </section>
+
+      <!-- TAB: LOGS -->
+      <section id="tab-logs" class="hidden">
+        <div class="card">
+          <h2>Live Logs (p2pgate &amp; p2pbeam)</h2>
+          <pre id="logs-box">Waiting for logs…</pre>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const KEY = 'p2pbeam.server.token';
+const TITLES = { setup:'Setup & Connect', fileshare:'File Share', pairing:'Pairing & QR', targets:'Targets Allowlist', devices:'Clients & Security', logs:'Live Logs' };
+let token = null;
+let lastStatus = null;
+let lastEncryptedBundle = null;
+let editingTarget = null;
+let activeTab = 'setup';
+let editingClientKey = null;
+let editingGuestKey = null;
+let policyDirty = false;
+
+function el(id) { return document.getElementById(id); }
+function readHashToken() {
+  const m = location.hash.match(/[#&]t=([0-9a-f]{16,128})/);
+  return m ? m[1] : null;
+}
+
+function esc(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function shortKey(k) {
+  if (!k || typeof k !== 'string' || k.length < 24) return String(k || '-');
+  return k.slice(0, 12) + '…' + k.slice(-8);
+}
+
+function fmtBytes(n) {
+  const v = Number.isFinite(Number(n)) ? Math.max(0, Number(n)) : 0;
+  if (v < 1024) return v + ' B';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
+  if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + ' MB';
+  return (v / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+
+function fmtDuration(ms) {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + 'm ' + (s % 60) + 's';
+  const h = Math.floor(m / 60);
+  return h + 'h ' + (m % 60) + 'm';
+}
+
+function fmtTime(ts) {
+  if (!ts) return '-';
+  const ms = typeof ts === 'number' ? ts : Date.parse(ts);
+  if (!Number.isFinite(ms)) return String(ts);
+  return new Date(ms).toLocaleString();
+}
+
+async function copyText(txt, msgEl, label) {
+  try {
+    await navigator.clipboard.writeText(txt);
+    if (msgEl) msgEl.textContent = label + ' copied.';
+  } catch (e) {
+    if (msgEl) msgEl.textContent = 'Copy failed: ' + (e.message || e);
+  }
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: { authorization: 'Bearer ' + token }, cache: 'no-store' };
+  if (body !== undefined) { opts.headers['content-type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
+  if (res.status === 401) throw new Error('UNAUTHORIZED');
+  if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+document.querySelectorAll('.nav-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.tab;
+    activeTab = tab;
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    Object.keys(TITLES).forEach((k) => el('tab-' + k).classList.toggle('hidden', k !== tab));
+    el('page-title').textContent = TITLES[tab];
+    if (tab === 'devices') refreshClients().catch(() => {});
+  });
+});
+
+function renderTrustedDevices(devices, { showActions = true } = {}) {
+  const dWrap = el('devices-list');
+  const countPill = el('trusted-count-pill');
+  if (countPill) countPill.textContent = String(devices.length);
+  if (!devices.length) {
+    dWrap.textContent = 'No devices enrolled yet.';
+    return;
+  }
+  dWrap.innerHTML = '';
+  for (const d of devices) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    if (d.error) {
+      row.innerHTML = `<div class="muted">Line ${esc(d.line)}: ${esc(d.error)}</div>`;
+      dWrap.appendChild(row);
+      continue;
+    }
+    const badges = [
+      `<span class="pill ${d.active ? 'ok' : 'err'}">${esc(d.profile)}${d.active ? '' : ' (expired)'}</span>`
+    ];
+    if (d.online) badges.push('<span class="pill ok">Online</span>');
+    if (d.revoked) badges.push('<span class="pill err">Revoked</span>');
+    else if (d.locked) badges.push('<span class="pill warn">Locked</span>');
+
+    row.innerHTML = `
+      <div style="flex:1;min-width:0">
+        <div>${d.online ? '<span class="dot ok"></span>' : ''}<b>${esc(d.label || '(unnamed)')}</b> ${badges.join(' ')}</div>
+        <div class="mono muted">${esc(shortKey(d.key))}${d.lastSeenAt ? ' · last seen ' + esc(fmtTime(d.lastSeenAt)) : ''}</div>
+      </div>
+      <div class="actions">
+        <button class="d-copy ghost btn-sm">Copy Key</button>
+        ${showActions ? '<button class="d-remove ghost btn-sm">Remove</button>' : ''}
+        <button class="d-revoke danger btn-sm">Kick &amp; Revoke</button>
+      </div>`;
+    row.querySelector('.d-copy').addEventListener('click', () => copyText(d.key, el('dev-msg'), 'Public key'));
+    if (showActions) {
+      row.querySelector('.d-remove').addEventListener('click', async () => {
+        try {
+          const r = await api('POST', '/api/devices/revoke', { key: d.key, ban: false });
+          el('dev-msg').textContent = `Removed ${shortKey(d.key)} from trusted list (not banned).`;
+          if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+          await refresh();
+        } catch (e) { el('dev-msg').textContent = e.message; }
+      });
+    }
+    row.querySelector('.d-revoke').addEventListener('click', async () => {
+      if (!confirm(`Kick active sessions and permanently revoke ${d.label || shortKey(d.key)}?`)) return;
+      try {
+        const r = await api('POST', '/api/devices/revoke', { key: d.key, ban: true });
+        el('dev-msg').textContent = r.live
+          ? `Revoked ${shortKey(d.key)} immediately (closed ${r.closed} stream(s)).`
+          : `Revoked ${shortKey(d.key)} (saved to blocklist).`;
+        await refresh();
+      } catch (e) { el('dev-msg').textContent = e.message; }
+    });
+    dWrap.appendChild(row);
+  }
+}
+
+async function refreshClients() {
+  const snap = await api('GET', '/api/clients');
+  const sum = snap.summary || {};
+  const sec = snap.security || {};
+
+  el('stat-online').textContent = String(sum.connectedClients || 0);
+  el('stat-conns').textContent = (sum.activeConnections || 0) + ' active connection(s)';
+  el('stat-traffic').textContent = fmtBytes(sum.totalIn) + ' / ' + fmtBytes(sum.totalOut);
+  el('stat-uptime').textContent = snap.controlAvailable ? ('Uptime ' + fmtDuration(sum.uptimeMs)) : 'Control offline';
+  el('stat-trusted').textContent = `${sum.activeTrustedCount || 0} / ${sum.trustedCount || 0}`;
+  el('stat-trusted-sub').textContent = sec.accessPolicy === 'approved-only' ? 'Strict allowlist active' : 'Trusted + password';
+  el('stat-blocked').textContent = String(sum.blockedCount || 0);
+  el('stat-blocked-sub').textContent = (sum.totalBlockedAttempts || 0) + ' rejected handshakes';
+
+  if (!policyDirty) {
+    el('sec-policy-select').value = sec.accessPolicy || 'password';
+  }
+  const secPill = el('sec-live-pill');
+  if (sec.restartPending) {
+    secPill.className = 'pill warn';
+    secPill.textContent = 'Restart pending';
+  } else if (!snap.controlAvailable) {
+    secPill.className = 'pill';
+    secPill.textContent = 'Configured: ' + (sec.accessPolicy || 'password');
+  } else if (sec.liveAccessPolicy === 'approved-only') {
+    secPill.className = 'pill ok';
+    secPill.textContent = 'Live: Approved-Only';
+  } else {
+    secPill.className = 'pill info';
+    secPill.textContent = 'Live: Password + Trusted';
+  }
+  el('sec-policy-hint').textContent = (sec.accessPolicy === 'approved-only')
+    ? 'Strict mode: only keys in Trusted Devices can connect, even with a valid BEAM1 + password.'
+    : 'Default mode: approved devices connect seamlessly; new devices can pair with BEAM1 + password unless revoked.';
+
+  const ctrlPill = el('ctrl-status-pill');
+  ctrlPill.className = 'pill ' + (snap.controlAvailable ? 'ok' : 'warn');
+  ctrlPill.textContent = snap.controlAvailable ? 'Control Socket Live' : 'Tunnel Stopped';
+
+  // Live connected clients (pause DOM replacement while editing an inline label form)
+  if (!editingClientKey) {
+    const cWrap = el('live-clients-list');
+    const connected = Array.isArray(snap.connected) ? snap.connected : [];
+    if (!snap.controlAvailable) {
+      cWrap.textContent = 'Tunnel stopped or control socket unavailable (' + (snap.controlError || 'offline') + ').';
+    } else if (!connected.length) {
+      cWrap.textContent = 'No active clients connected right now.';
+    } else {
+      cWrap.innerHTML = '';
+      for (const c of connected) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        const profClass = c.trusted ? (c.trustedActive ? 'ok' : 'warn') : 'info';
+        const profText = c.trusted ? c.profile : 'guest';
+        const targetsStr = c.targets && c.targets.length ? c.targets.join(', ') : 'tunnel';
+        const sinceMs = c.connectedSince ? Math.max(0, Date.now() - Date.parse(c.connectedSince)) : 0;
+        const metaParts = [
+          `target: ${targetsStr}`,
+          `${c.streamCount || 0} stream(s)`,
+          c.channels ? `${c.channels} ch` : null,
+          `↓ ${fmtBytes(c.bytesIn)} / ↑ ${fmtBytes(c.bytesOut)}`,
+          c.connectedSince ? fmtDuration(sinceMs) : null
+        ].filter(Boolean);
+
+        row.innerHTML = `
+          <div style="flex:1;min-width:0">
+            <div>
+              <span class="dot ok"></span>
+              <b>${esc(c.label || 'Guest / Unlabeled')}</b>
+              <span class="pill ${profClass}">${esc(profText)}</span>
+            </div>
+            <div class="mono muted">${esc(shortKey(c.key))}</div>
+            <div class="muted">${esc(metaParts.join(' · '))}</div>
+            <div class="inline-form hidden">
+              <input class="lc-label" placeholder="Device label (e.g. Pixel 8 Pro)" value="${esc(c.label || '')}" style="flex:1;min-width:160px;padding:.32rem .5rem">
+              <select class="lc-mode" style="width:auto;padding:.32rem .5rem">
+                <option value="trusted" ${c.profile !== 'scram' ? 'selected' : ''}>trusted</option>
+                <option value="scram" ${c.profile === 'scram' ? 'selected' : ''}>scram</option>
+              </select>
+              <button class="lc-save btn-sm">Save</button>
+              <button class="lc-cancel ghost btn-sm">Cancel</button>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="lc-copy ghost btn-sm">Copy Key</button>
+            <button class="lc-approve ghost btn-sm">${c.trusted ? 'Edit Label' : 'Approve'}</button>
+            <button class="lc-revoke danger btn-sm">Kick &amp; Revoke</button>
+          </div>`;
+
+        const form = row.querySelector('.inline-form');
+        const labelInput = row.querySelector('.lc-label');
+        row.querySelector('.lc-copy').addEventListener('click', () => copyText(c.key, el('clients-msg'), 'Public key'));
+        row.querySelector('.lc-approve').addEventListener('click', () => {
+          const opening = form.classList.contains('hidden');
+          form.classList.toggle('hidden');
+          editingClientKey = opening ? c.key : null;
+          if (opening) labelInput.focus();
+        });
+        row.querySelector('.lc-cancel').addEventListener('click', () => {
+          editingClientKey = null;
+          form.classList.add('hidden');
+          refreshClients().catch(() => {});
+        });
+        row.querySelector('.lc-save').addEventListener('click', async () => {
+          const label = labelInput.value.trim();
+          const mode = row.querySelector('.lc-mode').value;
+          try {
+            await api('POST', '/api/devices/approve', { key: c.key, mode, label });
+            editingClientKey = null;
+            el('clients-msg').textContent = `Saved trusted label "${label || '(unnamed)'}" for ${shortKey(c.key)}.`;
+            await refresh();
+          } catch (e) { el('clients-msg').textContent = e.message; }
+        });
+        row.querySelector('.lc-revoke').addEventListener('click', async () => {
+          if (!confirm(`Kick and permanently revoke ${c.label || shortKey(c.key)}? They will be disconnected immediately and blocked from reconnecting.`)) return;
+          try {
+            editingClientKey = null;
+            const r = await api('POST', '/api/clients/revoke', { key: c.key });
+            el('clients-msg').textContent = `Revoked ${shortKey(c.key)} (closed ${r.closed} stream(s)).`;
+            await refresh();
+          } catch (e) { el('clients-msg').textContent = e.message; }
+        });
+        cWrap.appendChild(row);
+      }
+    }
+  }
+
+  // Deduplicated recent unapproved guests (1 row per unique key)
+  const guests = (Array.isArray(snap.recentClients) ? snap.recentClients : [])
+    .filter((c) => !c.trusted && !c.revoked && !c.locked);
+  const gPill = el('guests-count-pill');
+  gPill.textContent = String(guests.length);
+  gPill.className = 'pill ' + (guests.length > 0 ? 'info' : '');
+
+  if (!editingGuestKey) {
+    const gWrap = el('recent-guests-list');
+    if (!guests.length) {
+      gWrap.textContent = 'No unapproved guest devices in recent history.';
+    } else {
+      gWrap.innerHTML = '';
+      for (const c of guests) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        const statsParts = [
+          c.lastSeenAt ? `Last seen ${fmtTime(c.lastSeenAt)}` : null,
+          `${c.successCount || 0} logins`,
+          c.targets && c.targets.length ? `targets: ${c.targets.join(', ')}` : null,
+          c.declinedCount > 0 ? `${c.declinedCount} declined` : null
+        ].filter(Boolean);
+
+        row.innerHTML = `
+          <div style="flex:1;min-width:0">
+            <div>
+              ${c.online ? '<span class="dot ok"></span><span class="pill ok">Online</span> ' : ''}
+              <b>Guest Device</b>
+              <span class="pill info">Guest</span>
+            </div>
+            <div class="mono muted">${esc(shortKey(c.key))}</div>
+            <div class="muted">${esc(statsParts.join(' · '))}</div>
+            <div class="inline-form hidden">
+              <input class="rg-label" placeholder="Device label (e.g. My Phone)" style="flex:1;min-width:160px;padding:.32rem .5rem">
+              <select class="rg-mode" style="width:auto;padding:.32rem .5rem">
+                <option value="trusted" selected>trusted</option>
+                <option value="scram">scram</option>
+              </select>
+              <button class="rg-save btn-sm">Save</button>
+              <button class="rg-cancel ghost btn-sm">Cancel</button>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="rg-copy ghost btn-sm">Copy Key</button>
+            <button class="rg-approve btn-sm">Approve</button>
+            <button class="rg-revoke danger btn-sm">Revoke</button>
+          </div>`;
+
+        const form = row.querySelector('.inline-form');
+        const labelInput = row.querySelector('.rg-label');
+        row.querySelector('.rg-copy').addEventListener('click', () => copyText(c.key, el('guests-msg'), 'Public key'));
+        row.querySelector('.rg-approve').addEventListener('click', () => {
+          const opening = form.classList.contains('hidden');
+          form.classList.toggle('hidden');
+          editingGuestKey = opening ? c.key : null;
+          if (opening) labelInput.focus();
+        });
+        row.querySelector('.rg-cancel').addEventListener('click', () => {
+          editingGuestKey = null;
+          form.classList.add('hidden');
+          refreshClients().catch(() => {});
+        });
+        row.querySelector('.rg-save').addEventListener('click', async () => {
+          const label = labelInput.value.trim();
+          const mode = row.querySelector('.rg-mode').value;
+          try {
+            await api('POST', '/api/devices/approve', { key: c.key, mode, label });
+            editingGuestKey = null;
+            el('guests-msg').textContent = `Approved ${label || shortKey(c.key)} (${mode}).`;
+            await refresh();
+          } catch (e) { el('guests-msg').textContent = e.message; }
+        });
+        row.querySelector('.rg-revoke').addEventListener('click', async () => {
+          if (!confirm(`Revoke and block ${shortKey(c.key)}? They will be disconnected immediately and blocked from reconnecting.`)) return;
+          try {
+            editingGuestKey = null;
+            const r = await api('POST', '/api/clients/revoke', { key: c.key });
+            el('guests-msg').textContent = `Revoked ${shortKey(c.key)} (closed ${r.closed} stream(s)).`;
+            await refresh();
+          } catch (e) { el('guests-msg').textContent = e.message; }
+        });
+        gWrap.appendChild(row);
+      }
+    }
+  }
+
+  renderTrustedDevices(snap.devices || []);
+
+  // Blocked & Revoked clients
+  const bList = Array.isArray(snap.blocked) ? snap.blocked : [];
+  el('blocked-count-pill').textContent = String(bList.length);
+  el('unblock-all-btn').classList.toggle('hidden', bList.length === 0);
+  const bWrap = el('blocked-clients-list');
+  if (!bList.length) {
+    bWrap.textContent = 'No blocked or revoked clients.';
+  } else {
+    bWrap.innerHTML = '';
+    for (const b of bList) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      let badgeClass = 'warn';
+      let badgeText = `Failures: ${b.failures || 0}`;
+      if (b.revoked) { badgeClass = 'err'; badgeText = 'Revoked (Manual)'; }
+      else if (b.permanent) { badgeClass = 'err'; badgeText = 'Locked (Permanent)'; }
+      else if (b.locked) { badgeClass = 'warn'; badgeText = `Locked (${fmtDuration(b.remainingMs)})`; }
+      const detail = [
+        `failures: ${b.failures || 0}`,
+        b.reason ? `reason: ${b.reason}` : null,
+        b.lastFailureAt ? `last fail: ${fmtTime(b.lastFailureAt)}` : null,
+        b.lastSeenAt ? `last seen: ${fmtTime(b.lastSeenAt)}` : null
+      ].filter(Boolean).join(' · ');
+
+      row.innerHTML = `
+        <div style="flex:1;min-width:0">
+          <div><b>${esc(b.label || shortKey(b.key))}</b> <span class="pill ${badgeClass}">${esc(badgeText)}</span></div>
+          <div class="mono muted">${esc(shortKey(b.key))}</div>
+          <div class="muted">${esc(detail)}</div>
+        </div>
+        <div class="actions">
+          <button class="b-copy ghost btn-sm">Copy Key</button>
+          <button class="b-unlock green btn-sm">Unblock</button>
+        </div>`;
+      row.querySelector('.b-copy').addEventListener('click', () => copyText(b.key, el('clients-msg'), 'Public key'));
+      row.querySelector('.b-unlock').addEventListener('click', async () => {
+        try {
+          await api('POST', '/api/clients/unblock', { key: b.key });
+          el('clients-msg').textContent = `Unblocked ${shortKey(b.key)}.`;
+          await refresh();
+        } catch (e) { el('clients-msg').textContent = e.message; }
+      });
+      bWrap.appendChild(row);
+    }
+  }
+
+  // Raw Audit Log (collapsed by default, read-only)
+  const hList = Array.isArray(snap.history) ? snap.history : [];
+  el('history-count-pill').textContent = String(hList.length);
+  const hWrap = el('audit-history-list');
+  if (!hList.length) {
+    hWrap.textContent = 'No audit history yet.';
+  } else {
+    hWrap.innerHTML = '';
+    for (const h of hList) {
+      const row = document.createElement('div');
+      row.className = 'hist-row';
+      let evClass = '';
+      if (h.event === 'auth.success') evClass = 'ok';
+      else if (h.event === 'auth.declined' || h.event === 'control.revoke' || h.event === 'device.revoke') evClass = 'err';
+      else if (h.event === 'device.unlock' || h.event === 'device.unlock_all') evClass = 'info';
+
+      const details = [
+        h.key ? (h.label ? `${h.label} (${shortKey(h.key)})` : shortKey(h.key)) : null,
+        h.target ? `target=${h.target}` : null,
+        h.mode ? `mode=${h.mode}` : null,
+        h.reason ? `reason=${h.reason}` : null,
+        h.closed !== null ? `closed=${h.closed}` : null
+      ].filter(Boolean).join(' · ');
+
+      row.innerHTML = `
+        <div style="flex:1;min-width:0">
+          <div>
+            <span class="pill ${evClass}">${esc(h.event || 'event')}</span>
+            <span class="muted" style="margin-left:.35rem">${esc(fmtTime(h.ts))}</span>
+          </div>
+          <div class="muted" style="margin-top:.2rem">${esc(details || h.source || '-')}</div>
+        </div>`;
+      hWrap.appendChild(row);
+    }
+  }
+}
+
+async function refresh() {
+  const s = await api('GET', '/api/status');
+  lastStatus = s;
+
+  el('lbl-host').textContent = s.hostname;
+  el('dot-gate').className = 'dot ' + (s.gate.running ? 'ok' : 'err');
+  el('lbl-gate').textContent = s.gate.running ? ('PID ' + s.gate.pid) : 'Stopped';
+  el('dot-lite').className = 'dot ' + (s.lite.running ? 'ok' : '');
+  el('lbl-lite').textContent = s.lite.running ? ('PID ' + s.lite.pid) : 'Stopped';
+
+  const sideBtn = el('side-toggle-gate');
+  sideBtn.textContent = s.gate.running ? 'Stop Tunnel' : 'Start Tunnel';
+  sideBtn.className = s.gate.running ? 'danger' : 'green';
+
+  const topPill = el('top-state-pill');
+  topPill.textContent = s.gate.running ? 'Tunnel Online' : 'Tunnel Stopped';
+  topPill.className = 'pill ' + (s.gate.running ? 'ok' : 'err');
+
+  el('gate-start').disabled = s.gate.running;
+  el('gate-stop').disabled = !s.gate.running;
+  el('lite-start').disabled = s.lite.running;
+  el('lite-stop').disabled = !s.lite.running;
+  if (s.liteRoot) el('lite-root-line').textContent = '127.0.0.1:8787 · root: ' + s.liteRoot;
+  el('copy-winhelm-token').disabled = !s.hasWinHelmToken;
+
+  const enabledTargets = s.targets.filter((t) => t.enabled);
+  const upTargets = enabledTargets.filter((t) => t.reachable);
+  el('nav-target-count').textContent = enabledTargets.length;
+  const onlineCount = (s.clientsSummary && s.clientsSummary.connectedClients) || 0;
+  el('nav-dev-count').textContent = onlineCount + ' online';
+  el('nav-dev-count').className = 'pill ' + (onlineCount > 0 ? 'ok' : '');
+  if (s.fileShare) {
+    el('nav-fs-pill').textContent = s.fileShare.running ? 'Live' : 'Off';
+    el('nav-fs-pill').className = 'pill ' + (s.fileShare.running ? 'ok' : '');
+    el('fs-status-pill').textContent = s.fileShare.running ? ('Listening :' + s.fileShare.port) : 'Stopped';
+    el('fs-status-pill').className = 'pill ' + (s.fileShare.running ? 'ok' : '');
+    el('fs-start').disabled = s.fileShare.running;
+    el('fs-stop').disabled = !s.fileShare.running;
+    if (!el('fs-share-dir').dataset.dirty) {
+      el('fs-share-dir').value = s.fileShare.shareDir || '';
+      el('fs-access-mode').value = s.fileShare.accessMode || (s.fileShare.inboxEnabled ? 'upload' : 'readonly');
+      el('fs-max-mb').value = s.fileShare.maxFileMb !== undefined ? s.fileShare.maxFileMb : 4096;
+      el('fs-quota-mb').value = s.fileShare.dailyQuotaMb !== undefined ? s.fileShare.dailyQuotaMb : 20480;
+    }
+  }
+
+  // Readiness checklist
+  const checks = [
+    { ok: enabledTargets.length > 0, title: 'Target allowlist configured', sub: enabledTargets.map((t) => t.name + ':' + t.port).join(', ') || 'None enabled' },
+    { ok: upTargets.length > 0, title: 'Upstream MCP reachable', sub: upTargets.length ? upTargets.map((t) => t.name + ' (up)').join(', ') : 'No enabled target answering' },
+    { ok: s.hasWinHelmToken, title: 'WinHelm Bearer token detected', sub: s.hasWinHelmToken ? 'Ready (~/.winhelm/auth-token)' : 'Not found' },
+    { ok: s.hasConnectionPassword || s.devices.length > 0, title: 'Pairing auth ready', sub: s.devices.length + ' trusted device(s)' },
+    { ok: s.gate.running, title: 'p2pgate P2P tunnel running', sub: s.gate.running ? 'PID ' + s.gate.pid : 'Click Start Tunnel' }
+  ];
+  el('readiness-list').innerHTML = checks.map((c) => `
+    <div class="row">
+      <div>
+        <div><span class="dot ${c.ok ? 'ok' : 'warn'}"></span><b>${esc(c.title)}</b></div>
+        <div class="muted" style="margin-left:1rem">${esc(c.sub)}</div>
+      </div>
+      <span class="pill ${c.ok ? 'ok' : 'warn'}">${c.ok ? 'Ready' : 'Pending'}</span>
+    </div>
+  `).join('');
+
+  // Targets (pause re-render while user is editing a port)
+  if (!editingTarget) {
+  const tWrap = el('targets-list');
+  tWrap.innerHTML = '';
+  for (const t of s.targets) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const dot = t.reachable ? '<span class="pill ok">up :' + esc(t.port) + '</span>' : '<span class="pill">down :' + esc(t.port) + '</span>';
+    row.innerHTML = `
+      <div style="flex:1;min-width:0">
+        <div><b>${esc(t.label)}</b> <span class="mono muted">(${esc(t.name)})</span> ${dot}</div>
+        <div class="muted">127.0.0.1:${esc(t.port)} → client :${esc(t.clientPort)} ${t.authHint ? '· ' + esc(t.authHint) : ''}</div>
+        <div class="edit-box hidden" style="display:flex;gap:.4rem;align-items:center;margin-top:.45rem;flex-wrap:wrap">
+          <label class="muted">Server port <input class="e-port" type="number" value="${esc(t.port)}" style="width:92px;padding:.28rem .45rem"></label>
+          <label class="muted">Client port <input class="e-cport" type="number" value="${esc(t.clientPort)}" style="width:92px;padding:.28rem .45rem"></label>
+          <button class="e-save" style="padding:.3rem .65rem">Save</button>
+          <button class="e-cancel ghost" style="padding:.3rem .65rem">Cancel</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="a-btn ghost" style="padding:.3rem .65rem">Auto</button>
+        <button class="e-btn ghost" style="padding:.3rem .65rem">Edit</button>
+        <button class="d-btn danger" style="padding:.3rem .65rem">Delete</button>
+        <label style="display:flex;align-items:center;gap:.35rem;cursor:pointer">
+          <input class="t-toggle" type="checkbox" ${t.enabled ? 'checked' : ''} style="width:auto"><span>Allow</span>
+        </label>
+      </div>`;
+    const editBox = row.querySelector('.edit-box');
+    row.querySelector('.a-btn').addEventListener('click', async () => {
+      try {
+        el('t-detect-msg').textContent = `Auto-detecting ${t.name}…`;
+        const r = await api('POST', '/api/targets/auto-detect', { name: t.name });
+        if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+        el('t-detect-msg').textContent = r.detected.length
+          ? `Detected ${t.name}:${r.detected[0].port} (${r.detected[0].source})`
+          : `${t.name} not found on local ports`;
+        await refresh();
+      } catch (e) { el('t-detect-msg').textContent = e.message; }
+    });
+    row.querySelector('.e-btn').addEventListener('click', () => {
+      const opening = editBox.classList.contains('hidden');
+      editBox.classList.toggle('hidden');
+      editingTarget = opening ? t.name : null;
+    });
+    row.querySelector('.d-btn').addEventListener('click', async () => {
+      try {
+        editingTarget = null;
+        const r = await api('POST', '/api/targets/delete', { name: t.name });
+        if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+        await refresh();
+      } catch (e) { el('t-detect-msg').textContent = e.message; }
+    });
+    row.querySelector('.e-cancel').addEventListener('click', () => {
+      editBox.classList.add('hidden');
+      editingTarget = null;
+    });
+    row.querySelector('.e-save').addEventListener('click', async () => {
+      const port = Number(row.querySelector('.e-port').value);
+      const clientPort = Number(row.querySelector('.e-cport').value || port);
+      editingTarget = null;
+      const r = await api('POST', '/api/targets/upsert', {
+        name: t.name, label: t.label, port, clientPort, enabled: t.enabled,
+        healthPath: t.healthPath, authHint: t.authHint
+      });
+      if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+      await refresh();
+    });
+    row.querySelector('.t-toggle').addEventListener('change', async (ev) => {
+      const r = await api('POST', '/api/targets/toggle', { name: t.name, enabled: ev.target.checked });
+      if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+      await refresh();
+    });
+    tWrap.appendChild(row);
+  }
+  }
+
+  if (activeTab === 'devices') {
+    await refreshClients().catch((e) => { el('clients-msg').textContent = e.message; });
+  } else {
+    renderTrustedDevices(s.devices || []);
+  }
+
+  const logs = await api('GET', '/api/logs');
+  const combined = [...logs.gate.map((l) => '[gate] ' + l), ...logs.lite.map((l) => '[lite] ' + l)];
+  el('logs-box').textContent = combined.length ? combined.join('\n') : 'No logs yet.';
+}
+
+async function boot() {
+  const fromHash = readHashToken();
+  if (fromHash) { token = fromHash; sessionStorage.setItem(KEY, token); history.replaceState(null, '', location.pathname); }
+  else { token = sessionStorage.getItem(KEY); }
+  if (!token) { el('login').classList.remove('hidden'); return; }
+  try {
+    await refresh();
+    el('login').classList.add('hidden');
+    el('app').classList.remove('hidden');
+    setInterval(() => refresh().catch(() => {}), 3000);
+  } catch (e) {
+    el('login').classList.remove('hidden');
+    el('login-err').textContent = e.message;
+  }
+}
+
+['fs-share-dir','fs-max-mb','fs-quota-mb','fs-access-mode'].forEach((id) => {
+  el(id).addEventListener('input', () => { el('fs-share-dir').dataset.dirty = '1'; });
+  el(id).addEventListener('change', () => { el('fs-share-dir').dataset.dirty = '1'; });
+});
+el('fs-start').addEventListener('click', async () => {
+  try {
+    const shareDir = el('fs-share-dir').value.trim();
+    const accessMode = el('fs-access-mode').value;
+    const r = await api('POST', '/api/fileshare/start', {
+      shareDir,
+      inboxDir: shareDir,
+      accessMode,
+      inboxEnabled: accessMode !== 'readonly',
+      maxFileMb: el('fs-max-mb').value === '' ? 4096 : Math.max(0, Number(el('fs-max-mb').value)),
+      dailyQuotaMb: el('fs-quota-mb').value === '' ? 20480 : Math.max(0, Number(el('fs-quota-mb').value))
+    });
+    delete el('fs-share-dir').dataset.dirty;
+    if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+    el('fs-msg').textContent = 'File Share running on http://127.0.0.1:' + r.port + ' (added "files" target)';
+    await refresh();
+  } catch (e) { el('fs-msg').textContent = e.message; }
+});
+el('fs-stop').addEventListener('click', async () => {
+  await api('POST', '/api/fileshare/stop', {});
+  el('fs-msg').textContent = 'File Share stopped / revoked.';
+  await refresh();
+});
+
+function submitConsoleToken() {
+  token = el('token-input').value.trim();
+  sessionStorage.setItem(KEY, token);
+  boot();
+}
+el('token-save').addEventListener('click', submitConsoleToken);
+el('token-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') submitConsoleToken();
+});
+el('side-toggle-gate').addEventListener('click', async () => {
+  await api('POST', lastStatus && lastStatus.gate.running ? '/api/gate/stop' : '/api/gate/start', {});
+  el('restart-banner').classList.add('hidden');
+  await refresh();
+});
+el('top-restart').addEventListener('click', async () => { await api('POST', '/api/gate/restart', {}); el('restart-banner').classList.add('hidden'); await refresh(); });
+el('gate-start').addEventListener('click', async () => { await api('POST', '/api/gate/start', {}); el('restart-banner').classList.add('hidden'); await refresh(); });
+el('gate-stop').addEventListener('click', async () => { await api('POST', '/api/gate/stop', {}); await refresh(); });
+el('lite-start').addEventListener('click', async () => { await api('POST', '/api/lite/start', {}); await refresh(); });
+el('lite-stop').addEventListener('click', async () => { await api('POST', '/api/lite/stop', {}); await refresh(); });
+el('lite-ws-edit').addEventListener('click', () => {
+  const box = el('lite-ws-box');
+  box.classList.toggle('hidden');
+  if (!box.classList.contains('hidden') && lastStatus && lastStatus.liteRoot) {
+    el('lite-ws-input').value = lastStatus.liteRoot;
+  }
+});
+el('lite-ws-cancel').addEventListener('click', () => { el('lite-ws-box').classList.add('hidden'); });
+el('lite-ws-save').addEventListener('click', async () => {
+  try {
+    const r = await api('POST', '/api/lite/workspace', { root: el('lite-ws-input').value.trim() });
+    el('lite-ws-box').classList.add('hidden');
+    el('service-msg').textContent = 'Workspace saved: ' + r.root + (r.restarted ? ' (Lite MCP restarted)' : '');
+    await refresh();
+  } catch (e) { el('service-msg').textContent = e.message; }
+});
+el('copy-winhelm-token').addEventListener('click', async () => {
+  try {
+    const r = await api('POST', '/api/winhelm-token', {});
+    await navigator.clipboard.writeText(r.token);
+    el('service-msg').textContent = 'WinHelm Bearer token copied.';
+  } catch (e) { el('service-msg').textContent = e.message; }
+});
+
+let quickGenerated = false;
+async function handleQuickPairing() {
+  const rotate = quickGenerated;
+  const msg = el('quick-pair-msg');
+  try {
+    const res = await api('POST', '/api/pairing/generate', { rotate });
+    el('quick-pair-box').classList.remove('hidden');
+    el('quick-copy-btn').classList.remove('hidden');
+    el('quick-qr').innerHTML = res.qrSvg || '';
+    el('quick-pair-text').value = res.pairString;
+    quickGenerated = true;
+    el('quick-pair-btn').textContent = 'Regenerate Pairing & QR';
+    if (msg) {
+      const ts = new Date().toLocaleTimeString();
+      msg.textContent = (rotate ? 'Regenerated QR at ' : 'Generated QR at ') + ts + ' — targets: ' + res.targets.map((t) => t.name + ':' + t.localPort).join(', ');
+    }
+    if (rotate) await refresh();
+  } catch (e) {
+    if (msg) msg.textContent = e.message;
+  }
+}
+
+el('quick-pair-btn').addEventListener('click', handleQuickPairing);
+el('quick-copy-btn').addEventListener('click', async () => { await navigator.clipboard.writeText(el('quick-pair-text').value); });
+
+el('t-detect').addEventListener('click', async () => {
+  el('t-detect-msg').textContent = 'Scanning local MCP ports…';
+  try {
+    const r = await api('POST', '/api/targets/auto-detect', {});
+    if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+    el('t-detect-msg').textContent = r.detected.length
+      ? 'Detected: ' + r.detected.map((d) => `${d.name}:${d.port} (${d.source})`).join(', ')
+      : 'No active local MCP services detected.';
+    await refresh();
+  } catch (e) { el('t-detect-msg').textContent = e.message; }
+});
+
+el('t-reset').addEventListener('click', async () => {
+  editingTarget = null;
+  const r = await api('POST', '/api/targets/reset', {});
+  if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+  el('t-detect-msg').textContent = 'Default targets restored.';
+  await refresh();
+});
+
+el('t-add').addEventListener('click', async () => {
+  const r = await api('POST', '/api/targets/upsert', {
+    name: el('t-name').value.trim(), label: el('t-label').value.trim(),
+    port: Number(el('t-port').value), clientPort: Number(el('t-client-port').value || el('t-port').value)
+  });
+  if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+  el('t-name').value = ''; el('t-label').value = ''; el('t-port').value = ''; el('t-client-port').value = '';
+  await refresh();
+});
+
+let tabPairGenerated = false;
+async function handlePairingTab() {
+  const rotate = tabPairGenerated;
+  try {
+    const res = await api('POST', '/api/pairing/generate', {
+      passphrase: el('pair-pass').value || undefined,
+      rotate
+    });
+    el('pair-out').classList.remove('hidden');
+    el('pair-qr').innerHTML = res.qrSvg || '<span class="muted">QR too large</span>';
+    el('pair-text').value = res.pairString;
+    lastEncryptedBundle = res.encryptedBundle;
+    el('pair-download').classList.toggle('hidden', !lastEncryptedBundle);
+    tabPairGenerated = true;
+    el('pair-gen').textContent = 'Regenerate Pairing & QR';
+    const ts = new Date().toLocaleTimeString();
+    el('pair-msg').textContent = (rotate ? 'Regenerated at ' : 'Pairing ready at ') + ts + ' for: ' + res.targets.map((t) => t.name + ':' + t.localPort).join(', ');
+    if (rotate) await refresh();
+  } catch (e) { el('pair-msg').textContent = e.message; }
+}
+
+el('pair-gen').addEventListener('click', handlePairingTab);
+el('pair-copy').addEventListener('click', async () => { await navigator.clipboard.writeText(el('pair-text').value); el('pair-msg').textContent = 'BEAM1 copied.'; });
+el('pair-download').addEventListener('click', () => {
+  if (!lastEncryptedBundle) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(lastEncryptedBundle, null, 2)], { type: 'application/json' }));
+  a.download = 'p2pbeam-pair.p2pbeam';
+  a.click();
+});
+el('pair-rotate').addEventListener('click', async () => {
+  const r = await api('POST', '/api/pairing/rotate-password', {});
+  if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+  el('pair-msg').textContent = 'Connection password rotated.';
+});
+
+el('sec-policy-select').addEventListener('change', () => { policyDirty = true; });
+el('sec-policy-apply').addEventListener('click', async () => {
+  const accessPolicy = el('sec-policy-select').value;
+  try {
+    const r = await api('POST', '/api/security/policy', { accessPolicy, applyNow: true });
+    policyDirty = false;
+    el('sec-msg').textContent = r.restarted
+      ? `Policy switched to ${r.accessPolicy} and tunnel restarted.`
+      : `Policy saved as ${r.accessPolicy}.`;
+    if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+    await refresh();
+  } catch (e) {
+    el('sec-msg').textContent = e.message;
+  }
+});
+
+el('clients-refresh').addEventListener('click', () => {
+  refreshClients().catch((e) => { el('clients-msg').textContent = e.message; });
+});
+
+el('unblock-all-btn').addEventListener('click', async () => {
+  if (!confirm('Clear all entries from the blocked/revoked list?')) return;
+  try {
+    const r = await api('POST', '/api/clients/unblock', { all: true });
+    el('clients-msg').textContent = `Cleared ${r.count} entry(s) from blocklist.`;
+    await refresh();
+  } catch (e) { el('clients-msg').textContent = e.message; }
+});
+
+el('dev-approve').addEventListener('click', async () => {
+  try {
+    const r = await api('POST', '/api/devices/approve', {
+      key: el('dev-key').value.trim(),
+      mode: el('dev-mode').value,
+      label: el('dev-label').value.trim()
+    });
+    if (r.restartRecommended) el('restart-banner').classList.remove('hidden');
+    el('dev-key').value = ''; el('dev-label').value = '';
+    el('dev-msg').textContent = r.unblocked
+      ? 'Device saved and removed from blocklist.'
+      : 'Device saved (active immediately).';
+    await refresh();
+  } catch (e) {
+    el('dev-msg').textContent = e.message;
+  }
+});
+
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+android
+dist
+docs
+scripts
+tray
+start-tray.cmd
+test-*.js
+selftest.js
+*.apk
+*.log
+.env

@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>p2pbeam Client Console</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--card:#121b2e;--line:#22304d;--fg:#e8eefc;--muted:#93a4c4;--ok:#22c55e;--warn:#f59e0b;--err:#f87171;--accent:#2563eb}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);padding:1.25rem;max-width:860px;margin-inline:auto}
+header{display:flex;align-items:center;gap:.75rem;margin-bottom:1.1rem;flex-wrap:wrap}
+h1{font-size:1.2rem;margin:0}
+.pill{display:inline-block;padding:.15rem .55rem;border-radius:999px;font-size:.78rem;background:#1b2a44;color:var(--muted)}
+.pill.ok{background:rgba(34,197,94,.18);color:var(--ok)}
+.pill.err{background:rgba(248,113,113,.18);color:var(--err)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1rem;margin-bottom:1rem}
+.card h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 .6rem}
+.row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.45rem 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+button{font:inherit;background:var(--accent);color:#fff;border:0;border-radius:9px;padding:.45rem .85rem;cursor:pointer}
+button.ghost{background:#334155}
+button.danger{background:#b91c1c}
+button:disabled{opacity:.55}
+input,textarea{font:inherit;background:#0e1627;color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:.5rem .65rem;width:100%}
+.actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.82rem;word-break:break-all}
+.muted{color:var(--muted);font-size:.85rem}
+pre{background:#090f1b;border:1px solid var(--line);border-radius:10px;padding:.75rem;max-height:200px;overflow:auto;font-size:.78rem;margin:0}
+video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:.6rem}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>p2pbeam Client Console</h1>
+  <span class="pill" id="state-pill">idle</span>
+</header>
+
+<section id="login" class="card hidden" style="max-width:440px;margin:10vh auto">
+  <h2>Console PIN / Token</h2>
+  <p class="muted">Enter the 6-digit <b>PIN</b> shown in your terminal (or paste the full token).</p>
+  <input id="token-input" type="password" inputmode="numeric" placeholder="6-digit PIN">
+  <div class="actions"><button id="token-save">Connect</button></div>
+  <p id="login-err" class="muted" style="color:var(--err)"></p>
+</section>
+
+<main id="app" class="hidden">
+  <section class="card">
+    <h2>This Device Public Key</h2>
+    <div class="row">
+      <div class="mono" id="pubkey">—</div>
+      <button id="copy-pubkey" class="ghost">Copy</button>
+    </div>
+    <div class="muted" style="margin-top:.35rem">Share this key with the Server Console if using <code>trusted</code> mode without a password.</div>
+  </section>
+
+  <section class="card">
+    <h2>Pair &amp; Connect</h2>
+    <textarea id="pair-input" rows="3" class="mono" placeholder="Paste BEAM1.xxxx, BEAM1E.xxxx, or .p2pbeam JSON"></textarea>
+    <div style="display:grid;gap:.5rem;grid-template-columns:1fr 1fr;margin-top:.5rem">
+      <input id="passphrase" type="password" placeholder="Bundle passphrase (if encrypted)">
+      <input id="file-input" type="file" accept=".p2pbeam,.json,.txt">
+    </div>
+    <div class="actions">
+      <button id="btn-connect">Connect (--mux)</button>
+      <button id="btn-scan" class="ghost">Scan QR</button>
+      <button id="btn-disconnect" class="danger hidden">Disconnect</button>
+    </div>
+    <video id="cam" playsinline muted autoplay class="hidden"></video>
+    <div id="pair-preview" class="hidden" style="margin-top:.75rem;padding:.75rem;border-radius:10px;background:#0e1b30;border:1px solid #22c55e66">
+      <div style="font-weight:600;color:var(--ok);margin-bottom:.25rem">QR / Pairing Ready</div>
+      <div id="preview-detail" class="muted"></div>
+      <div class="actions" style="margin-top:.6rem">
+        <button id="btn-confirm-connect" style="background:#10b981;color:#042f2e;font-weight:700">Confirm &amp; Connect</button>
+        <button id="btn-cancel-preview" class="ghost">Cancel</button>
+      </div>
+    </div>
+    <div id="pair-msg" class="muted" style="margin-top:.5rem"></div>
+  </section>
+
+  <section class="card" id="tunnels-card">
+    <h2>Local MCP Endpoints (127.0.0.1)</h2>
+    <div id="tunnels-list" class="muted">Not connected.</div>
+    <div id="mcp-snippet-wrap" class="hidden" style="margin-top:.75rem">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.4rem;flex-wrap:wrap">
+        <div class="muted">IDE Config Snippet:</div>
+        <div class="actions" style="margin:0">
+          <button class="ide-tab" data-ide="agy" style="padding:.25rem .6rem;font-size:.8rem">agy</button>
+          <button class="ide-tab ghost" data-ide="claude" style="padding:.25rem .6rem;font-size:.8rem">Claude</button>
+          <button class="ide-tab ghost" data-ide="cursor" style="padding:.25rem .6rem;font-size:.8rem">Cursor</button>
+          <button class="ide-tab ghost" data-ide="codex" style="padding:.25rem .6rem;font-size:.8rem">Codex</button>
+        </div>
+      </div>
+      <pre id="mcp-snippet"></pre>
+      <div class="actions"><button id="copy-snippet" class="ghost">Copy Snippet</button></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Client Logs</h2>
+    <pre id="logs-box">Waiting…</pre>
+  </section>
+</main>
+
+<script>
+'use strict';
+const KEY = 'p2pbeam.client.token';
+let token = null;
+let activeIde = 'agy';
+let lastTunnels = [];
+
+function el(id) { return document.getElementById(id); }
+
+function buildIdeSnippet(ide, tunnels) {
+  if (!tunnels || !tunnels.length) return '';
+  if (ide === 'codex') {
+    return tunnels.map((t) => `[mcp_servers.${t.name}]\nurl = "${t.mcpUrl}"`).join('\n\n');
+  }
+  const mcpServers = {};
+  for (const t of tunnels) {
+    if (ide === 'claude') mcpServers[t.name] = { type: 'streamable-http', url: t.mcpUrl };
+    else if (ide === 'cursor') mcpServers[t.name] = { url: t.mcpUrl };
+    else mcpServers[t.name] = { serverUrl: t.mcpUrl };
+  }
+  return JSON.stringify({ mcpServers }, null, 2);
+}
+
+function renderIdeSnippet() {
+  el('mcp-snippet').textContent = buildIdeSnippet(activeIde, lastTunnels);
+}
+
+document.querySelectorAll('.ide-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activeIde = btn.dataset.ide;
+    document.querySelectorAll('.ide-tab').forEach((b) => b.classList.toggle('ghost', b !== btn));
+    renderIdeSnippet();
+  });
+});
+
+function readHashToken() {
+  const m = location.hash.match(/[#&]t=([0-9a-f]{16,128})/);
+  return m ? m[1] : null;
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: { authorization: 'Bearer ' + token }, cache: 'no-store' };
+  if (body !== undefined) {
+    opts.headers['content-type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
+  if (res.status === 401) throw new Error('UNAUTHORIZED');
+  if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+async function refresh() {
+  const s = await api('GET', '/api/status');
+  el('pubkey').textContent = s.publicKeyHex || '—';
+
+  const pill = el('state-pill');
+  pill.textContent = s.hostName ? (s.state + ' · ' + s.hostName) : s.state;
+  pill.className = 'pill ' + (s.state === 'connected' ? 'ok' : s.state === 'error' ? 'err' : '');
+  el('btn-disconnect').classList.toggle('hidden', s.tunnels.length === 0);
+
+  const wrap = el('tunnels-list');
+  lastTunnels = s.tunnels || [];
+  if (!lastTunnels.length) {
+    wrap.textContent = 'Not connected.';
+    el('mcp-snippet-wrap').classList.add('hidden');
+  } else {
+    wrap.innerHTML = '';
+    for (const t of lastTunnels) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = `
+        <div>
+          <div><b>${t.name}</b> <span class="pill ${t.listening ? 'ok' : 'err'}">${t.listening ? 'listening' : 'down'}</span></div>
+          <div class="mono muted">${t.mcpUrl}</div>
+        </div>
+        <div class="actions" style="margin:0">
+          ${t.name === 'files' ? `<a href="http://127.0.0.1:${t.localPort}/" target="_blank" rel="noopener" style="background:#10b981;color:#042f2e;font-weight:700;padding:.45rem .8rem;border-radius:9px;text-decoration:none">Open Files</a>` : ''}
+          <button class="ghost">Copy URL</button>
+        </div>
+      `;
+      row.querySelector('button').addEventListener('click', async () => {
+        await navigator.clipboard.writeText(t.mcpUrl);
+        el('pair-msg').textContent = 'Copied ' + t.mcpUrl;
+      });
+      wrap.appendChild(row);
+    }
+    renderIdeSnippet();
+    el('mcp-snippet-wrap').classList.remove('hidden');
+  }
+
+  el('logs-box').textContent = s.logs && s.logs.length ? s.logs.join('\n') : 'No logs yet.';
+}
+
+async function boot() {
+  const fromHash = readHashToken();
+  if (fromHash) {
+    token = fromHash;
+    sessionStorage.setItem(KEY, token);
+    history.replaceState(null, '', location.pathname);
+  } else {
+    token = sessionStorage.getItem(KEY);
+  }
+  if (!token) { el('login').classList.remove('hidden'); return; }
+  try {
+    await refresh();
+    el('login').classList.add('hidden');
+    el('app').classList.remove('hidden');
+    setInterval(() => refresh().catch(() => {}), 3000);
+  } catch (e) {
+    el('login').classList.remove('hidden');
+    el('login-err').textContent = e.message;
+  }
+}
+
+el('token-save').addEventListener('click', async () => {
+  const val = el('token-input').value.trim();
+  if (!val) return;
+  el('login-err').textContent = '';
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pin: val })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Login failed');
+    token = data.token;
+    sessionStorage.setItem(KEY, token);
+    boot();
+  } catch (e) {
+    el('login-err').textContent = e.message;
+  }
+});
+
+el('copy-pubkey').addEventListener('click', async () => {
+  await navigator.clipboard.writeText(el('pubkey').textContent);
+  el('pair-msg').textContent = 'Public key copied.';
+});
+
+el('copy-snippet').addEventListener('click', async () => {
+  await navigator.clipboard.writeText(el('mcp-snippet').textContent);
+  el('pair-msg').textContent = 'mcp_config.json snippet copied.';
+});
+
+async function previewPairingInput() {
+  const raw = el('pair-input').value.trim();
+  const box = el('pair-preview');
+  if (!raw) { box.classList.add('hidden'); return; }
+  try {
+    const p = await api('POST', '/api/preview', {
+      input: raw,
+      passphrase: el('passphrase').value || undefined
+    });
+    box.classList.remove('hidden');
+    if (p.needsPassphrase) {
+      el('preview-detail').innerHTML = 'Encrypted bundle detected. Enter <b>passphrase</b> above, then click Connect.';
+      return;
+    }
+    const targetsHtml = p.targets.map((t) => `<code>${t.name}</code> (:${t.localPort})`).join(', ');
+    el('preview-detail').innerHTML = `Connect to server <b>${p.hostName}</b>?<br>Targets: ${targetsHtml}<br>Auth: ${p.hasPassword ? 'Password embedded' : 'Trusted device / PIN'}`;
+    el('pair-msg').textContent = '';
+  } catch (e) {
+    box.classList.add('hidden');
+    el('pair-msg').textContent = 'Invalid pairing data: ' + e.message;
+  }
+}
+
+el('file-input').addEventListener('change', async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  el('pair-input').value = (await file.text()).trim();
+  await previewPairingInput();
+});
+
+el('pair-input').addEventListener('input', () => { previewPairingInput(); });
+el('btn-cancel-preview').addEventListener('click', () => {
+  el('pair-input').value = '';
+  el('pair-preview').classList.add('hidden');
+  el('pair-msg').textContent = '';
+});
+
+async function doConnect() {
+  el('pair-msg').textContent = 'Connecting…';
+  try {
+    await api('POST', '/api/connect', {
+      input: el('pair-input').value.trim(),
+      passphrase: el('passphrase').value || undefined
+    });
+    el('pair-preview').classList.add('hidden');
+    el('pair-msg').textContent = 'Connected!';
+    await refresh();
+  } catch (e) {
+    el('pair-msg').textContent = 'Error: ' + e.message;
+  }
+}
+
+el('btn-connect').addEventListener('click', doConnect);
+el('btn-confirm-connect').addEventListener('click', doConnect);
+
+el('btn-disconnect').addEventListener('click', async () => {
+  await api('POST', '/api/disconnect', {});
+  el('pair-msg').textContent = 'Disconnected.';
+  await refresh();
+});
+
+el('btn-scan').addEventListener('click', async () => {
+  if (!('BarcodeDetector' in window)) {
+    el('pair-msg').textContent = 'QR camera scan requires BarcodeDetector support; paste BEAM1 or upload .p2pbeam file instead.';
+    return;
+  }
+  const cam = el('cam');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    cam.srcObject = stream;
+    cam.classList.remove('hidden');
+    const detector = new BarcodeDetector({ formats: ['qr_code'] });
+    const timer = setInterval(async () => {
+      try {
+        const codes = await detector.detect(cam);
+        if (codes.length > 0 && codes[0].rawValue) {
+          el('pair-input').value = codes[0].rawValue;
+          clearInterval(timer);
+          stream.getTracks().forEach((t) => t.stop());
+          cam.classList.add('hidden');
+          await previewPairingInput();
+        }
+      } catch {}
+    }, 350);
+  } catch (e) {
+    el('pair-msg').textContent = 'Camera error: ' + e.message;
+  }
+});
+
+boot();
+</script>
+</body>
+</html>

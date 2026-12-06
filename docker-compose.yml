@@ -1,0 +1,33 @@
+services:
+  p2pbeam:
+    image: p2pbeam:latest
+    build: .
+    container_name: p2pbeam
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PUID: "1026"
+      PGID: "100"
+      TZ: Asia/Bangkok
+      P2PBEAM_HOST_NAME: DS224-NAS
+      P2PBEAM_CONSOLE_HOST: 0.0.0.0
+      P2PBEAM_CONSOLE_PORT: "18889"
+      P2PBEAM_FILESHARE_PORT: "18894"
+      P2PBEAM_ACCESS_MODE: upload
+      P2PBEAM_MAX_FILE_MB: "4096"
+      P2PBEAM_DAILY_QUOTA_MB: "20480"
+      P2PBEAM_FILES_ONLY: "1"
+      P2PBEAM_AUTO_START: "1"
+      P2PBEAM_PRINT_PAIRING: "1"
+      # Uncomment to set your own >=8 char Web Console password,
+      # otherwise one is auto-generated at /data/.p2pbeam/console-admin.token:
+      # P2PBEAM_CONSOLE_TOKEN: change-me-strong-token
+    volumes:
+      # IMPORTANT: Keep /data as a Docker named volume so Linux POSIX permissions
+      # (0700/0600) stay intact for p2pgate trusted_devices & control.sock.
+      - p2pbeam_data:/data
+      # Change left side to your Synology Shared Folder, e.g. /volume1/Share:/share
+      - ./share:/share
+
+volumes:
+  p2pbeam_data:

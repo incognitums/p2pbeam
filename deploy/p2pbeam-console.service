@@ -1,0 +1,25 @@
+[Unit]
+Description=p2pbeam Server Console (headless / loopback P2P file & MCP tunnel)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Optional override file for Linux headless/LAN setup (~/.config/p2pbeam/console.env):
+#   P2PBEAM_CONSOLE_HOST=0.0.0.0
+#   P2PBEAM_CONSOLE_TOKEN=change-me-strong-token
+#   P2PBEAM_HOST_NAME=my-linux-nas
+#   P2PBEAM_SHARE_DIR=/srv/beam-share
+#   P2PBEAM_ACCESS_MODE=upload
+#   P2PBEAM_AUTO_START=1
+#   P2PBEAM_FILES_ONLY=1
+#   P2PBEAM_PRINT_PAIRING=1
+EnvironmentFile=-%h/.config/p2pbeam/console.env
+ExecStart=/usr/bin/env p2pbeam console --port 18889
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target

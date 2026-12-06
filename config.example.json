@@ -1,0 +1,12 @@
+{
+  "root": "/data/data/com.termux/files/home/work",
+  "host": "127.0.0.1",
+  "port": 8787,
+  "token": null,
+  "maxRead": 262144,
+  "jobs": {
+    "test": { "cmd": "npm", "args": ["test"], "timeoutMs": 300000 },
+    "build": { "cmd": "npm", "args": ["run", "build"], "timeoutMs": 300000 },
+    "git-status": { "cmd": "git", "args": ["status", "--short"], "timeoutMs": 30000 }
+  }
+}
