@@ -128,3 +128,23 @@ docker compose logs -f
 ### Container Environment เพิ่มเติม (Docker Entrypoint)
 - `PUID` (default `1000`), `PGID` (default `1000`): UID/GID สำหรับรันโปรเซสและการเป็นเจ้าของ `/data` + ไฟล์ที่สร้างใหม่ใน `/share`
 - `HOME` (default `/data`): ตำแหน่งที่ `p2pgate` ใช้สร้าง `~/.p2pgate` ภายใน Named Volume
+
+---
+
+## 5. แชร์ด่วนใน Terminal โดยไม่ต้องเปิด Web Console (`p2pbeam share`)
+
+สำหรับงานด่วนหรือเครื่อง Linux/SSH/Termux ที่ไม่อยากรันหน้าเว็บ Console ให้เปลือง RAM สามารถใช้คำสั่ง `p2pbeam share` รัน File Share + `p2pgate` ในโปรเซสเดียว แล้วแสดง QR Code กลาง Terminal ทันที:
+
+```bash
+# แชร์โฟลเดอร์ปัจจุบันแบบอ่านอย่างเดียว (ค่าเริ่มต้น: กุญแจชั่วคราว ปิดแล้วลบทิ้ง)
+p2pbeam share .
+
+# เปิดให้มือถืออัปโหลด/สร้างโฟลเดอร์ได้ และตั้งเวลาปิดอัตโนมัติใน 30 นาที
+p2pbeam share /srv/dropbox --upload --ttl 30m --name MY-NAS
+
+# ใช้ key เดิมที่ผูกอุปกรณ์ไว้ (--persist) หรือเข้ารหัส BEAM1E ด้วย passphrase
+p2pbeam share /srv/files --full --persist --passphrase "your-secret"
+```
+
+- **ไม่เปิดพอร์ต HTTP `18889`** (ไม่มี Web Console และไม่ต้องใช้ `console-admin.token`)
+- แสดง **QR Code + โค้ด `BEAM1`** และ log การโอนไฟล์สดในหน้าจอเดียว กด `Ctrl+C` เพื่อหยุดได้ทันที

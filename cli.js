@@ -33,6 +33,7 @@ const {
   formatConsoleBanner
 } = require('./console-server');
 const { createClientConsole } = require('./console-client');
+const { startQuickShare } = require('./lib/share');
 
 const MCP_CONFIG = path.join(os.homedir(), '.p2pbeam', 'config.json');
 const P2PGATE_DIR = path.join(os.homedir(), '.p2pgate');
@@ -46,6 +47,12 @@ function warn(msg) { out('  [warn] ' + msg); }
 function fail(msg) { out('  [fail] ' + msg); }
 function head(msg) { out('\n' + msg); }
 
+const BOOLEAN_FLAGS = new Set([
+  'readonly', 'upload', 'full', 'ephemeral', 'persist', 'no-qr', 'verbose',
+  'beam1', 'no-color',
+  'open', 'dry-run', 'auto-start', 'files-only', 'print-pairing', 'no-password', 'help'
+]);
+
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -55,6 +62,10 @@ function parseArgs(argv) {
     const eq = raw.indexOf('=');
     if (eq >= 0) {
       args[raw.slice(0, eq)] = raw.slice(eq + 1);
+      continue;
+    }
+    if (BOOLEAN_FLAGS.has(raw)) {
+      args[raw] = true;
       continue;
     }
     const next = argv[i + 1];
@@ -399,6 +410,78 @@ async function cmdConsole(args) {
   return 0;
 }
 
+async function cmdShare(args) {
+  const dir = args._[1] || args.dir || args['share-dir'] || process.cwd();
+  let accessMode = 'readonly';
+  if (args.full) accessMode = 'full';
+  else if (args.upload) accessMode = 'upload';
+  else if (args.readonly) accessMode = 'readonly';
+  else if (args.mode && args.mode !== true) accessMode = String(args.mode);
+  else if (args['access-mode'] && args['access-mode'] !== true) accessMode = String(args['access-mode']);
+
+  const verbose = Boolean(args.verbose);
+  let resolveDone = null;
+  const donePromise = new Promise((resolve) => { resolveDone = resolve; });
+
+  const formatLog = (scope, msg) => {
+    const text = String(msg || '');
+    if (scope === 'p2p' && !verbose) {
+      if (!/^(AUTH |MUX |TUNNEL |OPEN |CLOSE |ERROR |CLIENT |CONTROL |GATE |REJECT|DENIED|REVOKED|LOCKED)/i.test(text) && !/error|fail|revok|lock|connect|disconnect/i.test(text)) {
+        return;
+      }
+    }
+    out(`  [${scope}] ${text}`);
+  };
+
+  const s = await startQuickShare({
+    dir,
+    accessMode,
+    hostName: args.name && args.name !== true ? String(args.name) : undefined,
+    ttl: args.ttl && args.ttl !== true ? String(args.ttl) : undefined,
+    maxFileMb: args['max-file-mb'] !== undefined && args['max-file-mb'] !== true ? Number(args['max-file-mb']) : undefined,
+    dailyQuotaMb: args['daily-quota-mb'] !== undefined && args['daily-quota-mb'] !== true ? Number(args['daily-quota-mb']) : undefined,
+    port: args.port !== undefined && args.port !== true ? Number(args.port) : undefined,
+    clientPort: args['client-port'] !== undefined && args['client-port'] !== true ? Number(args['client-port']) : undefined,
+    passphrase: args.passphrase && args.passphrase !== true ? String(args.passphrase) : undefined,
+    password: args.password && args.password !== true ? String(args.password) : undefined,
+    stateDir: args['state-dir'] && args['state-dir'] !== true ? String(args['state-dir']) : undefined,
+    ephemeral: args.ephemeral ? true : (args.persist || args['state-dir'] ? false : true),
+    compact: !args.beam1,
+    ansi: !args['no-color'] && !process.env.NO_COLOR,
+    onLog: formatLog,
+    onClose: (reason) => {
+      if (resolveDone) resolveDone(reason);
+    }
+  });
+
+  out('p2pbeam Quick Share (no Web Console)');
+  out('  Folder : ' + s.shareDir);
+  out('  Mode   : ' + s.accessMode);
+  out('  Name   : ' + s.hostName);
+  out('  Session: ' + (s.ephemeral ? 'ephemeral (new key; auto-cleaned on exit)' : 'persistent (' + s.stateDir + ')'));
+  if (s.ttlMs) out('  TTL    : ' + Math.round(s.ttlMs / 1000) + 's');
+  out('');
+  out('  Pairing Code:');
+  out('  ' + s.displayPair);
+  if (!args['no-qr']) {
+    out('');
+    out(s.qrTerminal);
+  }
+  out('  Waiting for P2P connections... Press Ctrl+C to stop.');
+
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    await s.close('signal');
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+
+  await donePromise;
+  return 0;
+}
+
 async function cmdClientUi(args) {
   const c = await createClientConsole({
     port: args.port ? Number(args.port) : undefined,
@@ -422,6 +505,11 @@ async function cmdClientUi(args) {
 }
 
 const HELP = `p2pbeam - P2P MCP tunnel & pairing consoles
+
+  node cli.js share     [dir] [--readonly|--upload|--full] [--name <label>] [--ttl 30m]
+                        [--ephemeral|--persist] [--state-dir <dir>] [--passphrase <pw>]
+                        [--beam1] [--no-color] [--no-qr]
+      terminal-only: share a folder directly over P2P and print QR (zero Web Console)
 
   node cli.js console   [--host 127.0.0.1] [--port 18889] [--state-dir ~/.p2pbeam]
                         [--token <secret>] [--name <label>] [--auto-start]
@@ -449,6 +537,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
   if (!cmd || args.help) { process.stdout.write(HELP); return 0; }
+  if (cmd === 'share') return cmdShare(args);
   if (cmd === 'console') return cmdConsole(args);
   if (cmd === 'client-ui') return cmdClientUi(args);
   if (cmd === 'qr') return cmdQr(args);

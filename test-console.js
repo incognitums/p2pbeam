@@ -21,7 +21,9 @@ const {
   encodeEncryptedPair,
   decryptPairBundle,
   isEncryptedPairInput,
-  renderPairQrSvg
+  encodeCompactPair,
+  renderPairQrSvg,
+  renderPairQrTerminal
 } = require('./lib/pairing');
 const {
   validateTargetEntry,
@@ -32,6 +34,7 @@ const { readTrustedDevices, approveDevice, revokeDevice } = require('./lib/devic
 const { createStdioBridge, createHttpProxyBridge } = require('./lib/bridges');
 const { isAllowedHost, isAllowedOrigin } = require('./lib/http-ui');
 const { createServerConsole, serverConsoleOptionsFromArgs } = require('./console-server');
+const { parseDurationMs, startQuickShare } = require('./lib/share');
 const { createClientConsole, classifyClientAuthLog } = require('./console-client');
 
 const results = [];
@@ -457,13 +460,124 @@ async function main() {
         body: {}
       });
       const lanDecoded = lanPair.json && lanPair.json.pairString ? decodePair(lanPair.json.pairString) : null;
-      check('headless pairing uses custom hostName (DS224-TEST) and includes files target + terminal QR',
+      // 7b. Compact B2 pairing & ANSI terminal QR size reduction
+    const b2 = encodeCompactPair({
+      masterSecret: SECRET,
+      password: '79G64WAS3N4R9RXA',
+      target: 'files',
+      localPort: 18894,
+      targets: [{ name: 'files', localPort: 18894 }],
+      name: 'DS224-QUICK'
+    });
+    const b2Dec = decodePair(b2);
+    const b2Matrix = bridge.qr.qrMatrix(b2);
+    const b1 = encodePair({
+      masterSecret: SECRET,
+      password: '79G64WAS3N4R9RXA',
+      target: 'files',
+      localPort: 18894,
+      targets: [{ name: 'files', localPort: 18894 }],
+      name: 'DS224-QUICK'
+    });
+    const b1Matrix = bridge.qr.qrMatrix(b1);
+    const ansiQr = renderPairQrTerminal(b2, { margin: 2, ansi: true });
+    const plainQr = renderPairQrTerminal(b2, { margin: 2, ansi: false });
+    const multiB2 = encodeCompactPair({
+      masterSecret: SECRET,
+      password: 'custom-Utf8-pw!',
+      target: 'winhelm',
+      localPort: 18890,
+      targets: [{ name: 'winhelm', localPort: 18890 }, { name: 'files', localPort: 18894 }],
+      name: 'NAS-บ้าน'
+    });
+    const multiB2Dec = decodePair(multiB2);
+    check('compact B2 round-trips default files:18894, custom UTF-8 password & multi-target',
+      b2.startsWith('B2.') && b2.length <= 78 &&
+      b2Dec.masterSecret === SECRET && b2Dec.password === '79G64WAS3N4R9RXA' &&
+      b2Dec.target === 'files' && b2Dec.localPort === 18894 && b2Dec.name === 'DS224-QUICK' &&
+      multiB2Dec.password === 'custom-Utf8-pw!' && multiB2Dec.targets.length === 2 && multiB2Dec.name === 'NAS-บ้าน');
+    check('compact B2 shrinks QR from 53x53 down to 33x33 and renders ANSI black-on-white card',
+      b2Matrix.length === 33 && b1Matrix.length === 53 &&
+      ansiQr.includes('\x1b[30;107m') && ansiQr.includes('\x1b[0m') &&
+      plainQr.split('\n')[0].startsWith('██'));
+
+    check('headless pairing uses custom hostName (DS224-TEST) and includes files target + terminal QR',
         lanPair.status === 200 && lanDecoded && lanDecoded.name === 'DS224-TEST' &&
         lanDecoded.targets.some((t) => t.name === 'files') &&
         Boolean(headless.pairing && headless.pairing.qrTerminal));
     } finally {
       await headless.close();
     }
+
+    // 8. Quick Terminal Share (lib/share.js)
+    const badDurations = ['0', '-5s', 'abc'].filter((raw) => {
+      try { parseDurationMs(raw); return false; } catch { return true; }
+    });
+    check('parseDurationMs parses 30s/15m/2h/1d and rejects invalid values',
+      parseDurationMs('30s') === 30000 &&
+      parseDurationMs('15m') === 900000 &&
+      parseDurationMs('2h') === 7200000 &&
+      parseDurationMs('1d') === 86400000 &&
+      badDurations.length === 3);
+
+    fs.writeFileSync(path.join(headlessShare, 'sample.txt'), 'quick-share-ok\n', 'utf8');
+    const q1 = await startQuickShare({
+      dir: headlessShare,
+      hostName: 'QUICK-TEST',
+      startGate: false
+    });
+    const q1StateDir = q1.stateDir;
+    try {
+      const q1Decoded = decodePair(q1.pairString);
+      const q1List = await requestJson(q1.fileSharePort, '/api/list');
+      const q1Upload = await requestJson(q1.fileSharePort, '/api/upload?name=blocked.txt', {
+        method: 'POST',
+        body: 'nope'
+      });
+      check('startQuickShare ephemeral mode defaults to readonly, serves list, refuses upload, and renders QR',
+        q1.ephemeral === true &&
+        q1.accessMode === 'readonly' &&
+        q1Decoded.name === 'QUICK-TEST' &&
+        q1Decoded.targets.some((t) => t.name === 'files') &&
+        /[█▄▀]/.test(q1.qrTerminal) &&
+        q1List.status === 200 && q1List.json.entries.some((e) => e.name === 'sample.txt') &&
+        q1Upload.status === 403);
+    } finally {
+      await q1.close();
+    }
+    check('startQuickShare ephemeral close removes temporary state dir',
+      !fs.existsSync(q1StateDir));
+
+    const quickPersistState = path.join(tmpDir, 'quick-persist');
+    let closedReason = null;
+    let resolveClosed;
+    const closedDone = new Promise((r) => { resolveClosed = r; });
+    const q2 = await startQuickShare({
+      dir: headlessShare,
+      stateDir: quickPersistState,
+      accessMode: 'upload',
+      passphrase: 'secret-pass',
+      ttl: '150ms',
+      startGate: false,
+      onClose: (reason) => {
+        closedReason = reason;
+        resolveClosed();
+      }
+    });
+    const q2Decrypted = decryptPairBundle(q2.encryptedString, 'secret-pass');
+    await Promise.race([closedDone, new Promise((r) => setTimeout(r, 3000))]);
+    let postTtlClosed = false;
+    try {
+      await requestJson(q2.fileSharePort, '/api/list');
+    } catch {
+      postTtlClosed = true;
+    }
+    check('startQuickShare persistent + passphrase + ttl emits BEAM1E and auto-closes cleanly',
+      q2.ephemeral === false &&
+      isEncryptedPairInput(q2.encryptedString) &&
+      q2Decrypted.targets[0].name === 'files' &&
+      closedReason === 'ttl' &&
+      postTtlClosed);
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
