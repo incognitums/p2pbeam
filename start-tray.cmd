@@ -1,2 +1,2 @@
 @echo off
-wscript.exe "%~dp0tray\launch-tray.vbs"
+node "%~dp0cli.js" tray

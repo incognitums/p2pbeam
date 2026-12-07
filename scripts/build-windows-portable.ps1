@@ -65,7 +65,7 @@ Set-Content -LiteralPath (Join-Path $stage 'start-tray.cmd') -Encoding ASCII -Va
 setlocal
 set "PATH=%~dp0;%PATH%"
 set "P2PGATE_SRC=%~dp0node_modules\p2pgate\src"
-wscript.exe "%~dp0tray\launch-tray.vbs"
+"%~dp0node.exe" "%~dp0cli.js" tray
 "@
 
 Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal

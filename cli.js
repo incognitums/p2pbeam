@@ -548,27 +548,34 @@ async function cmdClientUi(args) {
 }
 
 async function cmdTray(args) {
-  const launcherPath = path.join(__dirname, 'tray', 'launch-tray.vbs');
-  if (!fs.existsSync(launcherPath)) {
-    fail(`Windows Tray launcher not found: ${launcherPath}`);
+  const trayScript = path.join(__dirname, 'tray', 'p2pbeam-tray.ps1');
+  if (!fs.existsSync(trayScript)) {
+    fail(`Windows Tray script not found: ${trayScript}`);
     return 1;
   }
-  const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
+  const powershell = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe'
+  );
+  const psArgs = ['-NoProfile', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-File', trayScript];
   if (args['dry-run']) {
-    step(`would start Windows Tray: ${wscript} ${launcherPath}`);
+    step(`would start Windows Tray: ${powershell} ${psArgs.join(' ')}`);
     return 0;
   }
   if (process.platform !== 'win32') {
     warn('Windows Tray is only supported on Windows. Use "p2pbeam console --open" or "p2pbeam share <dir>" instead.');
     return 1;
   }
-  const child = spawn(wscript, [launcherPath], {
+  const child = spawn(powershell, psArgs, {
     detached: true,
     stdio: 'ignore',
     windowsHide: true
   });
   child.unref();
-  step(`Started p2pbeam Windows Tray (${launcherPath})`);
+  step(`Started p2pbeam Windows Tray (${trayScript})`);
   return 0;
 }
 

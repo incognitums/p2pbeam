@@ -294,6 +294,11 @@ async function main() {
         !shareHtml.includes('"/api/') &&
         shareHtml.includes('api/list?path='));
 
+      check('SHARE_HTML avoids innerHTML XSS sinks and renders names/logs via textContent',
+        !shareHtml.includes('.innerHTML') &&
+        shareHtml.includes('titleB.textContent') &&
+        shareHtml.includes('document.createTextNode'));
+
       const badKey = await req(peerSrv.port, '/api/peer-share', {
         method: 'POST',
         body: JSON.stringify({ active: true, publicKeyHex: 'not-hex', pairCode: 'B2.abc' }),

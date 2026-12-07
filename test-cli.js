@@ -121,8 +121,14 @@ try {
     'ver=' + (verRun.stdout || '').trim() + ' short=' + (shortVerRun.stdout || '').trim());
 
   const trayDry = runCli(['tray', '--dry-run'], emptyHome);
-  check('tray --dry-run resolves bundled launch-tray.vbs',
-    trayDry.status === 0 && (trayDry.stdout || '').includes('would start') && (trayDry.stdout || '').includes('launch-tray.vbs'),
+  const trayOut = trayDry.stdout || '';
+  check('tray --dry-run resolves bundled p2pbeam-tray.ps1 with RemoteSigned',
+    trayDry.status === 0 &&
+    trayOut.includes('would start') &&
+    trayOut.includes('p2pbeam-tray.ps1') &&
+    trayOut.includes('-ExecutionPolicy RemoteSigned') &&
+    !trayOut.includes('launch-tray.vbs') &&
+    !trayOut.includes('Bypass'),
     'exit=' + trayDry.status);
 } finally {
   try { fs.rmSync(emptyHome, { recursive: true, force: true }); } catch { }
