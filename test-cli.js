@@ -111,6 +111,19 @@ try {
   check('doctor reports what exists on this machine',
     doctor.status === 0 && (doctor.stdout || '').includes('p2pbeam doctor') && (doctor.stdout || '').includes('p2pgate targets: files'),
     'exit=' + doctor.status);
+
+  const pkgVersion = require('./package.json').version;
+  const verRun = runCli(['--version'], emptyHome);
+  const shortVerRun = runCli(['-v'], emptyHome);
+  check('--version and -v print package.json version',
+    verRun.status === 0 && (verRun.stdout || '').trim() === pkgVersion &&
+    shortVerRun.status === 0 && (shortVerRun.stdout || '').trim() === pkgVersion,
+    'ver=' + (verRun.stdout || '').trim() + ' short=' + (shortVerRun.stdout || '').trim());
+
+  const trayDry = runCli(['tray', '--dry-run'], emptyHome);
+  check('tray --dry-run resolves bundled launch-tray.vbs',
+    trayDry.status === 0 && (trayDry.stdout || '').includes('would start') && (trayDry.stdout || '').includes('launch-tray.vbs'),
+    'exit=' + trayDry.status);
 } finally {
   try { fs.rmSync(emptyHome, { recursive: true, force: true }); } catch { }
 }

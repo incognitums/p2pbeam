@@ -1,5 +1,13 @@
 # p2pbeam
 
+[![npm version](https://img.shields.io/npm/v/p2pbeam.svg)](https://www.npmjs.com/package/p2pbeam)
+[![GitHub Release](https://img.shields.io/github/v/release/incognitums/p2pbeam)](https://github.com/incognitums/p2pbeam/releases)
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=incognitums_p2pbeam&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=incognitums_p2pbeam)
+[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=incognitums_p2pbeam&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=incognitums_p2pbeam)
+[![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=incognitums_p2pbeam&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=incognitums_p2pbeam)
+[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=incognitums_p2pbeam&metric=sqale_rating)](https://sonarcloud.io/summary/new_code?id=incognitums_p2pbeam)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/incognitums/p2pbeam/blob/main/LICENSE)
+
 รับส่งไฟล์และแชร์ไดรฟ์แบบ **Direct P2P (เครื่องต่อเครื่อง)** บน loopback `127.0.0.1` ผ่านท่อเข้ารหัสของ `p2pgate` (`HyperDHT`) — **ไม่ผ่าน Cloud, ไม่ต้องใช้ Tailscale, ไม่ต้องเปิด Port Forwarding** พร้อมระบบเร่งความเร็ว **Encrypted LAN Direct (`⚡ LAN`)** อัตโนมัติเมื่ออยู่บนเครือข่ายเดียวกัน
 
 > **p2pbeam v1 (File-Only):** มุ่งเน้นการแชร์ไฟล์และ Air-Drive โดยเฉพาะ (โค้ดเวอร์ชันเดิมที่รวม MCP bridge ถูกเก็บไว้ที่ Git tag `archive-with-mcp`)
@@ -23,23 +31,23 @@
 
 ### สิ่งที่ต้องมี
 - **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ `Z:` ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
-- **Android:** ไฟล์ติดตั้ง `app-release.apk` (`v0.6.9-slim`, `arm64-v8a`)
+- **Android:** ดาวน์โหลด `p2pbeam-0.6.9-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
-### ติดตั้งจาก GitHub (PC / Linux / NAS / Termux)
+### ติดตั้ง (PC / Linux / macOS / NAS / Termux)
 ```sh
-# ติดตั้งแบบ global จาก GitHub (ใช้ได้ทันทีบน Windows / Linux / Termux)
+# ติดตั้งแบบ global จาก npm (แนะนำ — ใช้ได้ทันทีบน Windows / Linux / macOS / Termux)
+npm install -g p2pbeam
+
+# หรือรันแชร์ด่วนโดยไม่ต้องติดตั้งถาวรผ่าน npx
+npx p2pbeam share ./folder
+
+# หรือติดตั้งตรงจาก GitHub / โคลนซอร์สโค้ดเพื่อพัฒนา
 npm install -g github:incognitums/p2pbeam
-
-# กรณี repository เป็น Private และตั้ง SSH key ไว้แล้ว
-npm install -g git+ssh://git@github.com/incognitums/p2pbeam.git
-
-# หรือโคลนมาใช้งาน/พัฒนาในเครื่อง (รวมสคริปต์ Windows Tray start-tray.cmd)
-git clone https://github.com/incognitums/p2pbeam.git
-cd p2pbeam && npm install
+git clone https://github.com/incognitums/p2pbeam.git && cd p2pbeam && npm install
 ```
 
 ### วิธีที่ 1 — Windows PC ↔ Android
-1. **ฝั่ง PC (Server Console):** รัน `start-tray.cmd` (หรือ `node cli.js console --port 18889 --open`) แล้วกด **Start Tunnel** (`File Share` และ `B2.` QR จะทำงานให้อัตโนมัติ)
+1. **ฝั่ง PC (Server Console):** รัน `p2pbeam tray` (หรือ `start-tray.cmd` / `p2pbeam console --port 18889 --open`) แล้วกด **Start Tunnel** (`File Share` และ `B2.` QR จะทำงานให้อัตโนมัติ)
 2. **ฝั่งมือถือ:** เปิดแอป **p2pbeam** ที่แท็บ **Connect** → กด **Scan QR** สแกนโค้ดจากหน้าจอ PC
 3. **รับ-ส่งไฟล์:** แตะปุ่มสีเขียวเพื่อดาวน์โหลดไฟล์จาก PC, แตะไฟล์เพื่อพรีวิว หรือสลับแท็บ **Local** เพื่อกดปุ่มสีฟ้าอัปโหลดไฟล์กลับเข้า PC
 4. **Phone → PC Air-Drive (`Z:`):** ที่แท็บ **Share** บนมือถือ เปิดสวิตช์ **"Allow connected PC to Web View / Map Drive"** แล้วกด **Start Share** จากนั้นฝั่ง PC ในหน้า **Clients & Security → Live Connected Clients** สามารถกดเปิด **🌐 Web View** หรือ **💿 Map Drive (`Z:`)** ได้ทันที
@@ -69,6 +77,10 @@ p2pbeam share /path/to/folder --beam1 --no-color
 จัดการโฟลเดอร์แชร์, รหัส Pairing / QR, อุปกรณ์ที่เชื่อถือ (`trusted_devices`), และการ **Revoke / Unblock** แบบเรียลไทม์:
 
 ```sh
+# Windows: เปิดไอคอน System Tray เพื่อควบคุม Server Console
+p2pbeam tray
+
+# ทุกแพลตฟอร์ม: เปิด Console Web UI ตรงจากเทอร์มินัล
 p2pbeam console --port 18889 [--open]
 # เปิดลิงก์ UI: http://127.0.0.1:18889/#t=<token>
 ```

@@ -58,6 +58,7 @@ function openExternalTarget(target, { isUrl = false } = {}) {
   }
 }
 
+const PKG_VERSION = require('./package.json').version;
 const P2PGATE_DIR = path.join(os.homedir(), '.p2pgate');
 const P2PGATE_SERVER = path.join(P2PGATE_DIR, 'config.json');
 const P2PGATE_CLIENT = path.join(P2PGATE_DIR, 'client.json');
@@ -72,7 +73,7 @@ function head(msg) { out('\n' + msg); }
 const BOOLEAN_FLAGS = new Set([
   'readonly', 'upload', 'full', 'ephemeral', 'persist', 'no-qr', 'verbose',
   'beam1', 'no-color',
-  'open', 'dry-run', 'auto-start', 'files-only', 'print-pairing', 'no-password', 'help'
+  'open', 'dry-run', 'auto-start', 'files-only', 'print-pairing', 'no-password', 'help', 'version'
 ]);
 
 function parseArgs(argv) {
@@ -546,41 +547,74 @@ async function cmdClientUi(args) {
   return 0;
 }
 
-const HELP = `p2pbeam - Direct P2P File Sharing (zero Cloud, zero Tailscale)
+async function cmdTray(args) {
+  const launcherPath = path.join(__dirname, 'tray', 'launch-tray.vbs');
+  if (!fs.existsSync(launcherPath)) {
+    fail(`Windows Tray launcher not found: ${launcherPath}`);
+    return 1;
+  }
+  const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
+  if (args['dry-run']) {
+    step(`would start Windows Tray: ${wscript} ${launcherPath}`);
+    return 0;
+  }
+  if (process.platform !== 'win32') {
+    warn('Windows Tray is only supported on Windows. Use "p2pbeam console --open" or "p2pbeam share <dir>" instead.');
+    return 1;
+  }
+  const child = spawn(wscript, [launcherPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  child.unref();
+  step(`Started p2pbeam Windows Tray (${launcherPath})`);
+  return 0;
+}
 
-  node cli.js share     [dir] [--readonly|--upload|--full] [--name <label>] [--ttl 30m]
-                        [--ephemeral|--persist] [--state-dir <dir>] [--passphrase <pw>]
-                        [--beam1] [--no-color] [--no-qr]
+const HELP = `p2pbeam v${PKG_VERSION} - Direct P2P File Sharing (zero Cloud, zero Tailscale)
+
+  p2pbeam share     [dir] [--readonly|--upload|--full] [--name <label>] [--ttl 30m]
+                    [--ephemeral|--persist] [--state-dir <dir>] [--passphrase <pw>]
+                    [--beam1] [--no-color] [--no-qr]
       terminal-only: share a folder directly over P2P and print QR (zero Web Console)
 
-  node cli.js console   [--host 127.0.0.1] [--port 18889] [--state-dir ~/.p2pbeam]
-                        [--token <secret>] [--name <label>] [--auto-start]
-                        [--share-dir <dir>] [--access-mode readonly|upload|full]
-                        [--print-pairing] [--allowed-hosts <csv>] [--open]
+  p2pbeam console   [--host 127.0.0.1] [--port 18889] [--state-dir ~/.p2pbeam]
+                    [--token <secret>] [--name <label>] [--auto-start]
+                    [--share-dir <dir>] [--access-mode readonly|upload|full]
+                    [--print-pairing] [--allowed-hosts <csv>] [--open]
       server side: Web Console UI for File Share, pairing & device security
 
-  node cli.js client-ui [--port 18888] [--state-dir ~/.p2pbeam] [--open]
+  p2pbeam tray      [--dry-run]
+      Windows only: launch the p2pbeam system tray app
+
+  p2pbeam client-ui [--port 18888] [--state-dir ~/.p2pbeam] [--open]
       client side: loopback Console UI to pair (B2/BEAM1/.p2pbeam/QR) & browse shared files
 
-  node cli.js qr        <B2.xxx|BEAM1.xxx|URL> [--open]
+  p2pbeam qr        <B2.xxx|BEAM1.xxx|URL> [--open]
       render QR code in terminal (and open with termux-open on Android if --open)
 
-  node cli.js pair      <B2.xxx|BEAM1.xxx> | --from-file <path> [--passphrase <pw>] [--port 18894] [--dry-run]
+  p2pbeam pair      <B2.xxx|BEAM1.xxx> | --from-file <path> [--passphrase <pw>] [--port 18894] [--dry-run]
       client side: writes the p2pgate client config, starts the tunnel, prints local File Share & WebDAV URL
 
-  node cli.js mount     <B2.xxx|BEAM1.xxx> [Z:|/mnt/phone] [--from-file <path>] [--passphrase <pw>] [--port 18894] [--dry-run]
+  p2pbeam mount     <B2.xxx|BEAM1.xxx> [Z:|/mnt/phone] [--from-file <path>] [--passphrase <pw>] [--port 18894] [--dry-run]
       Air-Drive: mounts the remote shared folder as a local WebDAV network drive (Windows Z: / Linux)
 
-  node cli.js doctor
+  p2pbeam doctor
       what is configured and what is answering on this machine
+
+  p2pbeam --version
+      print installed p2pbeam version
 `;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
+  if (args.version || cmd === '-v' || cmd === 'version') { out(PKG_VERSION); return 0; }
   if (!cmd || args.help) { process.stdout.write(HELP); return 0; }
   if (cmd === 'share') return cmdShare(args);
   if (cmd === 'console') return cmdConsole(args);
+  if (cmd === 'tray') return cmdTray(args);
   if (cmd === 'client-ui') return cmdClientUi(args);
   if (cmd === 'qr') return cmdQr(args);
   if (cmd === 'pair') return cmdPair(args);
