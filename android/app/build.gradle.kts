@@ -1,9 +1,32 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
 android {
+    val keystoreProps = Properties()
+    val localKeystorePropsFile = rootProject.file("keystore.properties")
+    val homeKeystorePropsFile = file("${System.getProperty("user.home")}/.p2pbeam/keystore/keystore.properties")
+    when {
+        localKeystorePropsFile.isFile -> localKeystorePropsFile.inputStream().use { keystoreProps.load(it) }
+        homeKeystorePropsFile.isFile -> homeKeystorePropsFile.inputStream().use { keystoreProps.load(it) }
+    }
+    val releaseStorePath = System.getenv("P2PBEAM_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+    val releaseStorePassword = System.getenv("P2PBEAM_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+    val releaseKeyAlias = System.getenv("P2PBEAM_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+    val releaseKeyPassword = System.getenv("P2PBEAM_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+    val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
+        file(releaseStorePath).isFile &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
     namespace = "dev.p2pbeam.app"
     compileSdk = 34
 
@@ -48,6 +71,20 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -56,7 +93,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

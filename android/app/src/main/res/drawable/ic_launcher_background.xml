@@ -1,0 +1,54 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Matte dark charcoal-navy full-bleed background -->
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108">
+                <item android:offset="0.0" android:color="#FF181E29" />
+                <item android:offset="0.55" android:color="#FF121720" />
+                <item android:offset="1.0" android:color="#FF0E121A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle isometric hexagonal cube wireframe mesh -->
+    <path
+        android:pathData="M54,20 L83.4,37 L83.4,71 L54,88 L24.6,71 L24.6,37 Z M54,31.3 L73.6,42.7 L73.6,65.3 L54,76.7 L34.4,65.3 L34.4,42.7 Z M54,42.7 L63.8,48.3 L63.8,59.7 L54,65.3 L44.2,59.7 L44.2,48.3 Z M54,20 L54,88 M24.6,37 L83.4,71 M83.4,37 L24.6,71 M39.3,28.5 L39.3,79.5 M68.7,28.5 L68.7,79.5 M24.6,54 L83.4,54"
+        android:strokeColor="#15FFFFFF"
+        android:strokeWidth="0.45" />
+
+    <!-- Subtle ambient neon reflection on dark background -->
+    <path android:pathData="M9,54 a26,26 0 1,0 52,0 a26,26 0 1,0 -52,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="35"
+                android:centerY="54"
+                android:gradientRadius="26">
+                <item android:offset="0.0" android:color="#2638BDF8" />
+                <item android:offset="1.0" android:color="#0038BDF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M47,54 a26,26 0 1,0 52,0 a26,26 0 1,0 -52,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="73"
+                android:centerY="54"
+                android:gradientRadius="26">
+                <item android:offset="0.0" android:color="#2610E088" />
+                <item android:offset="1.0" android:color="#0010E088" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -30,7 +30,8 @@
 | `TransferManager.kt` | คิว Transfer แบบ multi-channel พร้อมอัปเดตสถานะความคืบหน้าและจัดการ APK SHA-256 prompt |
 | `ScanQrActivity.kt` | สแกน QR Code (`B2.` / `BEAM1.` / `BEAM1E.`) สำหรับ Pairing จากหน้าจอ PC/NAS |
 
-### Drawables & Embedded Node Assets
+### App Icon, Drawables & Embedded Node Assets
+- `res/mipmap-anydpi-v26/ic_launcher*.xml` & `res/drawable/ic_launcher_{background,foreground,monochrome}.xml` — Adaptive App Icon (พื้นสีเทาเข้มลายตารางหกเหลี่ยม + โหนด P2P เรืองแสงสีฟ้า-เขียวมรกต พร้อมเวอร์ชัน Monochrome สำหรับ Android 13+)
 - `res/drawable/ic_download_tray.xml` — VectorDrawable ไอคอนดาวน์โหลดสีขาวในถาด (ปุ่มสีเขียว `#16A34A` / `#10B981`)
 - `res/drawable/ic_upload_tray.xml` — VectorDrawable ไอคอนอัปโหลดสีขาวออกจากถาด (ปุ่มสีฟ้า `#0EA5E9` / `#0284C7`)
 - `assets/nodejs-project/` — สำเนาโค้ดฝั่ง Node (`console-client.js`, `ui/client-console.html`, `lib/*.js` รวมถึง `lan-direct.js`, `airdrive.js`, `fileshare.js`, `webdav.js`, `share.js`, `targets.js`)
@@ -68,3 +69,11 @@ $env:JAVA_HOME = "$env:USERPROFILE\.p2pbeam\jdk-17"
 
 ไฟล์ APK ที่บิลด์เสร็จจะอยู่ที่:
 - `android/app/build/outputs/apk/release/app-release.apk`
+
+### Release Keystore Signing
+`app/build.gradle.kts` จะโหลดข้อมูลเซ็นต์แอป Release อัตโนมัติจาก:
+1. Environment variables: `P2PBEAM_KEYSTORE_FILE`, `P2PBEAM_KEYSTORE_PASSWORD`, `P2PBEAM_KEY_ALIAS`, `P2PBEAM_KEY_PASSWORD`
+2. `android/keystore.properties` (อยู่ใน `.gitignore`)
+3. `~/.p2pbeam/keystore/keystore.properties`
+
+หากไม่พบการตั้งค่า Release Keystore ระบบจะ fallback ไปเซ็นด้วย `debug` keystore อัตโนมัติเพื่อให้โคลนไปบิลด์ทดสอบได้ทันที

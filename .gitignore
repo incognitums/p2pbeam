@@ -23,6 +23,8 @@ dist/
 *.aab
 *.jks
 *.keystore
+*.p12
+keystore.properties
 
 # Android build outputs & downloaded native runtime artifacts
 android/.gradle/
