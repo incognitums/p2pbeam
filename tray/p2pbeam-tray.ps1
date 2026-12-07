@@ -13,20 +13,74 @@ function New-TrayIcon([bool] $Running) {
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.Clear([System.Drawing.Color]::Transparent)
 
-    $bgColor = if ($Running) { [System.Drawing.Color]::FromArgb(255, 16, 185, 129) } else { [System.Drawing.Color]::FromArgb(255, 37, 99, 235) }
-    $bgBrush = New-Object System.Drawing.SolidBrush $bgColor
-    $g.FillEllipse($bgBrush, 1, 1, 30, 30)
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = [float]14.0
+    $x1 = [float]1.0; $y1 = [float]1.0; $x2 = [float]30.0; $y2 = [float]30.0
+    $path.AddArc($x1, $y1, $d, $d, [float]180, [float]90)
+    $path.AddArc([float]($x2 - $d), $y1, $d, $d, [float]270, [float]90)
+    $path.AddArc([float]($x2 - $d), [float]($y2 - $d), $d, $d, [float]0, [float]90)
+    $path.AddArc($x1, [float]($y2 - $d), $d, $d, [float]90, [float]90)
+    $path.CloseFigure()
 
-    $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 2.2
-    $g.DrawLine($pen, 9, 16, 23, 10)
-    $g.DrawLine($pen, 9, 16, 23, 22)
-    $whiteBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::White)
-    $g.FillEllipse($whiteBrush, 6, 13, 6, 6)
-    $g.FillEllipse($whiteBrush, 20, 7, 6, 6)
-    $g.FillEllipse($whiteBrush, 20, 19, 6, 6)
+    $bgBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 20, 25, 34))
+    $g.FillPath($bgBrush, $path)
 
-    $pen.Dispose(); $bgBrush.Dispose(); $whiteBrush.Dispose(); $g.Dispose()
-    return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    $borderColor = if ($Running) { [System.Drawing.Color]::FromArgb(190, 18, 224, 136) } else { [System.Drawing.Color]::FromArgb(180, 51, 65, 85) }
+    $borderPen = New-Object System.Drawing.Pen $borderColor, ([float]1.2)
+    $g.DrawPath($borderPen, $path)
+
+    $moatLeftBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 18, 25, 38))
+    $moatRightBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 17, 28, 33))
+
+    if ($Running) {
+        $glowLeftBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(85, 56, 189, 248))
+        $glowRightBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(85, 18, 224, 136))
+        $g.FillEllipse($glowLeftBrush, [float]2.5, [float]9.0, [float]14.0, [float]14.0)
+        $g.FillEllipse($glowRightBrush, [float]15.5, [float]9.0, [float]14.0, [float]14.0)
+
+        $beamBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush (
+            [System.Drawing.PointF]::new([float]11.0, [float]16.0),
+            [System.Drawing.PointF]::new([float]21.0, [float]16.0),
+            [System.Drawing.Color]::FromArgb(255, 56, 189, 248),
+            [System.Drawing.Color]::FromArgb(255, 18, 224, 136)
+        )
+        $g.FillRectangle($beamBrush, [float]11.0, [float]14.5, [float]10.0, [float]3.0)
+
+        $ringLeftBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 56, 189, 248))
+        $ringRightBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 18, 224, 136))
+        $coreBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::White)
+
+        $g.FillEllipse($ringLeftBrush, [float]4.0, [float]10.5, [float]11.0, [float]11.0)
+        $g.FillEllipse($moatLeftBrush, [float]6.1, [float]12.6, [float]6.8, [float]6.8)
+        $g.FillEllipse($coreBrush, [float]7.3, [float]13.8, [float]4.4, [float]4.4)
+
+        $g.FillEllipse($ringRightBrush, [float]17.0, [float]10.5, [float]11.0, [float]11.0)
+        $g.FillEllipse($moatRightBrush, [float]19.1, [float]12.6, [float]6.8, [float]6.8)
+        $g.FillEllipse($coreBrush, [float]20.3, [float]13.8, [float]4.4, [float]4.4)
+
+        $glowLeftBrush.Dispose(); $glowRightBrush.Dispose(); $beamBrush.Dispose()
+        $ringLeftBrush.Dispose(); $ringRightBrush.Dispose(); $coreBrush.Dispose()
+    } else {
+        $slateBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 100, 116, 139))
+        $coreIdleBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 203, 213, 225))
+        $g.FillRectangle($slateBrush, [float]11.0, [float]14.5, [float]10.0, [float]3.0)
+
+        $g.FillEllipse($slateBrush, [float]4.0, [float]10.5, [float]11.0, [float]11.0)
+        $g.FillEllipse($moatLeftBrush, [float]6.1, [float]12.6, [float]6.8, [float]6.8)
+        $g.FillEllipse($coreIdleBrush, [float]7.3, [float]13.8, [float]4.4, [float]4.4)
+
+        $g.FillEllipse($slateBrush, [float]17.0, [float]10.5, [float]11.0, [float]11.0)
+        $g.FillEllipse($moatRightBrush, [float]19.1, [float]12.6, [float]6.8, [float]6.8)
+        $g.FillEllipse($coreIdleBrush, [float]20.3, [float]13.8, [float]4.4, [float]4.4)
+
+        $slateBrush.Dispose(); $coreIdleBrush.Dispose()
+    }
+
+    $moatLeftBrush.Dispose(); $moatRightBrush.Dispose()
+    $borderPen.Dispose(); $bgBrush.Dispose(); $path.Dispose(); $g.Dispose()
+    $hIcon = $bmp.GetHicon()
+    $bmp.Dispose()
+    return [System.Drawing.Icon]::FromHandle($hIcon)
 }
 
 function Get-ConsoleRuntime {
