@@ -44,6 +44,26 @@
 
 ---
 
+## ภาพหน้าจอ (Screenshots)
+
+### Desktop Server Console
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-fileshare.png" width="820" alt="p2pbeam Server Console — File Share" />
+</p>
+
+| หน้า Pairing & QR | หน้า Clients, Air-Drive & Security |
+| :---: | :---: |
+| <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
+
+### แอป Android (`v0.6.9-slim`)
+
+| Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
+| :---: | :---: | :---: | :---: |
+| <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/android-connect.png" width="200" alt="Android Connect" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/android-remote-lan.png" width="200" alt="Android Remote LAN Direct" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/android-local-upload.png" width="200" alt="Android Local Upload" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/android-phone-airdrive.png" width="200" alt="Android Phone Air-Drive" /> |
+
+---
+
 ## เริ่มต้นใช้งานอย่างรวดเร็ว (Quick Start)
 
 ### สิ่งที่ต้องมี
