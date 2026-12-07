@@ -9,27 +9,40 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+function hasP2pGateSrc(dir) {
+  return Boolean(
+    dir &&
+    fs.existsSync(path.join(dir, 'server.js')) &&
+    fs.existsSync(path.join(dir, 'client.js'))
+  );
+}
+
 function findP2pGateSrc() {
-  const candidates = [
+  const priorityCandidates = [
     process.env.P2PGATE_SRC,
-    path.resolve(__dirname, '..', '..', 'p2pgate', 'src'),
-    path.join(os.homedir(), 'p2pgate', 'src'),
-    path.join(os.homedir(), 'tunnel', 'p2pgate', 'src'),
-    path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'p2pgate', 'src')
+    path.resolve(__dirname, '..', '..', 'p2pgate', 'src')
   ].filter(Boolean);
 
-  for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, 'server.js')) && fs.existsSync(path.join(dir, 'client.js'))) {
-      return dir;
-    }
+  for (const dir of priorityCandidates) {
+    if (hasP2pGateSrc(dir)) return dir;
   }
 
   try {
     const pkgPath = require.resolve('p2pgate/package.json');
     const dir = path.join(path.dirname(pkgPath), 'src');
-    if (fs.existsSync(path.join(dir, 'server.js'))) return dir;
+    if (hasP2pGateSrc(dir)) return dir;
   } catch {
     // Ignore.
+  }
+
+  const fallbackCandidates = [
+    path.join(os.homedir(), 'p2pgate', 'src'),
+    path.join(os.homedir(), 'tunnel', 'p2pgate', 'src'),
+    path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'p2pgate', 'src')
+  ].filter(Boolean);
+
+  for (const dir of fallbackCandidates) {
+    if (hasP2pGateSrc(dir)) return dir;
   }
 
   return null;
@@ -50,9 +63,13 @@ function resolveP2pGateCommand(override) {
   if (override && String(override).trim()) {
     const raw = String(override).trim();
     if (fs.existsSync(raw)) return { bin: raw, prefix: [], display: raw };
-    const quoted = raw.match(/^"([^"]+)"\s*(.*)$/);
-    if (quoted) {
-      return { bin: quoted[1], prefix: quoted[2] ? quoted[2].split(/\s+/).filter(Boolean) : [], display: raw };
+    if (raw.startsWith('"')) {
+      const closeIdx = raw.indexOf('"', 1);
+      if (closeIdx > 1) {
+        const bin = raw.slice(1, closeIdx);
+        const rest = raw.slice(closeIdx + 1).trim();
+        return { bin, prefix: rest ? rest.split(/\s+/).filter(Boolean) : [], display: raw };
+      }
     }
     const parts = raw.split(/\s+/).filter(Boolean);
     for (let i = parts.length - 1; i >= 1; i--) {
@@ -88,5 +105,7 @@ module.exports = {
   get uiHttp() { return requireGate('ui-http.js'); },
   get configLoader() { return requireGate('config-loader.js'); },
   get server() { return requireGate('server.js'); },
-  get client() { return requireGate('client.js'); }
+  get client() { return requireGate('client.js'); },
+  get control() { return requireGate('control.js'); },
+  get authGuard() { return requireGate('auth-guard.js'); }
 };

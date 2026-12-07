@@ -37,7 +37,9 @@ const {
 const {
   createLanDirectServer,
   probeLanDirect,
-  createLanDirectLocalBridge
+  createLanDirectLocalBridge,
+  sanitizeProxyResponseHeaders,
+  sanitizeForwardPath
 } = require('./lib/lan-direct');
 const {
   validateTargetEntry,
@@ -296,7 +298,8 @@ class ManagedProcess {
     const child = this.child;
     if (process.platform === 'win32' && child.pid) {
       try {
-        spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        const taskkillBin = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+        spawn(taskkillBin, ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
       } catch {
         try { child.kill('SIGTERM'); } catch {}
       }
@@ -941,12 +944,11 @@ async function createServerConsole(options = {}) {
       const proxyReq = http.request({
         hostname: '127.0.0.1',
         port: ps.localPort,
-        path: subPath + (url.search || ''),
+        path: sanitizeForwardPath(subPath + (url.search || '')),
         method: req.method,
         headers: forwardHeaders
       }, (proxyRes) => {
-        const outHeaders = { ...proxyRes.headers };
-        delete outHeaders['set-cookie'];
+        const outHeaders = sanitizeProxyResponseHeaders(proxyRes.headers);
         res.writeHead(proxyRes.statusCode || 502, outHeaders);
         proxyRes.pipe(res);
       });

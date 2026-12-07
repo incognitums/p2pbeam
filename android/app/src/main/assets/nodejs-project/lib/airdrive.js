@@ -19,7 +19,7 @@ function pickFreeDriveLetter() {
 function normalizeMountTarget(target, platform = process.platform) {
   if (platform === 'win32') {
     let val = target ? String(target).trim() : pickFreeDriveLetter();
-    val = val.replace(/[\\/]+$/, '');
+    while (val.endsWith('\\') || val.endsWith('/')) val = val.slice(0, -1);
     if (/^[A-Za-z]$/.test(val)) val += ':';
     val = val.toUpperCase();
     if (!/^[A-Z]:$/.test(val)) {
@@ -55,9 +55,26 @@ function waitMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function winSystemBin(exeName) {
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  return path.join(sysRoot, 'System32', exeName);
+}
+
+function resolveTrustedBin(name, trustedDirs = ['/usr/bin', '/bin', '/usr/local/bin']) {
+  for (const dir of trustedDirs) {
+    const candidate = path.join(dir, name);
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {}
+  }
+  return null;
+}
+
 function openWindowsExplorer(drive) {
   try {
-    const ch = spawn('explorer.exe', [drive + '\\'], { detached: true, stdio: 'ignore', windowsHide: false });
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const explorerBin = path.join(sysRoot, 'explorer.exe');
+    const ch = spawn(explorerBin, [drive + '\\'], { detached: true, stdio: 'ignore', windowsHide: false });
     ch.unref();
   } catch {}
 }
@@ -304,12 +321,12 @@ async function mountWebDav({
     };
   }
 
-  // Linux mount via rclone or gio (GVfs)
-  const whichRclone = await runCmdAsync('which', ['rclone'], { timeoutMs: 3000 });
-  if (whichRclone.status === 0) {
+  // Linux mount via rclone or gio (GVfs) using resolved absolute paths
+  const rcloneBin = (await findRcloneBinary({ platform: process.platform })) || resolveTrustedBin('rclone');
+  if (rcloneBin) {
     fs.mkdirSync(resolvedTarget, { recursive: true });
     const child = spawn(
-      'rclone',
+      rcloneBin,
       ['mount', ':webdav:', resolvedTarget, '--webdav-url=' + davDisplayUrl, '--webdav-vendor=other', '--vfs-cache-mode=writes'],
       { stdio: 'ignore' }
     );
@@ -325,10 +342,10 @@ async function mountWebDav({
     }
   }
 
-  const whichGio = await runCmdAsync('which', ['gio'], { timeoutMs: 3000 });
-  if (whichGio.status === 0 && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
+  const gioBin = resolveTrustedBin('gio');
+  if (gioBin && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
     const gioTarget = `dav://127.0.0.1:${port}/dav/`;
-    const g = await runCmdAsync('gio', ['mount', gioTarget], { timeoutMs: 12000 });
+    const g = await runCmdAsync(gioBin, ['mount', gioTarget], { timeoutMs: 12000 });
     if (g.status === 0) {
       return {
         ok: true,
@@ -350,19 +367,24 @@ function unmountWebDav(handle) {
   if (!handle) return;
   try {
     if (handle.method === 'windows-net-use' && handle.target) {
-      spawnSync('net', ['use', handle.target, '/delete', '/y'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+      spawnSync(winSystemBin('net.exe'), ['use', handle.target, '/delete', '/y'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
     } else if (handle.method === 'rclone') {
       if (handle.child) {
         try { handle.child.kill('SIGTERM'); } catch {}
       }
       if (process.platform !== 'win32' && handle.target) {
-        const f = spawnSync('fusermount', ['-u', handle.target], { stdio: 'ignore', timeout: 5000 });
-        if (f.status !== 0) {
-          spawnSync('umount', [handle.target], { stdio: 'ignore', timeout: 5000 });
+        const fuserBin = resolveTrustedBin('fusermount');
+        const umountBin = resolveTrustedBin('umount');
+        const f = fuserBin ? spawnSync(fuserBin, ['-u', handle.target], { stdio: 'ignore', timeout: 5000 }) : { status: 1 };
+        if (f.status !== 0 && umountBin) {
+          spawnSync(umountBin, [handle.target], { stdio: 'ignore', timeout: 5000 });
         }
       }
     } else if (handle.method === 'gio' && handle.target) {
-      spawnSync('gio', ['mount', '-u', handle.target], { stdio: 'ignore', timeout: 5000 });
+      const gioBin = resolveTrustedBin('gio');
+      if (gioBin) {
+        spawnSync(gioBin, ['mount', '-u', handle.target], { stdio: 'ignore', timeout: 5000 });
+      }
     }
   } catch {}
 }
@@ -374,7 +396,7 @@ async function unmountWebDavAsync(handle) {
   if (!handle) return;
   try {
     if (handle.method === 'windows-net-use' && handle.target) {
-      await runCmdAsync('net', ['use', handle.target, '/delete', '/y'], { timeoutMs: 10000 });
+      await runCmdAsync(winSystemBin('net.exe'), ['use', handle.target, '/delete', '/y'], { timeoutMs: 10000 });
     } else if (handle.method === 'rclone') {
       if (handle.child) {
         try { handle.child.kill('SIGTERM'); } catch {}
@@ -383,19 +405,24 @@ async function unmountWebDavAsync(handle) {
             await waitMs(200);
           }
           if (handle.child.exitCode === null && handle.child.pid) {
-            await runCmdAsync('taskkill', ['/PID', String(handle.child.pid), '/T', '/F'], { timeoutMs: 5000 });
+            await runCmdAsync(winSystemBin('taskkill.exe'), ['/PID', String(handle.child.pid), '/T', '/F'], { timeoutMs: 5000 });
           }
           await waitMs(300);
         }
       }
       if (process.platform !== 'win32' && handle.target) {
-        const f = await runCmdAsync('fusermount', ['-u', handle.target], { timeoutMs: 5000 });
-        if (f.status !== 0) {
-          await runCmdAsync('umount', [handle.target], { timeoutMs: 5000 });
+        const fuserBin = resolveTrustedBin('fusermount');
+        const umountBin = resolveTrustedBin('umount');
+        const f = fuserBin ? await runCmdAsync(fuserBin, ['-u', handle.target], { timeoutMs: 5000 }) : { status: 1 };
+        if (f.status !== 0 && umountBin) {
+          await runCmdAsync(umountBin, [handle.target], { timeoutMs: 5000 });
         }
       }
     } else if (handle.method === 'gio' && handle.target) {
-      await runCmdAsync('gio', ['mount', '-u', handle.target], { timeoutMs: 10000 });
+      const gioBin = resolveTrustedBin('gio');
+      if (gioBin) {
+        await runCmdAsync(gioBin, ['mount', '-u', handle.target], { timeoutMs: 10000 });
+      }
     }
   } catch {}
 }

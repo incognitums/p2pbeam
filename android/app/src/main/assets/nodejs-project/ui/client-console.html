@@ -43,7 +43,7 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
 <section id="login" class="card hidden" style="max-width:440px;margin:10vh auto">
   <h2>Console PIN / Token</h2>
   <p class="muted">Enter the 6-digit <b>PIN</b> shown in your terminal (or paste the full token).</p>
-  <input id="token-input" type="password" inputmode="numeric" placeholder="6-digit PIN">
+  <input id="token-input" type="password" inputmode="numeric" aria-label="Console PIN or token" placeholder="6-digit PIN">
   <div class="actions"><button id="token-save">Connect</button></div>
   <p id="login-err" class="muted" style="color:var(--err)"></p>
 </section>
@@ -63,10 +63,10 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
 
   <section class="card">
     <h2>Pair &amp; Connect</h2>
-    <textarea id="pair-input" rows="3" class="mono" placeholder="Paste B2.xxxx, BEAM1.xxxx, BEAM1E.xxxx, or .p2pbeam JSON"></textarea>
+    <textarea id="pair-input" rows="3" class="mono" aria-label="Pairing code or bundle" placeholder="Paste B2.xxxx, BEAM1.xxxx, BEAM1E.xxxx, or .p2pbeam JSON"></textarea>
     <div style="display:grid;gap:.5rem;grid-template-columns:1fr 1fr;margin-top:.5rem">
-      <input id="passphrase" type="password" placeholder="Bundle passphrase (if encrypted)">
-      <input id="file-input" type="file" accept=".p2pbeam,.json,.txt">
+      <input id="passphrase" type="password" aria-label="Bundle passphrase" placeholder="Bundle passphrase (if encrypted)">
+      <input id="file-input" type="file" aria-label="Select pairing bundle file" accept=".p2pbeam,.json,.txt">
     </div>
     <div class="actions">
       <button id="btn-connect">Connect (--mux)</button>

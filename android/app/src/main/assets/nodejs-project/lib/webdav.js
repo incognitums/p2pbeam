@@ -624,7 +624,7 @@ async function handleWebDavRequest(req, res, url, ctx) {
       return;
     }
     const propNames = [];
-    const propRe = /<([A-Za-z0-9_-]+:[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)(?:\s[^>]*)?\/?\s*>/g;
+    const propRe = /<([A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?)[\s/>]/g;
     const blockMatch = body.match(/<(?:[A-Za-z0-9_-]+:)?prop\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?prop>/i);
     if (blockMatch) {
       let m;

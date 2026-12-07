@@ -379,7 +379,7 @@ async function createClientConsole(options = {}) {
           t.probingDrop = true;
           t.everMuxActive = false;
           pushLog(`mux carrier closed on ${t.name}; probing tunnel status`);
-          probeLocalHealth(probePort, 20000).finally(() => {
+          void probeLocalHealth(probePort, 20000).catch(() => {}).finally(() => {
             t.probingDrop = false;
           });
         }

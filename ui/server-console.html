@@ -72,7 +72,7 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
   <div class="card" style="width:400px;max-width:92vw">
     <h2>p2pbeam Console Token</h2>
     <p class="muted">Open via the p2pbeam Tray icon, paste the token from the console URL, or enter your headless Console Admin Token (<code>P2PBEAM_CONSOLE_TOKEN</code> / <code>console-admin.token</code>).</p>
-    <input id="token-input" type="password" placeholder="Console Admin Token">
+    <input id="token-input" type="password" aria-label="Console Admin Token" placeholder="Console Admin Token">
     <div class="actions" style="margin-top:.75rem"><button id="token-save">Connect</button></div>
     <p id="login-err" class="muted" style="color:var(--err)"></p>
   </div>
@@ -170,7 +170,7 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
               </div>
               <div id="quick-pair-box" class="hidden" style="margin-top:.75rem">
                 <div class="qr-wrap" id="quick-qr"></div>
-                <textarea id="quick-pair-text" rows="2" readonly class="mono"></textarea>
+                <textarea id="quick-pair-text" rows="2" readonly class="mono" aria-label="Quick pairing code"></textarea>
                 <div id="quick-pair-msg" class="muted" style="margin-top:.4rem"></div>
               </div>
             </div>
@@ -187,15 +187,15 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
       <section id="tab-pairing" class="hidden">
         <div class="card">
           <h2>Pairing Generator (BEAM1 / Encrypted .p2pbeam / QR)</h2>
-          <label class="muted">Optional passphrase (creates AES-256-GCM encrypted <code>.p2pbeam</code> bundle)</label>
-          <input id="pair-pass" type="password" placeholder="min 6 chars (leave blank for BEAM1 + QR)" style="margin:.35rem 0 .7rem;max-width:420px;display:block">
+          <label for="pair-pass" class="muted">Optional passphrase (creates AES-256-GCM encrypted <code>.p2pbeam</code> bundle)</label>
+          <input id="pair-pass" type="password" aria-label="Optional bundle passphrase" placeholder="min 6 chars (leave blank for BEAM1 + QR)" style="margin:.35rem 0 .7rem;max-width:420px;display:block">
           <div class="actions">
             <button id="pair-gen">Generate Pairing</button>
             <button id="pair-rotate" class="ghost">Rotate Connection Password</button>
           </div>
           <div id="pair-out" class="hidden" style="margin-top:.85rem">
             <div class="qr-wrap" id="pair-qr"></div>
-            <textarea id="pair-text" rows="3" readonly class="mono"></textarea>
+            <textarea id="pair-text" rows="3" readonly class="mono" aria-label="Generated pairing string"></textarea>
             <div class="actions" style="margin-top:.5rem">
               <button id="pair-copy" class="ghost">Copy BEAM1</button>
               <button id="pair-download" class="ghost hidden">Download .p2pbeam</button>
@@ -240,7 +240,7 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
               <div class="muted" id="sec-policy-hint">Allow trusted devices (fastpath) or clients pairing with BEAM1 + password.</div>
             </div>
             <div class="actions">
-              <select id="sec-policy-select" style="width:auto;min-width:240px">
+              <select id="sec-policy-select" aria-label="Access policy" style="width:auto;min-width:240px">
                 <option value="password">Password + Trusted (Default)</option>
                 <option value="approved-only">Strict: Approved-Only (Registry)</option>
               </select>
@@ -297,13 +297,13 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
           <details id="dev-manual-details" style="margin-top:.85rem">
             <summary class="muted" style="cursor:pointer">+ Add device manually by 64-hex key</summary>
             <div style="display:grid;gap:.5rem;margin-top:.6rem;max-width:540px">
-              <input id="dev-key" class="mono" placeholder="64-hex client public key">
+              <input id="dev-key" class="mono" aria-label="Client 64-hex public key" placeholder="64-hex client public key">
               <div style="display:flex;gap:.5rem">
-                <select id="dev-mode">
+                <select id="dev-mode" aria-label="Device trust mode">
                   <option value="trusted">trusted (fastpath)</option>
                   <option value="scram">scram (password required)</option>
                 </select>
-                <input id="dev-label" placeholder="label (e.g. lindesk)">
+                <input id="dev-label" aria-label="Device label" placeholder="label (e.g. lindesk)">
               </div>
               <button id="dev-approve">Approve / Add Device</button>
             </div>

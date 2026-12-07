@@ -44,6 +44,20 @@ const {
 const { createClientConsole } = require('./console-client');
 const { startQuickShare } = require('./lib/share');
 
+function openExternalTarget(target, { isUrl = false } = {}) {
+  if (process.platform === 'win32') {
+    const comspec = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+    spawnSync(comspec, ['/c', 'start', '', target], { stdio: 'ignore', windowsHide: true });
+  } else if (process.platform === 'linux') {
+    const xdgBin = fs.existsSync('/usr/bin/xdg-open') ? '/usr/bin/xdg-open' : '/bin/xdg-open';
+    if (fs.existsSync(xdgBin)) spawnSync(xdgBin, [target], { stdio: 'ignore' });
+  } else if (process.platform === 'android') {
+    const termuxPrefix = process.env.PREFIX || '/data/data/com.termux/files/usr';
+    const termuxBin = path.join(termuxPrefix, 'bin', isUrl ? 'termux-open-url' : 'termux-open');
+    if (fs.existsSync(termuxBin)) spawnSync(termuxBin, [target], { stdio: 'ignore' });
+  }
+}
+
 const P2PGATE_DIR = path.join(os.homedir(), '.p2pgate');
 const P2PGATE_SERVER = path.join(P2PGATE_DIR, 'config.json');
 const P2PGATE_CLIENT = path.join(P2PGATE_DIR, 'client.json');
@@ -418,11 +432,7 @@ async function cmdQr(args) {
     if (!svg) { fail('cannot build SVG QR'); return 2; }
     const htmlFile = path.join(os.tmpdir(), 'p2pbeam-qr.html');
     fs.writeFileSync(htmlFile, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#111;color:#eee;font-family:system-ui"><div style="background:#fff;padding:16px;border-radius:12px;max-width:90vw;width:320px">${svg}</div></body>`, 'utf8');
-    if (process.platform === 'android') {
-      spawnSync('termux-open', [htmlFile], { stdio: 'ignore' });
-    } else if (process.platform === 'win32') {
-      spawnSync('cmd', ['/c', 'start', '', htmlFile], { stdio: 'ignore', windowsHide: true });
-    }
+    openExternalTarget(htmlFile, { isUrl: false });
     step('opened QR in viewer: ' + htmlFile);
   }
   return 0;
@@ -432,13 +442,7 @@ async function cmdConsole(args) {
   const c = await createServerConsole(serverConsoleOptionsFromArgs(args));
   formatConsoleBanner(c, out);
   if (args.open) {
-    if (process.platform === 'win32') {
-      spawnSync('cmd', ['/c', 'start', '', c.openUrl || c.url], { stdio: 'ignore', windowsHide: true });
-    } else if (process.platform === 'linux') {
-      spawnSync('xdg-open', [c.openUrl || c.url], { stdio: 'ignore' });
-    } else if (process.platform === 'android') {
-      spawnSync('termux-open-url', [c.openUrl || c.url], { stdio: 'ignore' });
-    }
+    openExternalTarget(c.openUrl || c.url, { isUrl: true });
   }
   await new Promise((resolve) => {
     let closing = false;
@@ -536,13 +540,7 @@ async function cmdClientUi(args) {
   out('  PIN       : ' + c.pin + '  (6-digit login if opening http://127.0.0.1:' + c.port + ')');
   out('  PublicKey : ' + c.publicKeyHex);
   if (args.open) {
-    if (process.platform === 'android') {
-      spawnSync('termux-open-url', [c.openUrl || c.url], { stdio: 'ignore' });
-    } else if (process.platform === 'linux') {
-      spawnSync('xdg-open', [c.openUrl || c.url], { stdio: 'ignore' });
-    } else if (process.platform === 'win32') {
-      spawnSync('cmd', ['/c', 'start', '', c.openUrl || c.url], { stdio: 'ignore', windowsHide: true });
-    }
+    openExternalTarget(c.openUrl || c.url, { isUrl: true });
   }
   await new Promise((resolve) => process.on('SIGINT', async () => { await c.close(); resolve(); }));
   return 0;
