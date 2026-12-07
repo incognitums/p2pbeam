@@ -110,6 +110,22 @@ android {
     }
 }
 
+dependencyLocking {
+    lockFile.set(rootProject.file("gradle.lockfile"))
+}
+
+configurations.configureEach {
+    if (name in setOf(
+            "releaseRuntimeClasspath",
+            "releaseCompileClasspath",
+            "debugRuntimeClasspath",
+            "debugCompileClasspath"
+        )
+    ) {
+        resolutionStrategy.activateDependencyLocking()
+    }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
