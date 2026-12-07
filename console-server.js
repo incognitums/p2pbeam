@@ -940,11 +940,16 @@ async function createServerConsole(options = {}) {
         }
         forwardHeaders[hk] = hv;
       }
+      const safeProxyPath = sanitizeForwardPath(subPath + (url.search || ''));
+      if (!safeProxyPath) {
+        sendJson(res, 400, { ok: false, error: 'INVALID_REQUEST_PATH' });
+        return;
+      }
       forwardHeaders.host = `127.0.0.1:${ps.localPort}`;
       const proxyReq = http.request({
         hostname: '127.0.0.1',
         port: ps.localPort,
-        path: sanitizeForwardPath(subPath + (url.search || '')),
+        path: safeProxyPath,
         method: req.method,
         headers: forwardHeaders
       }, (proxyRes) => {

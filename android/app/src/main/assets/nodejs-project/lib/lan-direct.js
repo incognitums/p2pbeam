@@ -323,10 +323,45 @@ function sanitizeProxyResponseHeaders(rawHeaders) {
 }
 
 function sanitizeForwardPath(rawUrl) {
-  let p = String(rawUrl || '/').replace(/[\r\n]/g, '');
-  if (!p.startsWith('/')) p = '/' + p;
-  while (p.startsWith('//')) p = p.slice(1);
-  return p || '/';
+  const cleaned = String(rawUrl || '/').replace(/[\r\n]/g, '').trim();
+  if (!cleaned.startsWith('/') || cleaned.startsWith('//')) return null;
+  let parsed;
+  try {
+    parsed = new URL(cleaned, 'http://127.0.0.1');
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== 'http://127.0.0.1') return null;
+  const rawPath = parsed.pathname || '/';
+  const isAllowed =
+    rawPath === '/' ||
+    rawPath === '/health' ||
+    rawPath === '/healthz' ||
+    rawPath === '/dav' ||
+    rawPath.startsWith('/dav/') ||
+    rawPath.startsWith('/api/');
+  if (!isAllowed) return null;
+
+  const segments = rawPath.split('/').filter(Boolean);
+  const encodedSegments = [];
+  for (const seg of segments) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+      return null;
+    }
+    encodedSegments.push(encodeURIComponent(decoded));
+  }
+  let safePath = '/' + encodedSegments.join('/');
+  if (rawPath.length > 1 && rawPath.endsWith('/') && !safePath.endsWith('/')) {
+    safePath += '/';
+  }
+  const qs = new URLSearchParams(parsed.search).toString();
+  return qs ? `${safePath}?${qs}` : safePath;
 }
 
 function forwardHttpRequest(req, res, targetOpts, { bufferedBody = null, onUpstreamError } = {}) {
@@ -334,6 +369,7 @@ function forwardHttpRequest(req, res, targetOpts, { bufferedBody = null, onUpstr
   let handledError = false;
   const safeHost = normalizeRemoteIp(targetOpts && targetOpts.hostname);
   const safePort = Number(targetOpts && targetOpts.port);
+  const safePath = sanitizeForwardPath(req && req.url);
   if (
     !isAllowedLanRemoteAddress(safeHost) ||
     !Number.isInteger(safePort) ||
@@ -346,11 +382,18 @@ function forwardHttpRequest(req, res, targetOpts, { bufferedBody = null, onUpstr
     }
     return;
   }
+  if (!safePath) {
+    if (!res.headersSent) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'INVALID_REQUEST_PATH' }));
+    }
+    return;
+  }
   const upReq = targetOpts.transport.request(
     {
       hostname: safeHost,
       port: safePort,
-      path: sanitizeForwardPath(req.url),
+      path: safePath,
       method: req.method || 'GET',
       headers: targetOpts.headers,
       agent: targetOpts.agent,
