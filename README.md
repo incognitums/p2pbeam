@@ -22,8 +22,21 @@
 ## เริ่มต้นใช้งานอย่างรวดเร็ว (Quick Start)
 
 ### สิ่งที่ต้องมี
-- **PC / Server:** `Node.js >= 20`, รัน `npm install` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ `Z:` ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
+- **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ `Z:` ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
 - **Android:** ไฟล์ติดตั้ง `app-release.apk` (`v0.6.9-slim`, `arm64-v8a`)
+
+### ติดตั้งจาก GitHub (PC / Linux / NAS / Termux)
+```sh
+# ติดตั้งแบบ global จาก GitHub (ใช้ได้ทันทีบน Windows / Linux / Termux)
+npm install -g github:incognitums/p2pbeam
+
+# กรณี repository เป็น Private และตั้ง SSH key ไว้แล้ว
+npm install -g git+ssh://git@github.com/incognitums/p2pbeam.git
+
+# หรือโคลนมาใช้งาน/พัฒนาในเครื่อง (รวมสคริปต์ Windows Tray start-tray.cmd)
+git clone https://github.com/incognitums/p2pbeam.git
+cd p2pbeam && npm install
+```
 
 ### วิธีที่ 1 — Windows PC ↔ Android
 1. **ฝั่ง PC (Server Console):** รัน `start-tray.cmd` (หรือ `node cli.js console --port 18889 --open`) แล้วกด **Start Tunnel** (`File Share` และ `B2.` QR จะทำงานให้อัตโนมัติ)

@@ -25,7 +25,9 @@
 ```bash
 # ต้องการ Node.js >= 20
 node -v
-npm install -g p2pbeam
+npm install -g github:incognitums/p2pbeam
+# กรณี Private repo (SSH):
+# npm install -g git+ssh://git@github.com/incognitums/p2pbeam.git
 # หรือจากซอร์สโค้ดในเครื่อง:
 # npm install -g .
 ```
