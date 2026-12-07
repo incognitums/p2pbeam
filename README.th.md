@@ -165,15 +165,7 @@ p2pbeam --version
 
 ---
 
-## ทดสอบและเอกสารเพิ่มเติม
-
-ทุกชุดทดสอบใช้โฟลเดอร์ชั่วคราวและพอร์ตแยก ไม่กระทบ `~/.p2pbeam`, `~/.p2pgate` หรือโปรเซสที่รันอยู่จริง:
-
-```sh
-npm run check
-npm test
-# รันแยกได้: node test-cli.js && node test-console.js && node test-fileshare.js
-```
+## เอกสารเพิ่มเติมและการพัฒนา
 
 - **English Documentation:** [README.md](README.md)
 - **สถาปัตยกรรมและ API:** [docs/SPEC.md](docs/SPEC.md)
@@ -181,3 +173,12 @@ npm test
 - **Android Build & โครงสร้างแอป:** [android/README.md](android/README.md)
 - **แผนพัฒนา:** [docs/ROADMAP.md](docs/ROADMAP.md)
 - **License:** [Apache-2.0](LICENSE)
+
+### การรันชุดทดสอบ (จากซอร์สโค้ดที่โคลนจาก GitHub)
+
+ทุกชุดทดสอบรันในโฟลเดอร์ชั่วคราวและพอร์ตแยก ไม่กระทบ `~/.p2pbeam`, `~/.p2pgate` หรือโปรเซสที่รันอยู่จริง:
+
+```sh
+npm run check
+npm test
+```

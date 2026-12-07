@@ -165,21 +165,22 @@ Build instructions are in [android/README.md](android/README.md).
 
 ---
 
-## Testing & Documentation
-
-All test suites run in isolated temporary directories and ephemeral ports — they never touch `~/.p2pbeam`, `~/.p2pgate`, or running instances:
-
-```sh
-npm run check
-npm test
-# Run individually: node test-cli.js && node test-console.js && node test-fileshare.js
-```
+## Documentation & Development
 
 - **ภาษาไทย:** [README.th.md](README.th.md)
 - **Architecture & API Spec:** [docs/SPEC.md](docs/SPEC.md)
 - **Linux Headless / Docker / Synology NAS:** [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
 - **Android Build & App Guide:** [android/README.md](android/README.md)
 - **Roadmap:** [docs/ROADMAP.md](docs/ROADMAP.md)
+
+### Running Tests (from a source clone)
+
+All test suites run in isolated temporary directories on ephemeral ports and never touch `~/.p2pbeam`, `~/.p2pgate`, or running instances:
+
+```sh
+npm run check
+npm test
+```
 
 ---
 
