@@ -10,6 +10,7 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -26,6 +27,15 @@ enum class LocalBackend {
     SAF_TREE,
     MEDIASTORE,
 }
+
+data class StorageVolumeInfo(
+    val id: String,
+    val label: String,
+    val rootDir: File,
+    val isPrimary: Boolean,
+    val isRemovable: Boolean,
+    val freeBytes: Long,
+)
 
 data class LocalLocation(
     val backend: LocalBackend,
@@ -103,6 +113,109 @@ object LocalStorageManager {
     }
 
     fun storageRootDir(): File = Environment.getExternalStorageDirectory()
+
+    private fun isStorageVolumeRoot(dir: File): Boolean {
+        val full = dir.absolutePath.trimEnd('/')
+        val primaryRoot = storageRootDir().absolutePath.trimEnd('/')
+        return full == primaryRoot || Regex("^/storage/[^/]+$").matches(full)
+    }
+
+    fun listStorageVolumes(context: Context): List<StorageVolumeInfo> {
+        val appContext = context.applicationContext
+        val out = mutableListOf<StorageVolumeInfo>()
+        val seenPaths = HashSet<String>()
+
+        val primaryDir = storageRootDir()
+        val primaryCanon = primaryDir.absolutePath.trimEnd('/')
+        seenPaths.add(primaryCanon)
+        out.add(
+            StorageVolumeInfo(
+                id = "primary",
+                label = "Internal Storage",
+                rootDir = primaryDir,
+                isPrimary = true,
+                isRemovable = false,
+                freeBytes = runCatching { primaryDir.usableSpace }.getOrDefault(0L),
+            ),
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val sm = appContext.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+            sm?.storageVolumes?.forEach { vol ->
+                if (vol.isPrimary || vol.state != Environment.MEDIA_MOUNTED) return@forEach
+                val dir = vol.directory ?: return@forEach
+                val clean = dir.absolutePath.trimEnd('/')
+                if (clean.isBlank() || seenPaths.contains(clean)) return@forEach
+                if (!dir.isDirectory || !dir.canRead()) return@forEach
+                seenPaths.add(clean)
+                val desc = vol.getDescription(appContext)?.trim()?.takeIf { it.isNotBlank() } ?: "SD Card"
+                val vid = vol.uuid?.takeIf { it.isNotBlank() } ?: dir.name
+                val finalLabel = if (vid != "SD Card" && !desc.contains(vid, ignoreCase = true) && desc.equals("SD card", ignoreCase = true)) {
+                    "SD Card ($vid)"
+                } else {
+                    desc
+                }
+                out.add(
+                    StorageVolumeInfo(
+                        id = vid,
+                        label = finalLabel,
+                        rootDir = dir,
+                        isPrimary = false,
+                        isRemovable = vol.isRemovable,
+                        freeBytes = runCatching { dir.usableSpace }.getOrDefault(0L),
+                    ),
+                )
+            }
+        }
+
+        // Supplement / API 26-29 fallback via app external dirs
+        val extDirs = appContext.getExternalFilesDirs(null)
+        val regex = Regex("^(/storage/[^/]+)/Android/")
+        extDirs?.forEach { ext ->
+            val p = ext?.absolutePath ?: return@forEach
+            val m = regex.find(p) ?: return@forEach
+            val volPath = m.groupValues[1]
+            if (volPath == "/storage/emulated" || volPath == "/storage/self") return@forEach
+            val volDir = File(volPath)
+            val clean = volDir.absolutePath.trimEnd('/')
+            if (seenPaths.contains(clean) || !volDir.isDirectory || !volDir.canRead()) return@forEach
+            seenPaths.add(clean)
+            out.add(
+                StorageVolumeInfo(
+                    id = volDir.name,
+                    label = "SD Card (${volDir.name})",
+                    rootDir = volDir,
+                    isPrimary = false,
+                    isRemovable = true,
+                    freeBytes = runCatching { volDir.usableSpace }.getOrDefault(0L),
+                ),
+            )
+        }
+        return out
+    }
+
+    fun resolveRealDirForLocation(context: Context, loc: LocalLocation?): File? {
+        if (loc == null) return null
+        val direct = loc.fileDir
+        if (direct != null && direct.isDirectory && direct.canRead()) return direct
+        if (loc.backend == LocalBackend.SAF_TREE && hasAllFilesPermission(context)) {
+            val docId = loc.docId?.trim().orEmpty()
+            if (docId.contains(':')) {
+                val volId = docId.substringBefore(':').trim()
+                val rel = docId.substringAfter(':').trim('/')
+                val baseDir = if (volId.equals("primary", ignoreCase = true)) {
+                    storageRootDir()
+                } else {
+                    listStorageVolumes(context).firstOrNull {
+                        it.id.equals(volId, ignoreCase = true) || it.rootDir.name.equals(volId, ignoreCase = true)
+                    }?.rootDir ?: File("/storage/$volId")
+                }
+                val candidate = if (rel.isEmpty()) baseDir else File(baseDir, rel)
+                if (candidate.isDirectory && candidate.canRead()) return candidate
+            }
+        }
+        return null
+    }
 
     @Suppress("DEPRECATION")
     fun defaultAllFilesDir(): File = File(
@@ -204,6 +317,9 @@ object LocalStorageManager {
         prefs(context).edit()
             .putString(KEY_MODE, "all_files")
             .putString(KEY_ALL_FILES_DIR, dir.absolutePath)
+            .remove(KEY_SAF_TREE_URI)
+            .remove(KEY_SAF_DOC_ID)
+            .remove(KEY_SAF_LABEL)
             .apply()
     }
 
@@ -273,9 +389,9 @@ object LocalStorageManager {
         return when (location.backend) {
             LocalBackend.ALL_FILES -> {
                 val cur = location.fileDir ?: return false
-                val root = storageRootDir().absolutePath
+                if (isStorageVolumeRoot(cur)) return false
                 val parent = cur.parentFile ?: return false
-                cur.absolutePath != root && parent.canRead()
+                parent.canRead()
             }
             LocalBackend.SAF_TREE -> {
                 if (safStackDepth > 0) return true
@@ -326,8 +442,7 @@ object LocalStorageManager {
         return when (current.backend) {
             LocalBackend.ALL_FILES -> {
                 val cur = current.fileDir ?: return null
-                val rootPath = storageRootDir().absolutePath
-                if (cur.absolutePath == rootPath) return null
+                if (isStorageVolumeRoot(cur)) return null
                 val p = cur.parentFile ?: return null
                 if (!p.canRead() && !hasAllFilesPermission(context)) return null
                 LocalLocation(
@@ -1051,14 +1166,20 @@ object LocalStorageManager {
         return trimmed
     }
 
-    private fun formatAllFilesDisplayPath(dir: File): String {
+    fun formatAllFilesDisplayPath(dir: File): String {
         val root = storageRootDir().absolutePath.trimEnd('/')
-        val full = dir.absolutePath
-        return when {
-            full == root -> "Internal Storage/"
-            full.startsWith("$root/") -> full.removePrefix("$root/")
-            else -> full
+        val full = dir.absolutePath.trimEnd('/')
+        if (full == root) return "Internal Storage/"
+        if (full.startsWith("$root/")) return full.removePrefix("$root/")
+        val storageMatch = Regex("^/storage/([^/]+)(?:/(.*))?$").matchEntire(full)
+        if (storageMatch != null) {
+            val volName = storageMatch.groupValues[1]
+            if (volName != "emulated" && volName != "self") {
+                val rel = storageMatch.groupValues[2].trim('/')
+                return if (rel.isEmpty()) "SD Card/" else "SD Card/$rel"
+            }
         }
+        return dir.absolutePath
     }
 
     private fun formatSafDisplayPath(context: Context, treeUri: Uri, docId: String): String {

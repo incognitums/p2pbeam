@@ -9,10 +9,16 @@ import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.atomic.AtomicInteger
 
 class BeamService : Service() {
@@ -23,7 +29,9 @@ class BeamService : Service() {
         private const val NOTIF_ID = 1001
         private const val DONE_NOTIF_BASE = 1010
         private const val ACTION_STOP = "dev.p2pbeam.app.STOP"
+        private const val ACTION_STOP_SHARE = "dev.p2pbeam.app.STOP_SHARE"
         private const val ACTION_CANCEL_TRANSFER = "dev.p2pbeam.app.CANCEL_TRANSFER"
+        private const val WAKELOCK_RENEW_MS = 45 * 60 * 1000L
         const val EXTRA_OPEN_QUEUE = "open_queue"
 
         @Volatile
@@ -31,6 +39,18 @@ class BeamService : Service() {
 
         @Volatile
         private var wantTransferLocks = false
+
+        @Volatile
+        private var wantShareLocks = false
+
+        @Volatile
+        private var activeShareLabel: String? = null
+
+        @Volatile
+        private var activeShareExpiresAtMs: Long = 0L
+
+        @Volatile
+        private var activeShareTransfers: Int = 0
 
         private val doneSeq = AtomicInteger(0)
 
@@ -46,7 +66,60 @@ class BeamService : Service() {
             if (active) {
                 ensureRunning(context)
             }
-            instance?.applyTransferLockState(active)
+            instance?.applyTransferLockState(wantTransferLocks || wantShareLocks)
+        }
+
+        fun setShareState(
+            context: Context,
+            active: Boolean,
+            label: String?,
+            expiresAtMs: Long = 0L,
+            transferCount: Int = 0,
+        ) {
+            val appContext = context.applicationContext
+            wantShareLocks = active
+            activeShareLabel = if (active && !label.isNullOrBlank()) label else null
+            activeShareExpiresAtMs = if (active && expiresAtMs > 0L) expiresAtMs else 0L
+            activeShareTransfers = if (active) transferCount.coerceAtLeast(0) else 0
+            if (active) {
+                ensureRunning(appContext)
+            }
+            instance?.let { svc ->
+                svc.scheduleShareExpiryCheck(active, activeShareExpiresAtMs)
+                svc.applyTransferLockState(wantTransferLocks || wantShareLocks)
+                updateTransferNotification(
+                    appContext,
+                    TransferManager.getActiveJob(),
+                    TransferManager.getQueuedCount(),
+                )
+            }
+        }
+
+        private fun stopLocalShareAsync(context: Context) {
+            val rtFile = File(context.applicationContext.filesDir, ".p2pbeam/android-runtime.json")
+            Thread {
+                try {
+                    if (!rtFile.exists()) return@Thread
+                    val rt = JSONObject(rtFile.readText())
+                    val port = rt.optInt("port", 18888)
+                    val tok = rt.optString("token", "")
+                    val conn = (URL("http://127.0.0.1:$port/api/share/stop").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 1500
+                        readTimeout = 1500
+                        setRequestProperty("Content-Type", "application/json")
+                        if (tok.isNotBlank()) setRequestProperty("Authorization", "Bearer $tok")
+                        doOutput = true
+                        outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                    }
+                    conn.responseCode
+                    conn.disconnect()
+                } catch (_: Exception) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
         }
 
         fun updateTransferNotification(
@@ -182,6 +255,25 @@ class BeamService : Service() {
                     .setProgress(100, activeJob.progressPercent(), indeterminate)
                     .addAction(android.R.drawable.ic_delete, "Cancel", cancelIntent)
                     .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
+            } else if (activeShareLabel != null) {
+                val stopShareIntent = PendingIntent.getService(
+                    context,
+                    2,
+                    Intent(context, BeamService::class.java).setAction(ACTION_STOP_SHARE),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val rem = AuthGuardUi.formatRemainingTime(activeShareExpiresAtMs)
+                val parts = mutableListOf("Sharing ${activeShareLabel}")
+                if (activeShareTransfers > 0) parts.add("$activeShareTransfers transfer(s)")
+                if (rem.isNotBlank()) parts.add(rem)
+                parts.add("Background ready")
+                builder
+                    .setContentTitle("Sharing over P2P (Air-Drive)")
+                    .setContentText(parts.joinToString(" · "))
+                    .setSmallIcon(android.R.drawable.stat_sys_upload)
+                    .setProgress(0, 0, false)
+                    .addAction(android.R.drawable.ic_media_pause, "Stop Share", stopShareIntent)
+                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop All", stopIntent)
             } else {
                 val idleText = if (queuedCount > 0) {
                     "$queuedCount transfer(s) waiting in queue"
@@ -201,6 +293,37 @@ class BeamService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private val renewHandler = Handler(Looper.getMainLooper())
+    private val wakeRenewRunnable = object : Runnable {
+        override fun run() {
+            if (wantTransferLocks || wantShareLocks) {
+                try { wakeLock?.acquire(2 * 60 * 60 * 1000L) } catch (_: Exception) {}
+                renewHandler.postDelayed(this, WAKELOCK_RENEW_MS)
+            }
+        }
+    }
+    private val shareExpiryRunnable = Runnable {
+        if (wantShareLocks && activeShareExpiresAtMs > 0L && System.currentTimeMillis() >= activeShareExpiresAtMs) {
+            wantShareLocks = false
+            activeShareLabel = null
+            activeShareExpiresAtMs = 0L
+            activeShareTransfers = 0
+            applyTransferLockState(wantTransferLocks)
+            updateTransferNotification(
+                applicationContext,
+                TransferManager.getActiveJob(),
+                TransferManager.getQueuedCount(),
+            )
+        }
+    }
+
+    private fun scheduleShareExpiryCheck(active: Boolean, expiresAtMs: Long) {
+        renewHandler.removeCallbacks(shareExpiryRunnable)
+        if (active && expiresAtMs > 0L) {
+            val delayMs = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) + 1500L
+            renewHandler.postDelayed(shareExpiryRunnable, delayMs)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -223,16 +346,40 @@ class BeamService : Service() {
             setReferenceCounted(false)
         }
 
-        if (wantTransferLocks) {
+        if (wantTransferLocks || wantShareLocks) {
             applyTransferLockState(true)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            renewHandler.removeCallbacks(shareExpiryRunnable)
+            wantShareLocks = false
+            activeShareLabel = null
+            activeShareExpiresAtMs = 0L
+            activeShareTransfers = 0
+            wantTransferLocks = false
+            stopLocalShareAsync(applicationContext)
             TransferManager.cancelAll(applicationContext)
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_STOP_SHARE) {
+            renewHandler.removeCallbacks(shareExpiryRunnable)
+            wantShareLocks = false
+            activeShareLabel = null
+            activeShareExpiresAtMs = 0L
+            activeShareTransfers = 0
+            stopLocalShareAsync(applicationContext)
+            applyTransferLockState(wantTransferLocks)
+            val n = buildOngoingNotification(
+                applicationContext,
+                TransferManager.getActiveJob(),
+                TransferManager.getQueuedCount(),
+            )
+            startForeground(NOTIF_ID, n)
+            return START_STICKY
         }
 
         if (intent?.action == ACTION_CANCEL_TRANSFER) {
@@ -246,7 +393,8 @@ class BeamService : Service() {
         )
         startForeground(NOTIF_ID, notif)
         instance = this
-        if (wantTransferLocks) {
+        scheduleShareExpiryCheck(wantShareLocks, activeShareExpiresAtMs)
+        if (wantTransferLocks || wantShareLocks) {
             applyTransferLockState(true)
         }
         NodeRuntimeBridge.ensureStarted(applicationContext)
@@ -254,6 +402,8 @@ class BeamService : Service() {
     }
 
     override fun onDestroy() {
+        renewHandler.removeCallbacks(wakeRenewRunnable)
+        renewHandler.removeCallbacks(shareExpiryRunnable)
         if (instance == this) {
             instance = null
         }
@@ -262,14 +412,30 @@ class BeamService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(startId: Int) {
+        renewHandler.removeCallbacks(shareExpiryRunnable)
+        wantShareLocks = false
+        wantTransferLocks = false
+        activeShareLabel = null
+        activeShareExpiresAtMs = 0L
+        activeShareTransfers = 0
+        applyTransferLockState(false)
+        stopLocalShareAsync(applicationContext)
+        TransferManager.cancelAll(applicationContext)
+        stopSelf()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun applyTransferLockState(active: Boolean) {
+        renewHandler.removeCallbacks(wakeRenewRunnable)
         if (active) {
-            wakeLock?.acquire(2 * 60 * 60 * 1000L)
+            try { wakeLock?.acquire(2 * 60 * 60 * 1000L) } catch (_: Exception) {}
             wifiLock?.let { if (!it.isHeld) it.acquire() }
+            renewHandler.postDelayed(wakeRenewRunnable, WAKELOCK_RENEW_MS)
         } else {
             wifiLock?.let { if (it.isHeld) it.release() }
+            wakeLock?.let { if (it.isHeld) it.release() }
         }
     }
 }

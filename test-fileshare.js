@@ -201,6 +201,133 @@ async function main() {
       await full.close();
     }
 
+    // 2c. Hot-swap reconfigure (no server restart / no QR rotation needed)
+    const shareDir2 = path.join(tmp, 'share2');
+    fs.mkdirSync(shareDir2, { recursive: true });
+    fs.writeFileSync(path.join(shareDir2, 'second.txt'), 'hello-2');
+    const hs = await createFileShareServer({ port: 0, shareDir, accessMode: 'readonly' });
+    try {
+      const gen1 = await req(hs.port, '/api/list');
+      const reconf = hs.reconfigure({ shareDir: shareDir2, accessMode: 'upload' });
+      const gen2 = await req(hs.port, '/api/list');
+      check('reconfigure hot-swaps folder & mode cleanly on the same port',
+        gen1.json.shareGeneration === 1 && reconf.shareGeneration === 2 && gen2.json.shareGeneration === 2 &&
+        gen2.json.accessMode === 'upload' && gen2.json.shareLabel === 'share2' &&
+        gen2.json.entries.some((e) => e.name === 'second.txt') && !gen2.json.entries.some((e) => e.name === 'sample.bin'));
+    } finally {
+      await hs.close();
+    }
+
+    // 2d. WebDAV (/dav/) Air-Drive compatibility
+    const dav = await createFileShareServer({ port: 0, shareDir, accessMode: 'readonly', maxFileBytes: 4096, dailyQuotaBytes: 16384 });
+    try {
+      const optRoot = await req(dav.port, '/', { method: 'OPTIONS' });
+      const propSlash0 = await req(dav.port, '/', { method: 'PROPFIND', headers: { Depth: '0' } });
+      const propSlash1 = await req(dav.port, '/', { method: 'PROPFIND', headers: { Depth: '1' } });
+      check('WebDAV root PROPFIND / returns 207 with collection and DAV headers',
+        propSlash0.status === 207 && propSlash0.headers.dav === '1, 2' &&
+        propSlash0.buf.toString('utf8').includes('<D:collection/>') &&
+        propSlash1.status === 207 && propSlash1.buf.toString('utf8').includes('/dav/'));
+      const optDav = await req(dav.port, '/dav/', { method: 'OPTIONS' });
+      const propRoot = await req(dav.port, '/dav/', { method: 'PROPFIND', headers: { Depth: '1' } });
+      const propText = propRoot.buf.toString('utf8');
+      const davGet = await req(dav.port, '/dav/sample.bin');
+      const davRange = await req(dav.port, '/dav/sample.bin', { headers: { Range: 'bytes=0-9' } });
+      const davHead = await req(dav.port, '/dav/sample.bin', { method: 'HEAD' });
+      const davPutRo = await req(dav.port, '/dav/blocked.txt', { method: 'PUT', body: 'no' });
+      const davMkRo = await req(dav.port, '/dav/blocked-dir', { method: 'MKCOL' });
+      check('WebDAV readonly exposes OPTIONS, 207 PROPFIND, Range 206, HEAD and blocks writes (403)',
+        optRoot.status === 200 && optRoot.headers.dav === '1, 2' && optRoot.headers['ms-author-via'] === 'DAV' &&
+        optDav.status === 200 && !(optDav.headers.allow || '').includes('PUT') &&
+        propRoot.status === 207 && propText.includes('sample.bin') && propText.includes('/dav/sub/') &&
+        davGet.status === 200 && davGet.buf.equals(sample) &&
+        davRange.status === 206 && davRange.buf.equals(sample.subarray(0, 10)) &&
+        davHead.status === 200 && davHead.buf.length === 0 && Number(davHead.headers['content-length']) === sample.length &&
+        davPutRo.status === 403 && davMkRo.status === 403);
+
+      dav.reconfigure({ accessMode: 'upload' });
+      const putZero = await req(dav.port, '/dav/dav-note.txt', { method: 'PUT', body: '' });
+      const lockRes = await req(dav.port, '/dav/dav-note.txt', { method: 'LOCK', body: '<D:lockinfo xmlns:D="DAV:"/>' });
+      const putReal = await req(dav.port, '/dav/dav-note.txt', { method: 'PUT', body: 'air-drive-ok' });
+      const propPatch = await req(dav.port, '/dav/dav-note.txt', {
+        method: 'PROPPATCH',
+        body: '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><Z:Win32LastModifiedTime xmlns:Z="urn:schemas-microsoft-com:"/></D:prop></D:set></D:propertyupdate>'
+      });
+      const unlockRes = await req(dav.port, '/dav/dav-note.txt', { method: 'UNLOCK' });
+      const putOverwriteBlocked = await req(dav.port, '/dav/dav-note.txt', { method: 'PUT', body: 'overwrite' });
+      const mkDav = await req(dav.port, '/dav/dav-folder', { method: 'MKCOL' });
+      const cpDav = await req(dav.port, '/dav/dav-note.txt', { method: 'COPY', headers: { Destination: '/dav/dav-folder/copied.txt' } });
+      const delBlockedDav = await req(dav.port, '/dav/dav-note.txt', { method: 'DELETE' });
+      check('WebDAV upload handles Windows 0-byte+LOCK+PUT+PROPPATCH+UNLOCK, MKCOL, COPY & blocks overwrite/DELETE',
+        putZero.status === 201 && lockRes.status === 200 && Boolean(lockRes.headers['lock-token']) &&
+        putReal.status === 204 && propPatch.status === 207 && unlockRes.status === 204 &&
+        putOverwriteBlocked.status === 403 && mkDav.status === 201 && cpDav.status === 201 && delBlockedDav.status === 403);
+
+      dav.reconfigure({ accessMode: 'full' });
+      const mvDav = await req(dav.port, '/dav/dav-folder/copied.txt', { method: 'MOVE', headers: { Destination: '/dav/dav-folder/moved.txt' } });
+      const movedGet = await req(dav.port, '/dav/dav-folder/moved.txt');
+      const delDirDav = await req(dav.port, '/dav/dav-folder', { method: 'DELETE' });
+      const delFileDav = await req(dav.port, '/dav/dav-note.txt', { method: 'DELETE' });
+      const travDav = await req(dav.port, '/dav/%2e%2e/outside', { method: 'PROPFIND' });
+      check('WebDAV full allows MOVE & DELETE and blocks traversal (403)',
+        mvDav.status === 201 && movedGet.status === 200 && movedGet.buf.toString('utf8') === 'air-drive-ok' &&
+        delDirDav.status === 204 && delFileDav.status === 204 && !fs.existsSync(path.join(shareDir, 'dav-folder')) &&
+        travDav.status === 403);
+    } finally {
+      await dav.close();
+    }
+
+    // 2e. SHARE_HTML relative API paths & POST /api/peer-share callback/validation
+    const peerEvents = [];
+    const peerSrv = await createFileShareServer({
+      port: 0,
+      shareDir,
+      accessMode: 'readonly',
+      onPeerShare: (ev) => peerEvents.push(ev)
+    });
+    try {
+      const shareHtmlRes = await req(peerSrv.port, '/');
+      const shareHtml = shareHtmlRes.buf.toString('utf8');
+      check('SHARE_HTML uses relative api/ paths for /peer-view reverse proxy compatibility',
+        shareHtmlRes.status === 200 &&
+        !shareHtml.includes("'/api/") &&
+        !shareHtml.includes('"/api/') &&
+        shareHtml.includes('api/list?path='));
+
+      const badKey = await req(peerSrv.port, '/api/peer-share', {
+        method: 'POST',
+        body: JSON.stringify({ active: true, publicKeyHex: 'not-hex', pairCode: 'B2.abc' }),
+        headers: { 'content-type': 'application/json' }
+      });
+      const validKey = 'a'.repeat(64);
+      const onRes = await req(peerSrv.port, '/api/peer-share', {
+        method: 'POST',
+        body: JSON.stringify({
+          active: true,
+          publicKeyHex: validKey,
+          pairCode: 'B2.TESTCODE',
+          shareLabel: 'Camera',
+          accessMode: 'upload',
+          hostName: 'Pixel'
+        }),
+        headers: { 'content-type': 'application/json' }
+      });
+      const offRes = await req(peerSrv.port, '/api/peer-share', {
+        method: 'POST',
+        body: JSON.stringify({ active: false, publicKeyHex: validKey }),
+        headers: { 'content-type': 'application/json' }
+      });
+      check('POST /api/peer-share validates key and forwards active/inactive announcements',
+        badKey.status === 400 &&
+        onRes.status === 200 && offRes.status === 200 &&
+        peerEvents.length === 2 &&
+        peerEvents[0].active === true && peerEvents[0].pairCode === 'B2.TESTCODE' &&
+        peerEvents[0].shareLabel === 'Camera' && peerEvents[0].accessMode === 'upload' &&
+        peerEvents[1].active === false && peerEvents[1].publicKeyHex === validKey);
+    } finally {
+      await peerSrv.close();
+    }
+
     // 3. Revoked / closed server refuses connections
     const afterRevoke = await req(closedPort, '/api/list').then(() => false).catch(() => true);
     check('closed/revoked file share rejects new requests', afterRevoke);

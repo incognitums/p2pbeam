@@ -12,6 +12,7 @@ header{display:flex;align-items:center;gap:.75rem;margin-bottom:1.1rem;flex-wrap
 h1{font-size:1.2rem;margin:0}
 .pill{display:inline-block;padding:.15rem .55rem;border-radius:999px;font-size:.78rem;background:#1b2a44;color:var(--muted)}
 .pill.ok{background:rgba(34,197,94,.18);color:var(--ok)}
+.pill.warn{background:rgba(245,158,11,.18);color:var(--warn)}
 .pill.err{background:rgba(248,113,113,.18);color:var(--err)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1rem;margin-bottom:1rem}
 .card h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 .6rem}
@@ -20,6 +21,7 @@ h1{font-size:1.2rem;margin:0}
 button{font:inherit;background:var(--accent);color:#fff;border:0;border-radius:9px;padding:.45rem .85rem;cursor:pointer}
 button.ghost{background:#334155}
 button.danger{background:#b91c1c}
+button.btn-sm{padding:.3rem .6rem;font-size:.82rem}
 button:disabled{opacity:.55}
 input,textarea{font:inherit;background:#0e1627;color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:.5rem .65rem;width:100%}
 .actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
@@ -49,7 +51,10 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
     <h2>This Device Public Key</h2>
     <div class="row">
       <div class="mono" id="pubkey">—</div>
-      <button id="copy-pubkey" class="ghost">Copy</button>
+      <div class="actions" style="margin:0">
+        <button id="copy-pubkey" class="ghost">Copy</button>
+        <button id="reset-pubkey" class="danger">🔄 Reset Key</button>
+      </div>
     </div>
     <div class="muted" style="margin-top:.35rem">Share this key with the Server Console if using <code>trusted</code> mode without a password.</div>
   </section>
@@ -80,6 +85,7 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
 
   <section class="card" id="tunnels-card">
     <h2>Connected File Share (127.0.0.1)</h2>
+    <div id="airdrive-cap-bar" class="hidden" style="margin-bottom:.65rem;padding:.6rem .75rem;border-radius:10px;border:1px solid #1f2b45;background:#0e172a"></div>
     <div id="tunnels-list" class="muted">Not connected.</div>
   </section>
 
@@ -93,8 +99,14 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
 'use strict';
 const KEY = 'p2pbeam.client.token';
 let token = null;
+let airDriveCapBusy = false;
 
 function el(id) { return document.getElementById(id); }
+function esc(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 
 function readHashToken() {
   const m = location.hash.match(/[#&]t=([0-9a-f]{16,128})/);
@@ -110,7 +122,10 @@ async function api(method, path, body) {
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
   if (res.status === 401) throw new Error('UNAUTHORIZED');
-  if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  if (!res.ok || !data.ok) {
+    const msg = (data.error || ('HTTP ' + res.status)) + (data.hint ? ' (' + data.hint + ')' : '');
+    throw new Error(msg);
+  }
   return data;
 }
 
@@ -123,6 +138,98 @@ async function refresh() {
   pill.className = 'pill ' + (s.state === 'connected' ? 'ok' : s.state === 'error' ? 'err' : '');
   el('btn-disconnect').classList.toggle('hidden', s.tunnels.length === 0);
 
+  function renderAirDriveCapBar(caps) {
+    const bar = el('airdrive-cap-bar');
+    if (!bar || airDriveCapBusy) return;
+    if (s.canMount === false || !caps || caps.platform !== 'win32') {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.remove('hidden');
+    let pillHtml = '';
+    let descText = '';
+    let btnsHtml = '';
+    if (caps.rcloneReady) {
+      bar.style.borderColor = '#166534';
+      bar.style.background = '#091c15';
+      pillHtml = '<span class="pill ok">🚀 Air-Drive: Unlimited (rclone + WinFsp)</span>';
+      descText = '<span class="muted">No Windows 48 MB / 4 GB copy limit</span>';
+    } else if (caps.needsUnlock) {
+      bar.style.borderColor = '#92400e';
+      bar.style.background = '#1f170c';
+      pillHtml = '<span class="pill warn">⚠️ Windows Drive Limit: 48 MB</span>';
+      descText = '<span class="muted">Default Windows WebDAV blocks copying files &gt;48 MB on Z:.</span>';
+      if (caps.canOneClickUnlimited) {
+        btnsHtml =
+          '<button class="cap-rclone-btn btn-sm" style="background:#10b981;color:#042f2e;font-weight:700">🚀 Enable Unlimited (rclone)</button>' +
+          '<button class="cap-unlock-btn ghost btn-sm">⚡ Unlock 4 GB (Admin)</button>';
+      } else {
+        btnsHtml = '<button class="cap-unlock-btn btn-sm" style="background:#2563eb;color:#fff;font-weight:700">⚡ Unlock 4 GB Limit (Admin)</button>';
+      }
+    } else {
+      bar.style.borderColor = '#166534';
+      bar.style.background = '#091c15';
+      pillHtml = '<span class="pill ok">✅ Windows Drive Limit: 4 GB</span>';
+      descText = '<span class="muted">WebClient unlocked (4 GB max per file)</span>';
+      if (caps.canOneClickUnlimited) {
+        btnsHtml = '<button class="cap-rclone-btn ghost btn-sm">🚀 Upgrade to Unlimited (rclone)</button>';
+      }
+    }
+    bar.innerHTML =
+      `<div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap">` +
+        `<div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">${pillHtml}${descText}</div>` +
+        (btnsHtml ? `<div class="actions" style="margin:0">${btnsHtml}</div>` : '') +
+      `</div>`;
+
+    const rBtn = bar.querySelector('.cap-rclone-btn');
+    const uBtn = bar.querySelector('.cap-unlock-btn');
+    if (rBtn) {
+      rBtn.addEventListener('click', async () => {
+        airDriveCapBusy = true;
+        if (rBtn) rBtn.disabled = true;
+        if (uBtn) uBtn.disabled = true;
+        rBtn.textContent = 'Installing rclone…';
+        el('pair-msg').textContent = 'Installing rclone into ~/.p2pbeam/bin and upgrading Air-Drive…';
+        try {
+          const r = await api('POST', '/api/airdrive/install-rclone', {});
+          const remMsg = Array.isArray(r.remounted) && r.remounted.length
+            ? ` (remounted ${r.remounted.map((x) => `${x.target} via ${x.method}`).join(', ')})`
+            : '';
+          el('pair-msg').textContent = `Air-Drive Unlimited ready (${r.versionLine || 'rclone'})${remMsg}`;
+        } catch (e) {
+          el('pair-msg').textContent = 'Enable Unlimited error: ' + e.message;
+        } finally {
+          airDriveCapBusy = false;
+          try { await refresh(); } catch {}
+        }
+      });
+    }
+    if (uBtn) {
+      uBtn.addEventListener('click', async () => {
+        airDriveCapBusy = true;
+        if (rBtn) rBtn.disabled = true;
+        if (uBtn) uBtn.disabled = true;
+        uBtn.textContent = 'Waiting for Admin (UAC)…';
+        el('pair-msg').textContent = 'Approve the Windows Administrator (UAC) prompt to raise the WebClient 48 MB limit to 4 GB…';
+        try {
+          const r = await api('POST', '/api/airdrive/unlock-limit', {});
+          const remMsg = Array.isArray(r.remounted) && r.remounted.length
+            ? ` (remounted ${r.remounted.map((x) => `${x.target} via ${x.method}`).join(', ')})`
+            : '';
+          el('pair-msg').textContent = `Windows WebClient unlocked to 4 GB${remMsg}`;
+        } catch (e) {
+          el('pair-msg').textContent = 'Unlock error: ' + e.message;
+        } finally {
+          airDriveCapBusy = false;
+          try { await refresh(); } catch {}
+        }
+      });
+    }
+  }
+
+  renderAirDriveCapBar(s.airDrive);
+
   const wrap = el('tunnels-list');
   const tunnels = s.tunnels || [];
   if (!tunnels.length) {
@@ -131,21 +238,69 @@ async function refresh() {
     wrap.innerHTML = '';
     for (const t of tunnels) {
       const url = t.url || ('http://127.0.0.1:' + t.localPort);
+      const davUrl = url + '/dav/';
+      const mnt = t.mount || { mounted: false, target: null };
+      const mMode = mnt.method === 'rclone' ? 'Unlimited' : 'WebClient';
+      const drivePill = mnt.mounted ? ` <span class="pill ok">💿 Drive ${esc(mnt.target)} (${mMode})</span>` : '';
+      const lanPill = t.transport === 'lan-direct' ? ` <span class="pill ok">⚡ LAN Direct (${esc(t.lanHost || 'LAN')})</span>` : '';
+      const mountBtnHtml = s.canMount !== false
+        ? (mnt.mounted
+            ? `<button class="danger unmount-btn">⏏ Unmount ${esc(mnt.target)}</button>`
+            : `<button class="secondary mount-btn" style="background:#2563eb;color:#fff;font-weight:700">💿 Map Drive</button>`)
+        : '';
       const row = document.createElement('div');
       row.className = 'row';
       row.innerHTML = `
         <div>
-          <div><b>${t.name}</b> <span class="pill ${t.listening ? 'ok' : 'err'}">${t.listening ? 'listening' : 'down'}</span></div>
-          <div class="mono muted">${url}</div>
+          <div><b>${esc(t.name)}</b> <span class="pill ${t.listening ? 'ok' : 'err'}">${t.listening ? 'listening' : 'down'}</span>${lanPill}${drivePill}</div>
+          <div class="mono muted">${esc(url)}/</div>
+          <div class="mono muted">WebDAV: ${esc(davUrl)}</div>
         </div>
-        <div class="actions" style="margin:0">
-          <a href="${url}/" target="_blank" rel="noopener" style="background:#10b981;color:#042f2e;font-weight:700;padding:.45rem .8rem;border-radius:9px;text-decoration:none">Open Files</a>
-          <button class="ghost">Copy URL</button>
+        <div class="actions" style="margin:0;flex-wrap:wrap">
+          <a href="${esc(url)}/" target="_blank" rel="noopener" style="background:#10b981;color:#042f2e;font-weight:700;padding:.45rem .8rem;border-radius:9px;text-decoration:none">🌐 Web View</a>
+          ${mountBtnHtml}
+          <button class="ghost copy-url-btn">Copy URL</button>
+          <button class="ghost copy-dav-btn">Copy WebDAV</button>
         </div>
       `;
-      row.querySelector('button').addEventListener('click', async () => {
+      const mountBtn = row.querySelector('.mount-btn');
+      if (mountBtn) {
+        mountBtn.addEventListener('click', async () => {
+          mountBtn.disabled = true;
+          mountBtn.textContent = 'Mounting…';
+          el('pair-msg').textContent = 'Mapping Air-Drive…';
+          try {
+            const r = await api('POST', '/api/airdrive/mount', { localPort: t.localPort, openExplorer: true });
+            el('pair-msg').textContent = `Mounted Air-Drive (${r.method}) at ${r.target}`;
+            await refresh();
+          } catch (e) {
+            el('pair-msg').textContent = 'Mount error: ' + e.message;
+            mountBtn.disabled = false;
+            mountBtn.textContent = '💿 Map Drive';
+          }
+        });
+      }
+      const unmountBtn = row.querySelector('.unmount-btn');
+      if (unmountBtn) {
+        unmountBtn.addEventListener('click', async () => {
+          unmountBtn.disabled = true;
+          try {
+            await api('POST', '/api/airdrive/unmount', { localPort: t.localPort });
+            el('pair-msg').textContent = `Unmounted ${mnt.target}`;
+            await refresh();
+          } catch (e) {
+            el('pair-msg').textContent = 'Unmount error: ' + e.message;
+            unmountBtn.disabled = false;
+          }
+        });
+      }
+      row.querySelector('.copy-url-btn').addEventListener('click', async () => {
         await navigator.clipboard.writeText(url);
         el('pair-msg').textContent = 'Copied ' + url;
+      });
+      row.querySelector('.copy-dav-btn').addEventListener('click', async () => {
+        await navigator.clipboard.writeText(davUrl);
+        el('pair-msg').textContent = 'Copied WebDAV ' + davUrl;
       });
       wrap.appendChild(row);
     }
@@ -198,6 +353,17 @@ el('token-save').addEventListener('click', async () => {
 el('copy-pubkey').addEventListener('click', async () => {
   await navigator.clipboard.writeText(el('pubkey').textContent);
   el('pair-msg').textContent = 'Public key copied.';
+});
+
+el('reset-pubkey').addEventListener('click', async () => {
+  if (!confirm('Generate a brand-new Device Public Key and disconnect active tunnels? Any server trusting the old key must approve the new key.')) return;
+  try {
+    const r = await api('POST', '/api/identity/reset', { stopShare: true });
+    el('pair-msg').textContent = 'New device key generated: ' + r.publicKeyHex.slice(0, 12) + '…';
+    await refresh();
+  } catch (e) {
+    el('pair-msg').textContent = 'Reset key error: ' + e.message;
+  }
 });
 
 async function previewPairingInput() {

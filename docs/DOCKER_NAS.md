@@ -19,7 +19,7 @@
 
 ## 2. วิธีที่ A: รันบน Linux โดยตรง (npm + systemd, ไม่มี Docker)
 
-เหมาะสำหรับ Ubuntu / Debian / Raspberry Pi / VPS ที่ต้องการไฟล์แชร์หรือ MCP tunnel แบบ native:
+เหมาะสำหรับ Ubuntu / Debian / Raspberry Pi / VPS ที่ต้องการแชร์ไฟล์ P2P และ Air-Drive แบบ native:
 
 ### 2.1 ติดตั้ง
 ```bash
@@ -81,7 +81,7 @@ journalctl --user -u p2pbeam-console -n 60 --no-pager
 ### ข้อควรระวังสำคัญสำหรับ Synology NAS (`/data` vs `/share`)
 1. **`/data` ต้องใช้ Docker Named Volume (`p2pbeam_data:/data`) เท่านั้น** — **ห้าม** bind-mount Shared Folder ของ Synology เข้า `/data` โดยตรง เพราะ Synology ACL / permission `0777` จะทำให้ `p2pgate` ปิด fastpath / ปฏิเสธ `trusted_devices`, `control.sock` และ `lockout-state.json` ด้วยเหตุผลความปลอดภัย (`0700`/`0600` POSIX check)
 2. **`/share` คือโฟลเดอร์ไฟล์จริงบน NAS** (เช่น `/volume1/Share:/share`) สามารถ bind-mount Shared Folder ของ Synology ได้ตามปกติ
-3. **`network_mode: host`** แนะนำให้เปิดไว้บน DS224+ เพื่อให้ HyperDHT เจาะ NAT / UDP hole-punching ได้ตรงโดยไม่ติด NAT ซ้อนของ Docker bridge
+3. **`network_mode: host`** แนะนำให้เปิดไว้บน DS224+ เพื่อให้ HyperDHT เจาะ NAT / UDP hole-punching ได้ตรง และช่วยให้โหมด **Encrypted LAN Direct (`⚡ LAN`)** มองเห็น Private LAN IP ของ NAS เพื่อเร่งความเร็วภายในวง LAN ผ่าน TLS 1.3 อัตโนมัติ
 
 ### 3.1 หา `PUID` และ `PGID` บน Synology (ผ่าน SSH)
 ```bash
@@ -121,8 +121,8 @@ docker compose logs -f
 | `--max-file-mb` | `P2PBEAM_MAX_FILE_MB` | `4096` | ขนาดสูงสุดต่อไฟล์ (MB, `0` = ไม่จำกัด) |
 | `--daily-quota-mb` | `P2PBEAM_DAILY_QUOTA_MB` | `20480` | โควตาอัปโหลดต่อวัน (MB, `0` = ไม่จำกัด) |
 | `--fileshare-port` | `P2PBEAM_FILESHARE_PORT` | `18894` | พอร์ต File Share ภายในของเครื่อง server |
-| `--files-only` | `P2PBEAM_FILES_ONLY` | `false` (`1` ใน Docker) | ปิด targets อื่น (เช่น MCP/WinHelm) เหลือเฉพาะ `files` |
-| `--print-pairing` | `P2PBEAM_PRINT_PAIRING` | `false` (`1` ใน Docker) | พิมพ์โค้ด `BEAM1` + ASCII QR ลง stdout เมื่อเริ่ม |
+| `--files-only` | `P2PBEAM_FILES_ONLY` | `true` (`1` ใน Docker) | โหมด File-Only เปิดเป็นค่าเริ่มต้นใน `p2pbeam v1` (คง flag นี้ไว้เพื่อความเข้ากันได้กับสคริปต์เดิม) |
+| `--print-pairing` | `P2PBEAM_PRINT_PAIRING` | `false` (`1` ใน Docker) | พิมพ์โค้ด `B2.` / `BEAM1.` + ASCII QR ลง stdout เมื่อเริ่ม |
 | `--allowed-hosts` | `P2PBEAM_ALLOWED_HOSTS` | *(ว่าง = รับทุก valid Host ใน LAN)* | จำกัดรายชื่อ `Host` header ที่อนุญาต (คั่นด้วยจุลภาค `,`) |
 
 ### Container Environment เพิ่มเติม (Docker Entrypoint)
@@ -147,4 +147,4 @@ p2pbeam share /srv/files --full --persist --passphrase "your-secret"
 ```
 
 - **ไม่เปิดพอร์ต HTTP `18889`** (ไม่มี Web Console และไม่ต้องใช้ `console-admin.token`)
-- แสดง **QR Code + โค้ด `BEAM1`** และ log การโอนไฟล์สดในหน้าจอเดียว กด `Ctrl+C` เพื่อหยุดได้ทันที
+- แสดง **QR Code ขนาดกะทัดรัด `B2.` (33×33)** (หรือส่ง `--beam1` เพื่อใช้รูปแบบยาว `BEAM1.`) และ log การโอนไฟล์สดในหน้าจอเดียว กด `Ctrl+C` เพื่อหยุดได้ทันที

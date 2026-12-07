@@ -16,6 +16,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
+const {
+  normalizeMountTarget,
+  mountWebDav,
+  unmountWebDav,
+  installTransientSocketGuards
+} = require('./lib/airdrive');
 
 const {
   TARGET_RE,
@@ -28,7 +34,8 @@ const {
   renderPairQrSvg,
   renderPairQrTerminal
 } = require('./lib/pairing');
-const { resolveP2pGateCommand } = require('./lib/p2pgate-bridge');
+const bridge = require('./lib/p2pgate-bridge');
+const { resolveP2pGateCommand } = bridge;
 const {
   createServerConsole,
   serverConsoleOptionsFromArgs,
@@ -203,12 +210,160 @@ async function cmdPair(args) {
   const health = await httpHealth(localPort);
   if (health.ok) {
     head('File Share ready (loopback)');
-    out('  http://127.0.0.1:' + localPort + '/');
+    out('  Web UI            : http://127.0.0.1:' + localPort + '/');
+    out('  WebDAV (Air-Drive): http://127.0.0.1:' + localPort + '/dav/');
     return 0;
   }
 
   fail('endpoint does not answer through the tunnel: ' + health.reason);
   return 1;
+}
+
+async function ensureMountClientKey(keyPath) {
+  if (await bridge.keygen.clientKeyExists(keyPath)) {
+    const info = await bridge.keygen.inspectClientKey(keyPath);
+    return info.publicKeyHex || info.publicKey || null;
+  }
+  const gen = await bridge.keygen.generateClientKey(keyPath);
+  return gen.publicKeyHex || gen.publicKey || null;
+}
+
+async function cmdMount(args) {
+  let blob = args._[1];
+  if (!blob && args['from-file']) {
+    try { blob = fs.readFileSync(path.resolve(args['from-file']), 'utf8').trim(); }
+    catch (e) { fail('cannot read pairing file: ' + e.message); return 2; }
+  }
+  if (!blob) {
+    fail('usage: mount <B2.xxx|BEAM1.xxx> [Z:|/mnt/phone] [--from-file <path>] [--passphrase <pw>] [--port 18894] [--dry-run]');
+    return 2;
+  }
+  const dry = !!args['dry-run'];
+  let pair;
+  try {
+    pair = isEncryptedPairInput(blob)
+      ? decryptPairBundle(blob, args.passphrase)
+      : decodePair(blob);
+  } catch (e) {
+    fail(e.message);
+    return 2;
+  }
+
+  const localPort = Number(args.port || pair.localPort || 18894);
+  let mountTarget = args._[2] || args.drive || args.mount || null;
+  if (process.platform === 'win32') {
+    try {
+      mountTarget = normalizeMountTarget(mountTarget, 'win32');
+    } catch (err) {
+      fail(err.message);
+      return 2;
+    }
+  }
+
+  const davUrl = `http://127.0.0.1:${localPort}/dav`;
+  const davDisplayUrl = davUrl + '/';
+  head('p2pbeam mount (Air-Drive)');
+  step(`peer "${pair.name || 'unnamed'}" -> ${davDisplayUrl}`);
+  if (dry) {
+    if (process.platform === 'win32') {
+      info(`would mount drive ${mountTarget} via: net use ${mountTarget} ${davUrl} /persistent:no`);
+    } else {
+      info(`WebDAV URL: ${davDisplayUrl}`);
+      if (mountTarget) info(`would try mount to ${mountTarget} via rclone / davfs2 if available`);
+    }
+    return 0;
+  }
+
+  const stateDir = path.resolve(args['state-dir'] || process.env.P2PBEAM_STATE_DIR || path.join(os.homedir(), '.p2pbeam'));
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const keyPath = path.join(stateDir, 'client_key.json');
+  await ensureMountClientKey(keyPath);
+
+  const credential = (args.password ? String(args.password) : null) || pair.password || undefined;
+  const cfg = bridge.quickstart.createClientPasswordConfig({
+    masterSecret: pair.masterSecret,
+    clientKeyPath: keyPath,
+    localPort
+  });
+  cfg.target = pair.target || 'files';
+
+  let mountHandle = null;
+  installTransientSocketGuards({
+    label: 'p2pbeam-mount',
+    onTransient: (err) => warn('ignored transient socket reset: ' + ((err && err.message) || err)),
+    onFatal: () => {
+      unmountWebDav(mountHandle);
+      process.exit(1);
+    }
+  });
+
+  let session;
+  try {
+    session = await bridge.client.startClient(cfg, {
+      target: cfg.target,
+      credential,
+      mux: true,
+      log: (line) => {
+        if (/^(AUTH |MUX |TUNNEL |ERROR |REJECT|DENIED|REVOKED|LOCKED)/i.test(String(line || ''))) {
+          info(String(line));
+        }
+      }
+    });
+  } catch (err) {
+    fail('tunnel failed: ' + (err.message || String(err)));
+    return 1;
+  }
+
+  let ready = false;
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 400));
+    if (await portAnswers(localPort)) {
+      const h = await httpHealth(localPort);
+      if (h.ok) { ready = true; break; }
+    }
+  }
+  if (!ready) {
+    try { await session.close(); } catch {}
+    fail(`Air-Drive endpoint did not answer on ${davDisplayUrl}`);
+    return 1;
+  }
+  step(`P2P tunnel connected (${davDisplayUrl})`);
+
+  if (process.platform === 'win32' || mountTarget) {
+    const mRes = await mountWebDav({
+      localPort,
+      target: mountTarget,
+      openExplorer: false
+    });
+    if (mRes.ok) {
+      mountHandle = mRes;
+      step(`Air-Drive mounted (${mRes.method}) at ${mRes.target}`);
+    } else {
+      warn(mRes.error || 'Mount did not attach OS drive');
+      if (mRes.hint) info(mRes.hint);
+      info(`You can still open Web UI: http://127.0.0.1:${localPort}/ or WebDAV: ${davDisplayUrl}`);
+    }
+  } else {
+    info(`Desktop File Manager (GNOME/Dolphin): dav://127.0.0.1:${localPort}/dav/`);
+    info(`CLI mount (rclone): rclone mount :webdav: ~/phone-drive --webdav-url=${davDisplayUrl} --webdav-vendor=other --vfs-cache-mode=writes`);
+  }
+
+  out('  Web UI: http://127.0.0.1:' + localPort + '/');
+  out('  Press Ctrl+C to unmount and close Air-Drive...');
+
+  await new Promise((resolve) => {
+    let stopping = false;
+    const cleanup = async () => {
+      if (stopping) return;
+      stopping = true;
+      unmountWebDav(mountHandle);
+      try { await session.close(); } catch {}
+      resolve();
+    };
+    process.on('SIGINT', cleanup);
+    process.on('SIGTERM', cleanup);
+  });
+  return 0;
 }
 
 async function cmdDoctor(args) {
@@ -413,7 +568,10 @@ const HELP = `p2pbeam - Direct P2P File Sharing (zero Cloud, zero Tailscale)
       render QR code in terminal (and open with termux-open on Android if --open)
 
   node cli.js pair      <B2.xxx|BEAM1.xxx> | --from-file <path> [--passphrase <pw>] [--port 18894] [--dry-run]
-      client side: writes the p2pgate client config, starts the tunnel, prints local File Share URL
+      client side: writes the p2pgate client config, starts the tunnel, prints local File Share & WebDAV URL
+
+  node cli.js mount     <B2.xxx|BEAM1.xxx> [Z:|/mnt/phone] [--from-file <path>] [--passphrase <pw>] [--port 18894] [--dry-run]
+      Air-Drive: mounts the remote shared folder as a local WebDAV network drive (Windows Z: / Linux)
 
   node cli.js doctor
       what is configured and what is answering on this machine
@@ -428,6 +586,7 @@ async function main() {
   if (cmd === 'client-ui') return cmdClientUi(args);
   if (cmd === 'qr') return cmdQr(args);
   if (cmd === 'pair') return cmdPair(args);
+  if (cmd === 'mount') return cmdMount(args);
   if (cmd === 'doctor') return cmdDoctor(args);
   fail(`unknown command: ${cmd}`);
   process.stdout.write(HELP);

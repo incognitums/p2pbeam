@@ -17,11 +17,28 @@ const bridge = require('./lib/p2pgate-bridge');
 const {
   encodePair,
   encodeCompactPair,
+  decodePair,
   encryptPairBundle,
   encodeEncryptedPair,
   renderPairQrSvg,
   renderPairQrTerminal
 } = require('./lib/pairing');
+const {
+  mountWebDav,
+  unmountWebDav,
+  unmountWebDavAsync,
+  findFreeLoopbackPort,
+  canMountLocally,
+  getAirDriveCapabilities,
+  unlockWindowsWebClientLimit,
+  installWindowsRclone,
+  installTransientSocketGuards
+} = require('./lib/airdrive');
+const {
+  createLanDirectServer,
+  probeLanDirect,
+  createLanDirectLocalBridge
+} = require('./lib/lan-direct');
 const {
   validateTargetEntry,
   buildP2pGateTargetsMap,
@@ -50,7 +67,8 @@ const {
   appendLog,
   readRecentLogs,
   ensureServerState,
-  rotateConnectionPassword
+  rotateConnectionPassword,
+  resetServerIdentity
 } = require('./lib/state');
 
 const MAX_LOG_LINES = 150;
@@ -316,6 +334,8 @@ async function createServerConsole(options = {}) {
   const printPairing = options.printPairing !== undefined
     ? Boolean(options.printPairing)
     : parseBoolFlag(process.env.P2PBEAM_PRINT_PAIRING, false);
+  const enableLanDirect = options.enableLanDirect !== undefined ? Boolean(options.enableLanDirect) : true;
+  const allowLoopbackLanDirect = Boolean(options.allowLoopbackLanDirect);
 
   const explicitToken = options.token !== undefined
     ? options.token
@@ -356,6 +376,278 @@ async function createServerConsole(options = {}) {
 
   const gateProc = new ManagedProcess('p2pgate', (stream, line) => appendLog(stateDir, `gate:${stream}`, line));
   let fileShareHandle = null;
+  let fileShareLanDirect = null;
+
+  async function stopFileShareLanDirect() {
+    if (fileShareLanDirect) {
+      try { await fileShareLanDirect.close(); } catch {}
+      fileShareLanDirect = null;
+    }
+  }
+
+  const PEER_SHARE_TTL_MS = 180_000;
+  const peerShares = new Map();
+  const peerSessions = new Map();
+  const peerViewTickets = new Map();
+  const peerConnectPromises = new Map();
+  const peerClientKeyPath = path.join(stateDir, 'server_peer_client_key.json');
+
+  async function ensureServerPeerClientKey() {
+    if (await bridge.keygen.clientKeyExists(peerClientKeyPath)) {
+      const info = await bridge.keygen.inspectClientKey(peerClientKeyPath);
+      return info.publicKeyHex || info.publicKey || null;
+    }
+    const gen = await bridge.keygen.generateClientKey(peerClientKeyPath);
+    return gen.publicKeyHex || gen.publicKey || null;
+  }
+
+  function probePeerHttpHealth(localPort, timeoutMs = 4000) {
+    return new Promise((resolve) => {
+      const r = http.get({
+        hostname: '127.0.0.1',
+        port: localPort,
+        path: '/health',
+        timeout: timeoutMs,
+        headers: { connection: 'close' }
+      }, (res) => {
+        res.resume();
+        resolve(res.statusCode >= 200 && res.statusCode < 300);
+      });
+      r.on('error', () => resolve(false));
+      r.on('timeout', () => { r.destroy(); resolve(false); });
+    });
+  }
+
+  async function closePeerSession(rawKey) {
+    const key = String(rawKey || '').trim().toLowerCase();
+    const ps = peerSessions.get(key);
+    if (!ps) return;
+    peerSessions.delete(key);
+    if (ps.viewTicket) peerViewTickets.delete(ps.viewTicket);
+    if (ps.mount) {
+      await unmountWebDavAsync(ps.mount);
+      ps.mount = null;
+    }
+    if (ps.session) {
+      try { await ps.session.close(); } catch {}
+    }
+  }
+
+  async function closeAllPeerSessions() {
+    const keys = Array.from(peerSessions.keys());
+    for (const k of keys) {
+      await closePeerSession(k);
+    }
+    peerShares.clear();
+  }
+
+  function pruneExpiredPeerShares() {
+    const now = Date.now();
+    for (const [k, ps] of peerShares.entries()) {
+      if (now - ps.updatedAt > PEER_SHARE_TTL_MS) {
+        peerShares.delete(k);
+        closePeerSession(k).catch(() => {});
+      }
+    }
+  }
+
+  function formatPeerShareEntry(key) {
+    const norm = String(key || '').trim().toLowerCase();
+    const ps = peerShares.get(norm);
+    if (!ps) return null;
+    const active = peerSessions.get(norm);
+    return {
+      key: norm,
+      available: true,
+      shareLabel: ps.shareLabel || 'Phone Share',
+      accessMode: ps.accessMode || 'readonly',
+      hostName: ps.hostName || 'Peer',
+      updatedAt: ps.updatedAt,
+      tunnelActive: Boolean(active),
+      localPort: active ? active.localPort : null,
+      webUrl: active ? `/peer-view/${active.viewTicket}/` : null,
+      directUrl: active ? `http://127.0.0.1:${active.localPort}/` : null,
+      davUrl: active ? `http://127.0.0.1:${active.localPort}/dav/` : null,
+      lanAvailable: Boolean(ps.lanDirect && Array.isArray(ps.lanDirect.hosts) && ps.lanDirect.hosts.length > 0),
+      transport: active ? (active.transport || 'p2p') : null,
+      lanHost: active ? (active.lanHost || null) : null,
+      mounted: Boolean(active && active.mount),
+      mountTarget: active && active.mount ? active.mount.target : null,
+      mountMethod: active && active.mount ? active.mount.method : null,
+      mountCmd: `p2pbeam mount ${ps.pairCode} Z:`
+    };
+  }
+
+  async function getEnrichedClientsSnapshot() {
+    pruneExpiredPeerShares();
+    const snap = await getClientsSnapshot();
+    const seen = new Set();
+    if (Array.isArray(snap.connected)) {
+      for (const c of snap.connected) {
+        const k = String(c.key || '').trim().toLowerCase();
+        seen.add(k);
+        const info = formatPeerShareEntry(k);
+        if (info) c.peerShare = info;
+      }
+    }
+    snap.peerShares = Array.from(peerShares.keys()).map((k) => formatPeerShareEntry(k)).filter(Boolean);
+    const capabilities = (canMountLocally() && !allowRemote)
+      ? await getAirDriveCapabilities()
+      : null;
+    snap.airDrive = {
+      canMountLocally: canMountLocally(),
+      allowRemote,
+      capabilities
+    };
+    return snap;
+  }
+
+  async function remountActivePeerDrives() {
+    const remounted = [];
+    for (const [key, ps] of peerSessions.entries()) {
+      if (!ps || !ps.mount) continue;
+      const oldTarget = ps.mount.target;
+      await unmountWebDavAsync(ps.mount);
+      ps.mount = null;
+      const mRes = await mountWebDav({
+        localPort: ps.localPort,
+        target: oldTarget,
+        openExplorer: false
+      });
+      if (mRes.ok) {
+        ps.mount = mRes;
+        remounted.push({ key, target: mRes.target, method: mRes.method });
+      }
+    }
+    return remounted;
+  }
+
+  async function ensurePeerSession(rawKey) {
+    const key = String(rawKey || '').trim().toLowerCase();
+    pruneExpiredPeerShares();
+    const ann = peerShares.get(key);
+    if (!ann) {
+      const err = new Error('PEER_SHARE_UNAVAILABLE');
+      err.statusCode = 404;
+      throw err;
+    }
+    if (peerConnectPromises.has(key)) {
+      return peerConnectPromises.get(key);
+    }
+    const task = (async () => {
+      const existing = peerSessions.get(key);
+      const tokenChanged = Boolean(
+        existing &&
+        existing.transport === 'lan-direct' &&
+        ann.lanDirect &&
+        existing.lanToken &&
+        ann.lanDirect.token !== existing.lanToken
+      );
+      if (existing && existing.pairCode === ann.pairCode && !tokenChanged) {
+        if (await probePeerHttpHealth(existing.localPort, 800)) {
+          return existing;
+        }
+      }
+      if (existing) {
+        await closePeerSession(key);
+      }
+
+      if (enableLanDirect && ann.lanDirect) {
+        const probe = await probeLanDirect(ann.lanDirect, {
+          timeoutMs: 1500,
+          allowLoopback: allowLoopbackLanDirect
+        });
+        if (probe.ok) {
+          const bridgeHandle = await createLanDirectLocalBridge({
+            host: probe.host,
+            port: probe.port,
+            token: probe.token,
+            certSha256: probe.certSha256
+          });
+          const viewTicket = crypto.randomBytes(12).toString('hex');
+          const entry = {
+            key,
+            pairCode: ann.pairCode,
+            lanToken: probe.token,
+            localPort: bridgeHandle.localPort,
+            session: bridgeHandle,
+            viewTicket,
+            mount: null,
+            transport: 'lan-direct',
+            lanHost: probe.host,
+            createdAt: Date.now()
+          };
+          peerSessions.set(key, entry);
+          peerViewTickets.set(viewTicket, key);
+          appendLog(
+            stateDir,
+            'airdrive',
+            `opened peer session key=${key.slice(0, 12)} port=${bridgeHandle.localPort} transport=lan-direct host=${probe.host}`
+          );
+          return entry;
+        }
+      }
+
+      const pair = decodePair(ann.pairCode);
+      const localPort = await findFreeLoopbackPort();
+      await ensureServerPeerClientKey();
+      const cfg = bridge.quickstart.createClientPasswordConfig({
+        masterSecret: pair.masterSecret,
+        clientKeyPath: peerClientKeyPath,
+        localPort
+      });
+      cfg.target = pair.target || 'files';
+
+      const session = await bridge.client.startClient(cfg, {
+        target: cfg.target,
+        credential: pair.password || undefined,
+        mux: true,
+        log: (line) => {
+          const text = String(line || '');
+          if (/^(AUTH |TUNNEL |ERROR |REJECT|DENIED|REVOKED|LOCKED)/i.test(text)) {
+            appendLog(stateDir, `peer:${key.slice(0, 8)}`, text);
+          }
+        }
+      });
+
+      let ready = false;
+      for (let i = 0; i < 12; i++) {
+        if (await probePeerHttpHealth(localPort, 4000)) {
+          ready = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      if (!ready) {
+        try { await session.close(); } catch {}
+        throw new Error('PEER_TUNNEL_TIMEOUT');
+      }
+
+      const viewTicket = crypto.randomBytes(12).toString('hex');
+      const entry = {
+        key,
+        pairCode: ann.pairCode,
+        lanToken: null,
+        localPort,
+        session,
+        viewTicket,
+        mount: null,
+        transport: 'p2p',
+        lanHost: null,
+        createdAt: Date.now()
+      };
+      peerSessions.set(key, entry);
+      peerViewTickets.set(viewTicket, key);
+      appendLog(stateDir, 'airdrive', `opened peer session key=${key.slice(0, 12)} port=${localPort}`);
+      return entry;
+    })();
+    peerConnectPromises.set(key, task);
+    try {
+      return await task;
+    } finally {
+      peerConnectPromises.delete(key);
+    }
+  }
   if (!state.consoleCfg.fileShare) {
     state.consoleCfg.fileShare = {
       port: 18894,
@@ -433,6 +725,7 @@ async function createServerConsole(options = {}) {
       port: overrides.port !== undefined && overrides.port !== '' ? Number(overrides.port) : state.consoleCfg.fileShare.port
     });
     state.consoleCfg.fileShare = fsCfg;
+    await stopFileShareLanDirect();
     if (fileShareHandle) {
       await fileShareHandle.close();
       fileShareHandle = null;
@@ -445,8 +738,51 @@ async function createServerConsole(options = {}) {
       accessMode: fsCfg.accessMode,
       maxFileBytes: (fsCfg.maxFileMb !== undefined ? Number(fsCfg.maxFileMb) : 4096) * 1024 * 1024,
       dailyQuotaBytes: (fsCfg.dailyQuotaMb !== undefined ? Number(fsCfg.dailyQuotaMb) : 20480) * 1024 * 1024,
-      onTransfer: (ev) => gateProc.pushLog('fileshare', `${ev.action} ${ev.path} (${ev.size} B)`)
+      allowLoopbackLanDirect,
+      getLanDirect: () => (fileShareLanDirect ? fileShareLanDirect.getAnnouncement({ includeLoopback: allowLoopbackLanDirect }) : null),
+      onTransfer: (ev) => gateProc.pushLog('fileshare', `${ev.action} ${ev.path} (${ev.size} B)`),
+      onPeerShare: async (ev) => {
+        const key = String(ev.publicKeyHex || '').trim().toLowerCase();
+        if (!ev.active) {
+          peerShares.delete(key);
+          await closePeerSession(key);
+          appendLog(stateDir, 'airdrive', `peer share stopped key=${key.slice(0, 12)}`);
+          return;
+        }
+        decodePair(ev.pairCode);
+        const existingSession = peerSessions.get(key);
+        const lanTokenChanged = Boolean(
+          existingSession &&
+          existingSession.transport === 'lan-direct' &&
+          ev.lanDirect &&
+          existingSession.lanToken &&
+          ev.lanDirect.token !== existingSession.lanToken
+        );
+        if (existingSession && (existingSession.pairCode !== ev.pairCode || lanTokenChanged)) {
+          await closePeerSession(key);
+        }
+        peerShares.set(key, {
+          key,
+          pairCode: ev.pairCode,
+          shareLabel: ev.shareLabel || 'Phone Share',
+          accessMode: ev.accessMode || 'readonly',
+          hostName: ev.hostName || 'Peer',
+          lanDirect: ev.lanDirect || null,
+          updatedAt: Date.now()
+        });
+      }
     });
+    if (enableLanDirect) {
+      try {
+        fileShareLanDirect = await createLanDirectServer({
+          targetPort: fileShareHandle.port,
+          allowLoopback: allowLoopbackLanDirect
+        });
+        appendLog(stateDir, 'lan', `File Share LAN Direct TLS listening on :${fileShareLanDirect.port}`);
+      } catch (err) {
+        appendLog(stateDir, 'lan', `LAN Direct disabled: ${(err && err.message) || err}`);
+      }
+    }
     const fEntry = validateTargetEntry({
       name: 'files',
       label: 'p2pbeam File Share',
@@ -561,6 +897,72 @@ async function createServerConsole(options = {}) {
       return;
     }
 
+    const pvMatch = pathname.match(/^\/peer-view\/([0-9a-f]{24})(\/.*)?$/);
+    if (pvMatch) {
+      if (!isAllowedHost(req, port, httpGuardOpts)) {
+        res.writeHead(403, { 'content-type': 'text/plain' });
+        res.end('Forbidden Host');
+        return;
+      }
+      const ticket = pvMatch[1];
+      const key = peerViewTickets.get(ticket);
+      const ps = key ? peerSessions.get(key) : null;
+      if (!ps) {
+        res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;background:#0b1220;color:#e8eefc;padding:2rem"><h2>Peer Web View closed</h2><p>The connected device stopped sharing or disconnected.</p></body>');
+        return;
+      }
+      if (!pvMatch[2]) {
+        res.writeHead(302, { Location: `/peer-view/${ticket}/${url.search || ''}` });
+        res.end();
+        return;
+      }
+      const subPath = pvMatch[2];
+      if (!['GET', 'HEAD', 'POST'].includes(req.method)) {
+        res.writeHead(405, { 'content-type': 'text/plain' });
+        res.end('Method Not Allowed');
+        return;
+      }
+      const allowedSub = subPath === '/' || subPath === '/health' || /^\/api\/(list|download|download-zip|upload|mkdir|rename|delete|logs)$/.test(subPath);
+      if (!allowedSub) {
+        res.writeHead(404, { 'content-type': 'text/plain' });
+        res.end('Not Found');
+        return;
+      }
+      const forwardHeaders = {};
+      for (const [hk, hv] of Object.entries(req.headers)) {
+        const low = hk.toLowerCase();
+        if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'cookie', 'authorization', 'x-p2pbeam-token', 'origin', 'referer'].includes(low)) {
+          continue;
+        }
+        forwardHeaders[hk] = hv;
+      }
+      forwardHeaders.host = `127.0.0.1:${ps.localPort}`;
+      const proxyReq = http.request({
+        hostname: '127.0.0.1',
+        port: ps.localPort,
+        path: subPath + (url.search || ''),
+        method: req.method,
+        headers: forwardHeaders
+      }, (proxyRes) => {
+        const outHeaders = { ...proxyRes.headers };
+        delete outHeaders['set-cookie'];
+        res.writeHead(proxyRes.statusCode || 502, outHeaders);
+        proxyRes.pipe(res);
+      });
+      proxyReq.on('error', (err) => {
+        if (!res.headersSent) {
+          res.writeHead(502, { 'content-type': 'text/plain' });
+          res.end('Peer tunnel unreachable: ' + err.message);
+        } else {
+          res.destroy();
+        }
+      });
+      req.on('aborted', () => proxyReq.destroy());
+      req.pipe(proxyReq);
+      return;
+    }
+
     if (!pathname.startsWith('/api/')) {
       sendJson(res, 404, { ok: false, error: 'NOT_FOUND' });
       return;
@@ -599,7 +1001,10 @@ async function createServerConsole(options = {}) {
             liveAccessPolicy: null,
             restartPending: false
           },
-          hasConnectionPassword: Boolean(state.consoleCfg.connectionPassword)
+          hasConnectionPassword: Boolean(state.consoleCfg.connectionPassword),
+          masterKeyHint: state.gateCfg && state.gateCfg.masterSecret
+            ? `${String(state.gateCfg.masterSecret).slice(0, 8)}…${String(state.gateCfg.masterSecret).slice(-6)}`
+            : null
         });
         return;
       }
@@ -614,7 +1019,141 @@ async function createServerConsole(options = {}) {
       }
 
       if (req.method === 'GET' && pathname === '/api/clients') {
-        sendJson(res, 200, await getClientsSnapshot());
+        sendJson(res, 200, await getEnrichedClientsSnapshot());
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/clients/peer/open') {
+        const body = await readJsonBody(req);
+        const key = String(body.key || '').trim().toLowerCase();
+        const ps = await ensurePeerSession(key);
+        sendJson(res, 200, {
+          ok: true,
+          key,
+          webUrl: `/peer-view/${ps.viewTicket}/`,
+          directUrl: `http://127.0.0.1:${ps.localPort}/`,
+          davUrl: `http://127.0.0.1:${ps.localPort}/dav/`,
+          localPort: ps.localPort,
+          transport: ps.transport || 'p2p',
+          lanHost: ps.lanHost || null
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/clients/peer/mount') {
+        const body = await readJsonBody(req);
+        const key = String(body.key || '').trim().toLowerCase();
+        const ps = await ensurePeerSession(key);
+        if (ps.mount && !body.dryRun) {
+          sendJson(res, 200, {
+            ok: true,
+            alreadyMounted: true,
+            key,
+            target: ps.mount.target,
+            method: ps.mount.method,
+            transport: ps.transport || 'p2p',
+            lanHost: ps.lanHost || null,
+            davUrl: ps.mount.davUrl,
+            webUrl: `/peer-view/${ps.viewTicket}/`
+          });
+          return;
+        }
+        const mRes = await mountWebDav({
+          localPort: ps.localPort,
+          target: body.target || undefined,
+          openExplorer: body.openExplorer !== false,
+          dryRun: Boolean(body.dryRun)
+        });
+        if (!mRes.ok) {
+          sendJson(res, 400, {
+            ok: false,
+            error: mRes.error || 'MOUNT_FAILED',
+            hint: mRes.hint || null,
+            davUrl: mRes.davUrl || `http://127.0.0.1:${ps.localPort}/dav/`
+          });
+          return;
+        }
+        if (!body.dryRun) {
+          ps.mount = mRes;
+          appendLog(stateDir, 'airdrive', `mounted peer key=${key.slice(0, 12)} on ${mRes.target}`);
+        }
+        sendJson(res, 200, {
+          ok: true,
+          key,
+          target: mRes.target,
+          method: mRes.method,
+          transport: ps.transport || 'p2p',
+          lanHost: ps.lanHost || null,
+          davUrl: mRes.davUrl,
+          webUrl: `/peer-view/${ps.viewTicket}/`,
+          dryRun: Boolean(body.dryRun)
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/clients/peer/unmount') {
+        const body = await readJsonBody(req);
+        const key = String(body.key || '').trim().toLowerCase();
+        const ps = peerSessions.get(key);
+        if (ps && ps.mount) {
+          await unmountWebDavAsync(ps.mount);
+          ps.mount = null;
+          appendLog(stateDir, 'airdrive', `unmounted peer key=${key.slice(0, 12)}`);
+        }
+        if (body.closeTunnel === true) {
+          await closePeerSession(key);
+        }
+        sendJson(res, 200, { ok: true, key });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/clients/peer/close') {
+        const body = await readJsonBody(req);
+        const key = String(body.key || '').trim().toLowerCase();
+        await closePeerSession(key);
+        sendJson(res, 200, { ok: true, key });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/airdrive/unlock-limit') {
+        if (allowRemote) {
+          sendJson(res, 403, { ok: false, error: 'LOCAL_ONLY' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const dryRun = Boolean(body.dryRun);
+        const r = await unlockWindowsWebClientLimit({ dryRun });
+        if (!r.ok) {
+          sendJson(res, r.cancelled ? 400 : 500, r);
+          return;
+        }
+        const remounted = dryRun ? [] : await remountActivePeerDrives();
+        if (!dryRun) {
+          appendLog(stateDir, 'airdrive', 'unlocked Windows WebClient limit to 4 GB');
+        }
+        sendJson(res, 200, { ...r, remounted });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/airdrive/install-rclone') {
+        if (allowRemote) {
+          sendJson(res, 403, { ok: false, error: 'LOCAL_ONLY' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const dryRun = Boolean(body.dryRun);
+        const r = await installWindowsRclone({ dryRun });
+        if (!r.ok) {
+          sendJson(res, 500, r);
+          return;
+        }
+        const remounted = (!dryRun && r.status && r.status.rcloneReady)
+          ? await remountActivePeerDrives()
+          : [];
+        if (!dryRun) {
+          appendLog(stateDir, 'airdrive', `installed managed rclone at ${r.rclonePath}`);
+        }
+        sendJson(res, 200, { ...r, remounted });
         return;
       }
 
@@ -628,6 +1167,8 @@ async function createServerConsole(options = {}) {
           reason: body.reason || 'manual',
           removeFromTrusted: body.removeFromTrusted !== false
         });
+        peerShares.delete(r.key);
+        await closePeerSession(r.key);
         appendLog(stateDir, 'security', `revoked client=${r.key} live=${r.live} closed=${r.closed}`);
         sendJson(res, 200, {
           ok: true,
@@ -700,6 +1241,47 @@ async function createServerConsole(options = {}) {
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/security/reset-master') {
+        const body = await readJsonBody(req);
+        const clearTrusted = body.clearTrusted !== false;
+        const clearBlocklist = body.clearBlocklist === true;
+        const shouldRestart = body.restartGate !== false;
+
+        await closeAllPeerSessions();
+        const wasRunning = gateProc.running;
+        if (wasRunning) gateProc.stop();
+
+        const r = await resetServerIdentity(stateDir, { clearTrusted });
+        state = r.state;
+        syncGateConfig();
+
+        if (clearBlocklist) {
+          await unblockAllClients({ lockoutStatePath });
+        }
+
+        const restarted = Boolean(wasRunning && shouldRestart);
+        if (restarted) {
+          await new Promise((resWait) => setTimeout(resWait, 400));
+          await startGate();
+        }
+
+        appendLog(
+          stateDir,
+          'security',
+          `reset master identity key=${r.masterKeyHint} clearTrusted=${r.clearedTrusted} clearBlocklist=${clearBlocklist} restarted=${restarted}`
+        );
+
+        sendJson(res, 200, {
+          ok: true,
+          masterKeyHint: r.masterKeyHint,
+          clearedTrusted: r.clearedTrusted,
+          restarted,
+          restartRecommended: wasRunning && !restarted,
+          pairing: generatePairingBundle({ compact: true })
+        });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/open-ticket') {
         const code = issueOpenTicket();
         const reqHost = String(req.headers.host || `${getPreferredLanHost(host)}:${port}`);
@@ -735,6 +1317,7 @@ async function createServerConsole(options = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/fileshare/stop') {
+        await stopFileShareLanDirect();
         if (fileShareHandle) {
           await fileShareHandle.close();
           fileShareHandle = null;
@@ -853,7 +1436,9 @@ async function createServerConsole(options = {}) {
   writeJsonPrivate(runtimePath, { pid: process.pid, host, allowRemote, port: actualPort, token });
 
   async function closeAll() {
+    await closeAllPeerSessions();
     gateProc.stop();
+    await stopFileShareLanDirect();
     if (fileShareHandle) {
       await fileShareHandle.close();
       fileShareHandle = null;
@@ -898,6 +1483,7 @@ async function createServerConsole(options = {}) {
 }
 
 if (require.main === module) {
+  installTransientSocketGuards({ label: 'console-server' });
   const args = parseArgs(process.argv.slice(2));
   createServerConsole(serverConsoleOptionsFromArgs(args)).then((c) => {
     formatConsoleBanner(c);

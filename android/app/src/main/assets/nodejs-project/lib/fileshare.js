@@ -1,0 +1,1031 @@
+'use strict';
+
+/**
+ * Two-way P2P File Share server (loopback-only 127.0.0.1).
+ *  - Read side  : browse subfolders, stream files (SHA-256 + .apk warning),
+ *                 and download folders as .zip (stored PKZIP + CRC-32, zero deps).
+ *  - Write side : optional Upload Inbox supporting multi-file & relative paths,
+ *                 per-file/per-day quotas, symlink/traversal guard, atomic rename.
+ */
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const http = require('node:http');
+const path = require('node:path');
+const { handleWebDavOptionsRoot, handleWebDavPropfindRoot, handleWebDavRequest } = require('./webdav');
+const { sanitizeLanDirectPayload } = require('./lan-direct');
+
+const DEFAULT_MAX_FILE_BYTES = 4096 * 1024 * 1024;
+const DEFAULT_DAILY_QUOTA_BYTES = 20480 * 1024 * 1024;
+
+// Precomputed CRC-32 table for standard PKZIP headers
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function sanitizeFilename(name) {
+  const base = path.basename(String(name || '').trim());
+  const cleaned = base
+    .replace(/[\x00-\x1f<>:"/\\|?*]/g, '_')
+    .replace(/^\.+/, '')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    throw new Error('invalid filename');
+  }
+  return cleaned.slice(0, 180);
+}
+
+function sanitizeRelativePath(relInput) {
+  const parts = String(relInput || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length === 0) throw new Error('invalid filename');
+  const clean = [];
+  for (const seg of parts) {
+    if (seg === '.' || seg === '..') throw new Error('invalid path segment');
+    clean.push(sanitizeFilename(seg));
+  }
+  return clean.join('/');
+}
+
+function resolveInRoot(rootReal, inputRel) {
+  const rel = String(inputRel == null ? '' : inputRel).replace(/^[/\\]+/, '');
+  const candidate = path.resolve(rootReal, rel);
+  if (candidate !== rootReal && !candidate.startsWith(rootReal + path.sep)) {
+    const err = new Error('path escapes shared root');
+    err.code = 'E_PATH_OUTSIDE';
+    throw err;
+  }
+
+  let probe = candidate;
+  const missing = [];
+  while (!fs.existsSync(probe)) {
+    missing.push(path.basename(probe));
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+
+  const realProbe = fs.realpathSync(probe);
+  if (realProbe !== rootReal && !realProbe.startsWith(rootReal + path.sep)) {
+    const err = new Error('path resolves outside shared root via symlink');
+    err.code = 'E_PATH_OUTSIDE';
+    throw err;
+  }
+
+  return missing.length ? path.join(realProbe, ...missing.reverse()) : realProbe;
+}
+
+function isApkBuffer(buf, filename) {
+  return /\.apk$/i.test(filename || '');
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (c) => hash.update(c));
+    rs.on('end', () => resolve(hash.digest('hex')));
+    rs.on('error', reject);
+  });
+}
+
+function collectFilesRecursive(dirReal, prefix = '') {
+  const out = [];
+  for (const entry of fs.readdirSync(dirReal, { withFileTypes: true })) {
+    if (entry.name.startsWith('.tmp-')) continue;
+    const full = path.join(dirReal, entry.name);
+    let st;
+    try { st = fs.lstatSync(full); } catch { continue; }
+    if (st.isSymbolicLink()) continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (st.isDirectory()) {
+      out.push(...collectFilesRecursive(full, rel));
+    } else if (st.isFile()) {
+      out.push({ full, rel, size: st.size });
+    }
+  }
+  return out;
+}
+
+function buildStoredZip(files) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const f of files) {
+    const data = fs.readFileSync(f.full);
+    const nameBuf = Buffer.from(f.rel, 'utf8');
+    const crc = crc32(data);
+
+    const local = Buffer.allocUnsafe(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8
+    local.writeUInt16LE(0, 8);      // store
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+
+    const central = Buffer.allocUnsafe(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    localParts.push(local, data);
+    centralParts.push(central);
+    offset += local.length + data.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.allocUnsafe(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+const SHARE_HTML = `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>p2pbeam File Share</title>
+<style>
+:root{color-scheme:dark;--bg:#090d16;--card:#11192b;--line:#1f2b45;--fg:#e8eefc;--muted:#8b9dc3;--ok:#22c55e;--warn:#f59e0b;--accent:#2563eb}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);padding:1rem;max-width:860px;margin-inline:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1rem;margin-bottom:1rem}
+.row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.5rem 0;border-bottom:1px solid var(--line)}
+.row>div:first-child{min-width:0;flex:1;overflow-wrap:anywhere}
+.row:last-child{border-bottom:0}
+button,.btn{font:inherit;background:var(--accent);color:#fff;border:0;border-radius:9px;padding:.42rem .8rem;text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;gap:.38rem;flex-shrink:0}
+button.ghost,.btn.ghost{background:#24324d}
+.btn-up{background:#0284c7;color:#fff;font-weight:600}
+.btn-dl{background:#16a34a;color:#fff;font-weight:600}
+.ic{width:15px;height:15px;flex-shrink:0;fill:currentColor}
+.log-badge{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:999px;vertical-align:middle;margin-right:.4rem;color:#fff}
+.log-badge.up{background:#0ea5e9}
+.log-badge.dl{background:#16a34a}
+.pill{display:inline-block;padding:.1rem .45rem;border-radius:999px;font-size:.75rem;background:rgba(245,158,11,.18);color:var(--warn)}
+.muted{color:var(--muted);font-size:.85rem}
+.actions{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
+</style></head><body>
+<h2>p2pbeam File Share <span class="pill" style="background:#1b2a44;color:#93c5fd">WebDAV /dav/</span></h2>
+<div id="inbox-card" class="card" style="display:none">
+  <h3 style="margin:0 0 .5rem">Upload to Shared Folder</h3>
+  <div id="up-target" class="muted" style="margin-bottom:.5rem;display:none"></div>
+  <div class="actions">
+    <input id="up-file" type="file" multiple>
+    <button id="up-btn" class="btn-up"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l6 6.5h-3.8V15H9.8V9.5H6L12 3zM4 15.5h2V18h12v-2.5h2V20H4v-4.5z"/></svg>Send Files</button>
+  </div>
+  <div id="up-folder-wrap" class="actions" style="margin-top:.45rem">
+    <label class="muted">Folder: <input id="up-folder" type="file" webkitdirectory multiple></label>
+  </div>
+  <div id="up-progress-wrap" style="display:none;margin-top:.65rem">
+    <div style="height:8px;background:#1f2b45;border-radius:999px;overflow:hidden">
+      <div id="up-progress-bar" style="height:100%;width:0%;background:#0ea5e9;transition:width .12s"></div>
+    </div>
+  </div>
+  <div id="up-msg" class="muted" style="margin-top:.45rem"></div>
+</div>
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.5rem;gap:.5rem;flex-wrap:wrap">
+    <div>
+      <h3 style="margin:0">Shared Files</h3>
+      <div id="cwd" class="muted">/</div>
+    </div>
+    <div class="actions">
+      <button id="up-dir" class="ghost" style="display:none">↑ Up</button>
+      <a id="zip-dir" class="btn btn-dl" href="api/download-zip"><svg class="ic" viewBox="0 0 24 24"><path d="M9.8 3.5h4.4v6H18L12 16 6 9.5h3.8v-6zM4 15.5h2V18h12v-2.5h2V20H4v-4.5z"/></svg>Download .zip</a>
+      <button id="refresh" class="ghost">Refresh</button>
+      <button id="logs-btn" class="ghost">Logs</button>
+    </div>
+  </div>
+  <div id="list" class="muted">Loading…</div>
+</div>
+<div id="logs-card" class="card" style="display:none">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.5rem">
+    <h3 style="margin:0">Transfer Logs</h3>
+    <button id="logs-close" class="ghost">Close</button>
+  </div>
+  <div id="logs-list" class="muted">No transfers yet.</div>
+</div>
+<script>
+'use strict';
+let currentPath = '';
+let lastShareGen = 0;
+const SVG_UP = '<svg class="ic" viewBox="0 0 24 24"><path d="M12 3l6 6.5h-3.8V15H9.8V9.5H6L12 3zM4 15.5h2V18h12v-2.5h2V20H4v-4.5z"/></svg>';
+const SVG_DL = '<svg class="ic" viewBox="0 0 24 24"><path d="M9.8 3.5h4.4v6H18L12 16 6 9.5h3.8v-6zM4 15.5h2V18h12v-2.5h2V20H4v-4.5z"/></svg>';
+function fmtSize(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(1)+' MB';}
+function joinRel(a,b){return a ? (a + '/' + b) : b;}
+
+async function load(){
+  const res = await fetch('api/list?path=' + encodeURIComponent(currentPath));
+  if (res.status === 404 && currentPath) { currentPath = ''; return load(); }
+  const d = await res.json();
+  if (d.shareGeneration && lastShareGen && d.shareGeneration !== lastShareGen && currentPath) {
+    lastShareGen = d.shareGeneration;
+    currentPath = '';
+    return load();
+  }
+  if (d.shareGeneration) lastShareGen = d.shareGeneration;
+  document.getElementById('inbox-card').style.display = d.inboxEnabled ? 'block' : 'none';
+  const upTarget = document.getElementById('up-target');
+  if (upTarget) {
+    upTarget.style.display = currentPath ? 'block' : 'none';
+    upTarget.textContent = currentPath ? ('Folder: /' + currentPath) : '';
+  }
+  document.getElementById('cwd').textContent = (d.shareLabel ? d.shareLabel + ' ' : '') + '/' + (currentPath || '');
+  document.getElementById('up-dir').style.display = currentPath ? 'inline-block' : 'none';
+  document.getElementById('zip-dir').href = 'api/download-zip?path=' + encodeURIComponent(currentPath);
+
+  const wrap = document.getElementById('list');
+  if (!d.entries.length) { wrap.textContent = 'Folder is empty.'; return; }
+  wrap.innerHTML = '';
+  const sorted = [...d.entries].sort((a,b) => (a.type===b.type ? a.name.localeCompare(b.name) : a.type==='dir' ? -1 : 1));
+  for (const e of sorted) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const rel = joinRel(currentPath, e.name);
+    if (e.type === 'dir') {
+      row.innerHTML = '<div><div><b>📁 '+e.name+'</b></div><div class="muted">Folder</div></div>' +
+        '<div class="actions"><button class="open-dir ghost">Open</button><a class="btn btn-dl" href="api/download-zip?path='+encodeURIComponent(rel)+'">'+SVG_DL+'.zip</a></div>';
+      row.querySelector('.open-dir').addEventListener('click', () => { currentPath = rel; load(); });
+    } else {
+      const warn = e.isApk ? ' <span class="pill">APK — verify SHA-256 before install</span>' : '';
+      row.innerHTML = '<div><div><b>'+e.name+'</b>'+warn+'</div><div class="muted">'+fmtSize(e.size)+'</div></div>' +
+        '<a class="btn btn-dl" href="api/download?path='+encodeURIComponent(rel)+'">'+SVG_DL+'Download</a>';
+    }
+    wrap.appendChild(row);
+  }
+}
+
+function sendChunkXhr(url, blob, onProg) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) onProg(ev.loaded);
+    };
+    xhr.onload = () => {
+      try {
+        const r = JSON.parse(xhr.responseText);
+        if (r.ok) resolve(r); else reject(new Error(r.error || ('HTTP ' + xhr.status)));
+      } catch { reject(new Error('HTTP ' + xhr.status)); }
+    };
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.send(blob);
+  });
+}
+
+async function uploadOne(file, relName, onProg) {
+  const CHUNK = 1024 * 1024;
+  const CONCURRENCY = 3;
+  const dirQ = currentPath ? ('&dir=' + encodeURIComponent(currentPath)) : '';
+  const total = file.size || 0;
+  if (total <= CHUNK) {
+    return sendChunkXhr('api/upload?name=' + encodeURIComponent(relName) + dirQ, file, (loaded) => {
+      const pct = total ? Math.min(100, Math.round((loaded * 100) / total)) : 100;
+      onProg(pct, loaded, total);
+    });
+  }
+  const uid = Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  const offsets = [];
+  for (let off = 0; off < total; off += CHUNK) offsets.push(off);
+  const inFlight = new Array(offsets.length).fill(0);
+  let nextIdx = 0;
+  let failed = null;
+
+  function reportProgress() {
+    const sum = inFlight.reduce((a, b) => a + b, 0);
+    const cur = Math.min(total, sum);
+    const pct = Math.min(99, Math.round((cur * 100) / total));
+    onProg(pct, cur, total);
+  }
+
+  async function worker() {
+    while (!failed) {
+      const idx = nextIdx++;
+      if (idx >= offsets.length) break;
+      const offset = offsets[idx];
+      const end = Math.min(total, offset + CHUNK);
+      const slice = file.slice(offset, end);
+      const url = 'api/upload?name=' + encodeURIComponent(relName) + dirQ + '&uploadId=' + uid + '&offset=' + offset + '&final=0';
+      let err = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          await sendChunkXhr(url, slice, (loaded) => {
+            inFlight[idx] = Math.min(end - offset, loaded);
+            reportProgress();
+          });
+          inFlight[idx] = end - offset;
+          reportProgress();
+          err = null;
+          break;
+        } catch (e) {
+          inFlight[idx] = 0;
+          err = e;
+          await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        }
+      }
+      if (err) { failed = err; break; }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, offsets.length) }, () => worker()));
+  if (failed) throw failed;
+  const finalUrl = 'api/upload?name=' + encodeURIComponent(relName) + dirQ + '&uploadId=' + uid + '&offset=' + total + '&final=1';
+  const res = await sendChunkXhr(finalUrl, new Blob([]), () => {});
+  onProg(100, total, total);
+  return res;
+}
+
+async function uploadBatch(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const msg = document.getElementById('up-msg');
+  const pWrap = document.getElementById('up-progress-wrap');
+  const pBar = document.getElementById('up-progress-bar');
+  if (pWrap) pWrap.style.display = 'block';
+  if (pBar) pBar.style.width = '0%';
+  let ok = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const relName = f.webkitRelativePath ? f.webkitRelativePath : f.name;
+    try {
+      await uploadOne(f, relName, (pct, loaded, total) => {
+        if (pBar) pBar.style.width = pct + '%';
+        const mbInfo = total ? (' (' + fmtSize(loaded) + ' / ' + fmtSize(total) + ')') : (' (' + fmtSize(loaded) + ')');
+        msg.textContent = 'Uploading ' + (i + 1) + '/' + files.length + ' — ' + pct + '%' + mbInfo + ' — ' + relName;
+      });
+      ok++;
+    } catch (e) {
+      msg.textContent = 'Error on ' + relName + ': ' + e.message;
+      return;
+    }
+  }
+  if (pBar) pBar.style.width = '100%';
+  msg.textContent = 'Uploaded ' + ok + ' file(s) to /' + (currentPath || '') + '.';
+  await load();
+}
+
+document.getElementById('refresh').addEventListener('click', load);
+document.getElementById('up-dir').addEventListener('click', () => {
+  const parts = currentPath.split('/').filter(Boolean);
+  parts.pop();
+  currentPath = parts.join('/');
+  load();
+});
+document.getElementById('up-btn').addEventListener('click', () => uploadBatch(document.getElementById('up-file').files));
+document.getElementById('up-folder').addEventListener('change', (ev) => uploadBatch(ev.target.files));
+document.getElementById('logs-btn').addEventListener('click', async () => {
+  const card = document.getElementById('logs-card');
+  const box = document.getElementById('logs-list');
+  card.style.display = card.style.display === 'none' ? 'block' : 'none';
+  if (card.style.display === 'none') return;
+  try {
+    const r = await (await fetch('api/logs')).json();
+    if (!r.logs || !r.logs.length) { box.textContent = 'No transfers yet.'; return; }
+    box.innerHTML = r.logs.slice().reverse().map((x) => {
+      const isUp = x.action === 'upload';
+      const badge = '<span class="log-badge ' + (isUp ? 'up' : 'dl') + '">' + (isUp ? SVG_UP : SVG_DL).replace('class="ic"', 'style="width:13px;height:13px;fill:currentColor"') + '</span>';
+      return '<div class="row"><div>' + badge + '<b>' + x.action.toUpperCase() + '</b> ' + x.path + '</div><div class="muted">' + fmtSize(x.size) + ' • ' + x.time.slice(11, 19) + '</div></div>';
+    }).join('');
+  } catch (e) { box.textContent = e.message; }
+});
+document.getElementById('logs-close').addEventListener('click', () => {
+  document.getElementById('logs-card').style.display = 'none';
+});
+if (/Android/i.test(navigator.userAgent)) {
+  const fw = document.getElementById('up-folder-wrap');
+  if (fw) fw.style.display = 'none';
+}
+load();
+</script></body></html>`;
+
+async function createFileShareServer(options = {}) {
+  let accessMode = (options.accessMode === 'readonly' || options.accessMode === 'upload' || options.accessMode === 'full')
+    ? options.accessMode
+    : (options.inboxEnabled ? 'upload' : 'readonly');
+  let inboxEnabled = accessMode !== 'readonly';
+  let canManage = accessMode === 'full';
+  let shareDir = path.resolve(options.shareDir);
+  let inboxDir = path.resolve(options.inboxDir || shareDir);
+  fs.mkdirSync(shareDir, { recursive: true });
+  if (inboxEnabled) fs.mkdirSync(inboxDir, { recursive: true });
+
+  let shareReal = fs.realpathSync(shareDir);
+  let inboxReal = fs.existsSync(inboxDir) ? fs.realpathSync(inboxDir) : inboxDir;
+  let shareGeneration = 1;
+  let shareLabel = path.basename(shareReal) || shareReal;
+
+  function reconfigure(next = {}) {
+    const nextMode = next.accessMode;
+    if (nextMode !== undefined && nextMode !== null) {
+      if (nextMode !== 'readonly' && nextMode !== 'upload' && nextMode !== 'full') {
+        throw new Error(`invalid accessMode: ${nextMode}`);
+      }
+      accessMode = nextMode;
+      inboxEnabled = accessMode !== 'readonly';
+      canManage = accessMode === 'full';
+    }
+    if (next.shareDir !== undefined && next.shareDir !== null) {
+      const resolvedShare = path.resolve(String(next.shareDir));
+      const st = fs.statSync(resolvedShare);
+      if (!st.isDirectory()) throw new Error(`shareDir is not a directory: ${resolvedShare}`);
+      shareDir = resolvedShare;
+      shareReal = fs.realpathSync(shareDir);
+      inboxDir = path.resolve(next.inboxDir || shareDir);
+      if (inboxEnabled) fs.mkdirSync(inboxDir, { recursive: true });
+      inboxReal = fs.existsSync(inboxDir) ? fs.realpathSync(inboxDir) : inboxDir;
+      shareLabel = path.basename(shareReal) || shareReal;
+    } else if (inboxEnabled && !fs.existsSync(inboxDir)) {
+      fs.mkdirSync(inboxDir, { recursive: true });
+      inboxReal = fs.realpathSync(inboxDir);
+    }
+    shareGeneration += 1;
+    return {
+      shareDir: shareReal,
+      inboxDir: inboxReal,
+      accessMode,
+      inboxEnabled,
+      shareGeneration,
+      shareLabel
+    };
+  }
+  const rawMaxFileBytes = options.maxFileBytes !== undefined ? Number(options.maxFileBytes) : DEFAULT_MAX_FILE_BYTES;
+  const rawDailyQuotaBytes = options.dailyQuotaBytes !== undefined ? Number(options.dailyQuotaBytes) : DEFAULT_DAILY_QUOTA_BYTES;
+  const maxFileBytes = rawMaxFileBytes === 0 ? Infinity : rawMaxFileBytes;
+  const dailyQuotaBytes = rawDailyQuotaBytes === 0 ? Infinity : rawDailyQuotaBytes;
+  const port = options.port !== undefined ? Number(options.port) : 18894;
+
+  let quotaDay = new Date().toISOString().slice(0, 10);
+  let dailyUsedBytes = 0;
+  const transferLogs = [];
+
+  function recordTransfer(action, relPath, size, sha256) {
+    const p = relPath || '/';
+    if (action === 'download' && transferLogs.length > 0) {
+      const prev = transferLogs[transferLogs.length - 1];
+      if (prev.action === 'download' && prev.path === p && (Date.now() - Date.parse(prev.time)) < 15000) {
+        return;
+      }
+    }
+    const entry = {
+      time: new Date().toISOString(),
+      action,
+      path: p,
+      size: Number(size || 0),
+      sha256: sha256 || null
+    };
+    transferLogs.push(entry);
+    if (transferLogs.length > 100) transferLogs.shift();
+    if (typeof options.onTransfer === 'function') {
+      try { options.onTransfer(entry); } catch {}
+    }
+  }
+
+  function checkDailyQuota(incoming) {
+    if (!Number.isFinite(dailyQuotaBytes)) return true;
+    const today = new Date().toISOString().slice(0, 10);
+    if (today !== quotaDay) {
+      quotaDay = today;
+      dailyUsedBytes = 0;
+    }
+    return dailyUsedBytes + incoming <= dailyQuotaBytes;
+  }
+
+  function sendJson(res, status, data) {
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff'
+    });
+    res.end(JSON.stringify(data));
+  }
+
+  function readJsonBody(req, maxBytes = 64 * 1024) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > maxBytes) {
+          const e = new Error('body too large');
+          e.statusCode = 413;
+          reject(e);
+          req.destroy();
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on('end', () => {
+        try {
+          const raw = Buffer.concat(chunks).toString('utf8').trim();
+          resolve(raw ? JSON.parse(raw) : {});
+        } catch {
+          const e = new Error('invalid json');
+          e.statusCode = 400;
+          reject(e);
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const p = url.pathname;
+
+    try {
+      if (req.method === 'OPTIONS' && p === '/') {
+        handleWebDavOptionsRoot(req, res, { inboxEnabled, canManage });
+        return;
+      }
+
+      if (req.method === 'PROPFIND' && p === '/') {
+        await handleWebDavPropfindRoot(req, res, { shareLabel, inboxEnabled });
+        return;
+      }
+
+      const rawPathname = String(req.url || '/').split('?')[0];
+      if (p === '/dav' || p.startsWith('/dav/') || rawPathname === '/dav' || rawPathname.startsWith('/dav/')) {
+        await handleWebDavRequest(req, res, url, {
+          davPrefix: '/dav',
+          rawPathname,
+          getState: () => ({ shareReal, accessMode, inboxEnabled, canManage, maxFileBytes, shareLabel }),
+          resolveInRoot,
+          checkDailyQuota,
+          addDailyUsedBytes: (n) => { dailyUsedBytes += Number(n || 0); },
+          recordTransfer
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(SHARE_HTML);
+        return;
+      }
+
+      if (req.method === 'GET' && (p === '/health' || p === '/healthz')) {
+        const lanDirect = typeof options.getLanDirect === 'function' ? options.getLanDirect() : null;
+        const payload = {
+          ok: true,
+          service: 'p2pbeam-fileshare',
+          inboxEnabled,
+          accessMode,
+          shareGeneration,
+          shareLabel,
+          webdavPath: '/dav/'
+        };
+        if (lanDirect) payload.lanDirect = lanDirect;
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/logs') {
+        sendJson(res, 200, { ok: true, logs: transferLogs });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/list') {
+        const rel = url.searchParams.get('path') || '';
+        const dir = resolveInRoot(shareReal, rel);
+        const items = await fsp.readdir(dir, { withFileTypes: true });
+        const entries = [];
+        for (const e of items) {
+          if (e.name.startsWith('.tmp-') || e.name.startsWith('.part-')) continue;
+          const full = path.join(dir, e.name);
+          let st;
+          try { st = await fsp.lstat(full); } catch { continue; }
+          if (st.isSymbolicLink()) continue;
+          entries.push({
+            name: e.name,
+            type: st.isDirectory() ? 'dir' : 'file',
+            size: st.size,
+            mtimeMs: Math.round(st.mtimeMs),
+            isApk: /\.apk$/i.test(e.name)
+          });
+        }
+        sendJson(res, 200, {
+          ok: true,
+          inboxEnabled,
+          accessMode,
+          shareGeneration,
+          shareLabel,
+          webdavPath: '/dav/',
+          entries
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/download') {
+        const rel = url.searchParams.get('path') || '';
+        const filePath = resolveInRoot(shareReal, rel);
+        const lst = await fsp.lstat(filePath);
+        if (lst.isSymbolicLink() || !lst.isFile()) {
+          sendJson(res, 403, { ok: false, error: 'NOT_A_REGULAR_FILE' });
+          return;
+        }
+        const name = path.basename(filePath);
+        const total = lst.size;
+        const rangeHdr = String(req.headers.range || '');
+        const m = rangeHdr.match(/^bytes=(\d+)-(\d*)$/i);
+        if (m && total > 0) {
+          const start = Number(m[1]);
+          const end = m[2] ? Math.min(total - 1, Number(m[2])) : (total - 1);
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
+            res.writeHead(416, { 'content-range': `bytes */${total}` });
+            res.end();
+            return;
+          }
+          if (start === 0 && end > 0) recordTransfer('download', rel, total, null);
+          res.writeHead(206, {
+            'content-type': /\.apk$/i.test(name) ? 'application/vnd.android.package-archive' : 'application/octet-stream',
+            'accept-ranges': 'bytes',
+            'content-range': `bytes ${start}-${end}/${total}`,
+            'content-length': (end - start + 1),
+            'content-disposition': `attachment; filename="${name.replace(/"/g, '_')}"`,
+            'x-content-type-options': 'nosniff'
+          });
+          fs.createReadStream(filePath, { start, end }).pipe(res);
+          return;
+        }
+        const sha = await sha256File(filePath);
+        recordTransfer('download', rel, total, sha);
+        res.writeHead(200, {
+          'content-type': /\.apk$/i.test(name) ? 'application/vnd.android.package-archive' : 'application/octet-stream',
+          'accept-ranges': 'bytes',
+          'content-length': total,
+          'content-disposition': `attachment; filename="${name.replace(/"/g, '_')}"`,
+          'x-file-sha256': sha,
+          'x-content-type-options': 'nosniff'
+        });
+        fs.createReadStream(filePath).pipe(res);
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/download-zip') {
+        const rel = url.searchParams.get('path') || '';
+        const dirPath = resolveInRoot(shareReal, rel);
+        const lst = await fsp.lstat(dirPath);
+        if (lst.isSymbolicLink() || !lst.isDirectory()) {
+          sendJson(res, 403, { ok: false, error: 'NOT_A_DIRECTORY' });
+          return;
+        }
+        const files = collectFilesRecursive(dirPath);
+        const zipBuf = buildStoredZip(files);
+        const zipName = (rel ? path.basename(dirPath) : 'beam-share').replace(/"/g, '_') + '.zip';
+        recordTransfer('download-zip', rel || '/', zipBuf.length, null);
+        res.writeHead(200, {
+          'content-type': 'application/zip',
+          'content-length': zipBuf.length,
+          'content-disposition': `attachment; filename="${zipName}"`,
+          'x-content-type-options': 'nosniff'
+        });
+        res.end(zipBuf);
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/upload') {
+        if (!inboxEnabled) {
+          sendJson(res, 403, { ok: false, error: 'INBOX_DISABLED' });
+          return;
+        }
+        const contentLen = Number(req.headers['content-length'] || 0);
+        if (contentLen > maxFileBytes) {
+          sendJson(res, 413, { ok: false, error: 'FILE_TOO_LARGE' });
+          req.resume();
+          return;
+        }
+        if (contentLen > 0 && !checkDailyQuota(contentLen)) {
+          sendJson(res, 413, { ok: false, error: 'DAILY_QUOTA_EXCEEDED' });
+          req.resume();
+          return;
+        }
+
+        const rawName = url.searchParams.get('name') || '';
+        const rawDir = url.searchParams.get('dir') || '';
+        const uploadId = url.searchParams.get('uploadId') || '';
+        const safeNamePart = sanitizeRelativePath(rawName);
+        const safeRel = rawDir.trim() ? `${sanitizeRelativePath(rawDir)}/${safeNamePart}` : safeNamePart;
+        fs.mkdirSync(inboxReal, { recursive: true });
+        const destPath = resolveInRoot(inboxReal, safeRel);
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+
+        if (uploadId) {
+          if (!/^[a-f0-9]{16,32}$/i.test(uploadId)) {
+            sendJson(res, 400, { ok: false, error: 'INVALID_UPLOAD_ID' });
+            req.resume();
+            return;
+          }
+          const offset = Number(url.searchParams.get('offset') || 0);
+          const isFinal = url.searchParams.get('final') === '1';
+          if (!Number.isFinite(offset) || offset < 0 || offset > maxFileBytes) {
+            sendJson(res, 400, { ok: false, error: 'INVALID_OFFSET' });
+            req.resume();
+            return;
+          }
+          const partPath = path.join(inboxReal, `.part-${uploadId}`);
+          if (!fs.existsSync(partPath)) {
+            fs.closeSync(fs.openSync(partPath, 'a', 0o600));
+          }
+          const ws = fs.createWriteStream(partPath, { flags: 'r+', start: offset, mode: 0o600 });
+          let chunkBytes = 0;
+          let aborted = false;
+          req.on('data', (chunk) => {
+            if (aborted) return;
+            chunkBytes += chunk.length;
+            if (offset + chunkBytes > maxFileBytes) {
+              aborted = true;
+              ws.destroy();
+              try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
+              if (!res.headersSent) sendJson(res, 413, { ok: false, error: 'FILE_TOO_LARGE' });
+              req.resume();
+              return;
+            }
+            if (!ws.write(chunk)) req.pause();
+          });
+          ws.on('drain', () => { if (!aborted) req.resume(); });
+          req.on('error', () => { aborted = true; ws.destroy(); });
+          req.on('end', () => {
+            if (aborted) return;
+            ws.end(async () => {
+              try {
+                if (!isFinal) {
+                  sendJson(res, 200, { ok: true, partial: true, offset: offset + chunkBytes });
+                  return;
+                }
+                const st = await fsp.stat(partPath);
+                if (!checkDailyQuota(st.size)) {
+                  try { fs.unlinkSync(partPath); } catch {}
+                  sendJson(res, 413, { ok: false, error: 'DAILY_QUOTA_EXCEEDED' });
+                  return;
+                }
+                const sha256 = await sha256File(partPath);
+                await fsp.rename(partPath, destPath);
+                dailyUsedBytes += st.size;
+                recordTransfer('upload', safeRel, st.size, sha256);
+                sendJson(res, 200, {
+                  ok: true,
+                  name: safeRel,
+                  size: st.size,
+                  sha256,
+                  isApk: isApkBuffer(null, safeRel),
+                  warning: isApkBuffer(null, safeRel) ? 'APK payload: verify SHA-256 before installing' : null
+                });
+              } catch (err) {
+                sendJson(res, 500, { ok: false, error: err.message });
+              }
+            });
+          });
+          return;
+        }
+
+        const tmpPath = path.join(inboxReal, `.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+
+        let written = 0;
+        let aborted = false;
+        const hash = crypto.createHash('sha256');
+        const ws = fs.createWriteStream(tmpPath, { mode: 0o600 });
+
+        const cleanup = (cb) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+            if (cb) cb();
+          };
+          ws.once('close', finish);
+          ws.destroy();
+          setTimeout(finish, 50);
+        };
+
+        req.on('data', (chunk) => {
+          if (aborted) return;
+          written += chunk.length;
+          if (written > maxFileBytes) {
+            aborted = true;
+            req.resume();
+            cleanup(() => {
+              if (!res.headersSent) sendJson(res, 413, { ok: false, error: 'FILE_TOO_LARGE' });
+            });
+            return;
+          }
+          if (!checkDailyQuota(written)) {
+            aborted = true;
+            req.resume();
+            cleanup(() => {
+              if (!res.headersSent) sendJson(res, 413, { ok: false, error: 'DAILY_QUOTA_EXCEEDED' });
+            });
+            return;
+          }
+          hash.update(chunk);
+          if (!ws.write(chunk)) req.pause();
+        });
+        ws.on('drain', () => { if (!aborted) req.resume(); });
+        req.on('error', () => { aborted = true; cleanup(); });
+
+        req.on('end', () => {
+          if (aborted) return;
+          ws.end(async () => {
+            try {
+              await fsp.rename(tmpPath, destPath);
+              dailyUsedBytes += written;
+              const sha256 = hash.digest('hex');
+              recordTransfer('upload', safeRel, written, sha256);
+              sendJson(res, 200, {
+                ok: true,
+                name: safeRel,
+                size: written,
+                sha256,
+                isApk: isApkBuffer(null, safeRel),
+                warning: isApkBuffer(null, safeRel) ? 'APK payload: verify SHA-256 before installing' : null
+              });
+            } catch (err) {
+              cleanup();
+              sendJson(res, 500, { ok: false, error: err.message });
+            }
+          });
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/mkdir') {
+        if (!inboxEnabled) {
+          sendJson(res, 403, { ok: false, error: 'WRITE_DISABLED' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const safeRel = sanitizeRelativePath(body.path);
+        const destPath = resolveInRoot(shareReal, safeRel);
+        if (destPath === shareReal) {
+          sendJson(res, 400, { ok: false, error: 'INVALID_PATH' });
+          return;
+        }
+        await fsp.mkdir(destPath, { recursive: true });
+        recordTransfer('mkdir', safeRel, 0, null);
+        sendJson(res, 200, { ok: true, path: safeRel });
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/rename') {
+        if (!canManage) {
+          sendJson(res, 403, { ok: false, error: 'MANAGE_DISABLED' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const safeFrom = sanitizeRelativePath(body.from);
+        const safeTo = sanitizeRelativePath(body.to);
+        const srcPath = resolveInRoot(shareReal, safeFrom);
+        const dstPath = resolveInRoot(shareReal, safeTo);
+        if (srcPath === shareReal || dstPath === shareReal) {
+          sendJson(res, 403, { ok: false, error: 'CANNOT_RENAME_ROOT' });
+          return;
+        }
+        const lst = await fsp.lstat(srcPath);
+        if (lst.isSymbolicLink()) {
+          sendJson(res, 403, { ok: false, error: 'SYMLINK_FORBIDDEN' });
+          return;
+        }
+        if (fs.existsSync(dstPath)) {
+          sendJson(res, 409, { ok: false, error: 'TARGET_EXISTS' });
+          return;
+        }
+        await fsp.mkdir(path.dirname(dstPath), { recursive: true });
+        await fsp.rename(srcPath, dstPath);
+        recordTransfer('rename', `${safeFrom} -> ${safeTo}`, 0, null);
+        sendJson(res, 200, { ok: true, from: safeFrom, to: safeTo });
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/peer-share') {
+        const body = await readJsonBody(req);
+        const publicKeyHex = String(body.publicKeyHex || '').trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(publicKeyHex)) {
+          sendJson(res, 400, { ok: false, error: 'INVALID_PUBLIC_KEY' });
+          return;
+        }
+        const active = Boolean(body.active);
+        const pairCode = String(body.pairCode || '').trim();
+        if (active && (!pairCode || pairCode.length > 4096)) {
+          sendJson(res, 400, { ok: false, error: !pairCode ? 'PAIR_CODE_REQUIRED' : 'PAIR_CODE_TOO_LONG' });
+          return;
+        }
+        const rawMode = String(body.accessMode || 'readonly').trim();
+        const peerMode = (rawMode === 'readonly' || rawMode === 'upload' || rawMode === 'full') ? rawMode : 'readonly';
+        const shareLabel = String(body.shareLabel || '').trim().slice(0, 120);
+        const peerHost = String(body.hostName || '').trim().slice(0, 120);
+        const lanDirect = sanitizeLanDirectPayload(body.lanDirect, {
+          allowLoopback: Boolean(options.allowLoopbackLanDirect)
+        });
+        if (typeof options.onPeerShare === 'function') {
+          await options.onPeerShare({
+            active,
+            publicKeyHex,
+            pairCode,
+            shareLabel,
+            accessMode: peerMode,
+            hostName: peerHost,
+            lanDirect
+          });
+        }
+        sendJson(res, 200, { ok: true, active, publicKeyHex });
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/delete') {
+        if (!canManage) {
+          sendJson(res, 403, { ok: false, error: 'MANAGE_DISABLED' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const safeRel = sanitizeRelativePath(body.path);
+        const targetPath = resolveInRoot(shareReal, safeRel);
+        if (targetPath === shareReal) {
+          sendJson(res, 403, { ok: false, error: 'CANNOT_DELETE_ROOT' });
+          return;
+        }
+        const lst = await fsp.lstat(targetPath);
+        if (lst.isSymbolicLink()) {
+          sendJson(res, 403, { ok: false, error: 'SYMLINK_FORBIDDEN' });
+          return;
+        }
+        await fsp.rm(targetPath, { recursive: true, force: false });
+        recordTransfer('delete', safeRel, 0, null);
+        sendJson(res, 200, { ok: true, path: safeRel });
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: 'NOT_FOUND' });
+    } catch (err) {
+      const status = err.statusCode || (err.code === 'E_PATH_OUTSIDE' ? 403 : err.code === 'ENOENT' ? 404 : 400);
+      if (!res.headersSent) sendJson(res, status, { ok: false, error: err.message });
+    }
+  });
+
+  server.requestTimeout = 0;
+  server.timeout = 0;
+  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+  const actualPort = server.address().port;
+
+  return {
+    server,
+    port: actualPort,
+    get shareDir() { return shareReal; },
+    get inboxDir() { return inboxReal; },
+    get accessMode() { return accessMode; },
+    get inboxEnabled() { return inboxEnabled; },
+    get shareGeneration() { return shareGeneration; },
+    get shareLabel() { return shareLabel; },
+    reconfigure,
+    async close() {
+      await new Promise((r) => server.close(r));
+    }
+  };
+}
+
+module.exports = {
+  sanitizeFilename,
+  sanitizeRelativePath,
+  resolveInRoot,
+  createFileShareServer
+};

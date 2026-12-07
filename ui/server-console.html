@@ -247,6 +247,19 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
               <button id="sec-policy-apply" class="btn-sm">Apply Policy</button>
             </div>
           </div>
+          <div class="row" style="flex-wrap:wrap;margin-top:.55rem">
+            <div style="flex:1;min-width:220px">
+              <div><b>Master Key &amp; P2P Channel</b> · <code id="sec-master-hint">—</code></div>
+              <div class="muted">Resetting generates a brand-new P2P channel &amp; password so old QR codes and devices cannot reconnect.</div>
+            </div>
+            <div class="actions">
+              <label class="muted" style="display:flex;align-items:center;gap:.35rem;font-size:.86rem">
+                <input type="checkbox" id="sec-reset-clear-trusted" checked style="width:auto">
+                Clear trusted devices
+              </label>
+              <button id="sec-reset-master" class="danger btn-sm">🧨 Reset Master Key</button>
+            </div>
+          </div>
           <div id="sec-msg" class="muted" style="margin-top:.45rem"></div>
         </div>
 
@@ -258,6 +271,7 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
               <button id="clients-refresh" class="ghost btn-sm">Refresh</button>
             </div>
           </div>
+          <div id="airdrive-cap-bar" class="hidden" style="margin-bottom:.65rem;padding:.6rem .75rem;border-radius:10px;border:1px solid #1f2b45;background:#0e172a"></div>
           <div id="live-clients-list" class="muted">No active clients connected.</div>
           <div id="clients-msg" class="muted" style="margin-top:.5rem"></div>
         </div>
@@ -341,6 +355,8 @@ let activeTab = 'fileshare';
 let editingClientKey = null;
 let editingGuestKey = null;
 let policyDirty = false;
+const mountingPeers = new Set();
+let airDriveCapBusy = false;
 
 function el(id) { return document.getElementById(id); }
 function readHashToken() {
@@ -401,7 +417,10 @@ async function api(method, path, body) {
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
   if (res.status === 401) throw new Error('UNAUTHORIZED');
-  if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  if (!res.ok || !data.ok) {
+    const msg = (data.error || ('HTTP ' + res.status)) + (data.hint ? ' (' + data.hint + ')' : '');
+    throw new Error(msg);
+  }
   return data;
 }
 
@@ -514,13 +533,209 @@ async function refreshClients() {
   ctrlPill.className = 'pill ' + (snap.controlAvailable ? 'ok' : 'warn');
   ctrlPill.textContent = snap.controlAvailable ? 'Control Socket Live' : 'Tunnel Stopped';
 
-  // Live connected clients (pause DOM replacement while editing an inline label form)
+  function renderAirDriveCapBar(airDriveInfo) {
+    const bar = el('airdrive-cap-bar');
+    if (!bar || airDriveCapBusy) return;
+    const caps = airDriveInfo && airDriveInfo.capabilities;
+    if (!airDriveInfo || !airDriveInfo.canMountLocally || airDriveInfo.allowRemote || !caps || caps.platform !== 'win32') {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.remove('hidden');
+    let pillHtml = '';
+    let descText = '';
+    let btnsHtml = '';
+    if (caps.rcloneReady) {
+      bar.style.borderColor = '#166534';
+      bar.style.background = '#091c15';
+      pillHtml = '<span class="pill ok">🚀 Air-Drive: Unlimited (rclone + WinFsp)</span>';
+      descText = '<span class="muted">No Windows 48 MB / 4 GB copy limit</span>';
+    } else if (caps.needsUnlock) {
+      bar.style.borderColor = '#92400e';
+      bar.style.background = '#1f170c';
+      pillHtml = '<span class="pill warn">⚠️ Windows Drive Limit: 48 MB</span>';
+      descText = '<span class="muted">Default Windows WebDAV blocks copying files &gt;48 MB on Z:.</span>';
+      if (caps.canOneClickUnlimited) {
+        btnsHtml =
+          '<button class="cap-rclone-btn btn-sm" style="background:#10b981;color:#042f2e;font-weight:700">🚀 Enable Unlimited (rclone)</button>' +
+          '<button class="cap-unlock-btn ghost btn-sm">⚡ Unlock 4 GB (Admin)</button>';
+      } else {
+        btnsHtml = '<button class="cap-unlock-btn btn-sm" style="background:#2563eb;color:#fff;font-weight:700">⚡ Unlock 4 GB Limit (Admin)</button>';
+      }
+    } else {
+      bar.style.borderColor = '#166534';
+      bar.style.background = '#091c15';
+      pillHtml = '<span class="pill ok">✅ Windows Drive Limit: 4 GB</span>';
+      descText = '<span class="muted">WebClient unlocked (4 GB max per file)</span>';
+      if (caps.canOneClickUnlimited) {
+        btnsHtml = '<button class="cap-rclone-btn ghost btn-sm">🚀 Upgrade to Unlimited (rclone)</button>';
+      }
+    }
+    bar.innerHTML =
+      `<div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap">` +
+        `<div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">${pillHtml}${descText}</div>` +
+        (btnsHtml ? `<div class="actions" style="margin:0">${btnsHtml}</div>` : '') +
+      `</div>`;
+
+    const rBtn = bar.querySelector('.cap-rclone-btn');
+    const uBtn = bar.querySelector('.cap-unlock-btn');
+    if (rBtn) {
+      rBtn.addEventListener('click', async () => {
+        airDriveCapBusy = true;
+        if (rBtn) rBtn.disabled = true;
+        if (uBtn) uBtn.disabled = true;
+        rBtn.textContent = 'Installing rclone…';
+        el('clients-msg').textContent = 'Installing rclone into ~/.p2pbeam/bin and upgrading Air-Drive…';
+        try {
+          const r = await api('POST', '/api/airdrive/install-rclone', {});
+          const remMsg = Array.isArray(r.remounted) && r.remounted.length
+            ? ` (remounted ${r.remounted.map((x) => `${x.target} via ${x.method}`).join(', ')})`
+            : '';
+          el('clients-msg').textContent = `Air-Drive Unlimited ready (${r.versionLine || 'rclone'})${remMsg}`;
+        } catch (e) {
+          el('clients-msg').textContent = 'Enable Unlimited error: ' + e.message;
+        } finally {
+          airDriveCapBusy = false;
+          try { await refreshClients(); } catch {}
+        }
+      });
+    }
+    if (uBtn) {
+      uBtn.addEventListener('click', async () => {
+        airDriveCapBusy = true;
+        if (rBtn) rBtn.disabled = true;
+        if (uBtn) uBtn.disabled = true;
+        uBtn.textContent = 'Waiting for Admin (UAC)…';
+        el('clients-msg').textContent = 'Approve the Windows Administrator (UAC) prompt to raise the WebClient 48 MB limit to 4 GB…';
+        try {
+          const r = await api('POST', '/api/airdrive/unlock-limit', {});
+          const remMsg = Array.isArray(r.remounted) && r.remounted.length
+            ? ` (remounted ${r.remounted.map((x) => `${x.target} via ${x.method}`).join(', ')})`
+            : '';
+          el('clients-msg').textContent = `Windows WebClient unlocked to 4 GB${remMsg}`;
+        } catch (e) {
+          el('clients-msg').textContent = 'Unlock error: ' + e.message;
+        } finally {
+          airDriveCapBusy = false;
+          try { await refreshClients(); } catch {}
+        }
+      });
+    }
+  }
+
+  renderAirDriveCapBar(snap.airDrive);
+
+  // Live connected clients + Opt-in Air-Drive shares
   if (!editingClientKey) {
     const cWrap = el('live-clients-list');
     const connected = Array.isArray(snap.connected) ? snap.connected : [];
-    if (!snap.controlAvailable) {
+    const extraPeers = (Array.isArray(snap.peerShares) ? snap.peerShares : [])
+      .filter((p) => !connected.some((c) => String(c.key || '').toLowerCase() === String(p.key || '').toLowerCase()));
+    const airDrive = snap.airDrive || { canMountLocally: false, allowRemote: false };
+    const isLoopbackUi = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+
+    function peerShareActionsHtml(ps) {
+      if (!ps || !ps.available) return '';
+      const pKey = String(ps.key || '').toLowerCase();
+      const isMounting = mountingPeers.has(pKey);
+      const btns = ['<button class="lc-webview btn-sm" style="background:#10b981;color:#042f2e;font-weight:700">🌐 Web View</button>'];
+      if (airDrive.canMountLocally) {
+        if (ps.mounted) {
+          btns.push(`<button class="lc-unmount danger btn-sm">⏏ Unmount ${esc(ps.mountTarget || '')}</button>`);
+        } else {
+          btns.push(`<button class="lc-mount btn-sm" style="background:#2563eb;color:#fff;font-weight:700"${isMounting ? ' disabled' : ''}>${isMounting ? 'Mounting…' : '💿 Map Drive'}</button>`);
+        }
+      }
+      if (!airDrive.canMountLocally || airDrive.allowRemote || !isLoopbackUi) {
+        btns.push('<button class="lc-copymount ghost btn-sm">📋 Mount CLI</button>');
+      }
+      return btns.join('');
+    }
+
+    function peerShareBadgeHtml(ps) {
+      if (!ps || !ps.available) return '';
+      const mMode = ps.mountMethod === 'rclone' ? 'Unlimited' : 'WebClient';
+      const mBadge = ps.mounted ? ` <span class="pill ok">💿 ${esc(ps.mountTarget)} (${mMode})</span>` : '';
+      let tBadge = '';
+      if (ps.tunnelActive) {
+        tBadge = ps.transport === 'lan-direct'
+          ? ` <span class="pill ok">⚡ LAN Direct (${esc(ps.lanHost || 'LAN')})</span>`
+          : ` <span class="pill info">🌐 P2P Tunnel</span>`;
+      } else if (ps.lanAvailable) {
+        tBadge = ` <span class="pill info">⚡ LAN Ready</span>`;
+      }
+      return `<div style="margin-top:.25rem"><span class="pill ok">📱 Air-Drive: ${esc(ps.shareLabel)} (${esc(ps.accessMode)})</span>${tBadge}${mBadge}</div>`;
+    }
+
+    function bindPeerShareButtons(row, peerKey, ps) {
+      if (!ps || !ps.available) return;
+      const webBtn = row.querySelector('.lc-webview');
+      if (webBtn) {
+        webBtn.addEventListener('click', async () => {
+          webBtn.disabled = true;
+          webBtn.textContent = 'Opening…';
+          el('clients-msg').textContent = `Opening P2P tunnel to ${ps.shareLabel || 'peer'}…`;
+          try {
+            const r = await api('POST', '/api/clients/peer/open', { key: peerKey });
+            const targetUrl = (isLoopbackUi && !airDrive.allowRemote && r.directUrl) ? r.directUrl : r.webUrl;
+            window.open(targetUrl, '_blank', 'noopener');
+            el('clients-msg').textContent = `Opened Web View (${r.davUrl})`;
+            await refreshClients();
+          } catch (e) {
+            el('clients-msg').textContent = 'Web View error: ' + e.message;
+            webBtn.disabled = false;
+            webBtn.textContent = '🌐 Web View';
+          }
+        });
+      }
+      const normPeerKey = String(peerKey || '').toLowerCase();
+      const mBtn = row.querySelector('.lc-mount');
+      if (mBtn) {
+        mBtn.addEventListener('click', async () => {
+          mountingPeers.add(normPeerKey);
+          mBtn.disabled = true;
+          mBtn.textContent = 'Mounting…';
+          el('clients-msg').textContent = `Mapping Air-Drive for ${ps.shareLabel || 'peer'}…`;
+          try {
+            const r = await api('POST', '/api/clients/peer/mount', { key: peerKey, openExplorer: true });
+            const tInfo = r.transport === 'lan-direct' ? ` · ⚡ LAN Direct (${r.lanHost})` : ' · 🌐 P2P';
+            el('clients-msg').textContent = `Mounted Air-Drive (${r.method}${tInfo}) at ${r.target}`;
+          } catch (e) {
+            el('clients-msg').textContent = 'Map Drive error: ' + e.message;
+            if (mBtn.isConnected) {
+              mBtn.disabled = false;
+              mBtn.textContent = '💿 Map Drive';
+            }
+          } finally {
+            mountingPeers.delete(normPeerKey);
+            try { await refreshClients(); } catch {}
+          }
+        });
+      }
+      const uBtn = row.querySelector('.lc-unmount');
+      if (uBtn) {
+        uBtn.addEventListener('click', async () => {
+          uBtn.disabled = true;
+          try {
+            await api('POST', '/api/clients/peer/unmount', { key: peerKey, closeTunnel: true });
+            el('clients-msg').textContent = `Unmounted ${ps.mountTarget || 'Air-Drive'}.`;
+            await refreshClients();
+          } catch (e) {
+            el('clients-msg').textContent = 'Unmount error: ' + e.message;
+            uBtn.disabled = false;
+          }
+        });
+      }
+      const cBtn = row.querySelector('.lc-copymount');
+      if (cBtn && ps.mountCmd) {
+        cBtn.addEventListener('click', () => copyText(ps.mountCmd, el('clients-msg'), 'Air-Drive CLI command'));
+      }
+    }
+
+    if (!snap.controlAvailable && !extraPeers.length) {
       cWrap.textContent = 'Tunnel stopped or control socket unavailable (' + (snap.controlError || 'offline') + ').';
-    } else if (!connected.length) {
+    } else if (!connected.length && !extraPeers.length) {
       cWrap.textContent = 'No active clients connected right now.';
     } else {
       cWrap.innerHTML = '';
@@ -543,9 +758,10 @@ async function refreshClients() {
           <div style="flex:1;min-width:0">
             <div>
               <span class="dot ok"></span>
-              <b>${esc(c.label || 'Guest / Unlabeled')}</b>
+              <b>${esc(c.label || (c.peerShare && c.peerShare.hostName) || 'Guest / Unlabeled')}</b>
               <span class="pill ${profClass}">${esc(profText)}</span>
             </div>
+            ${c.peerShare ? peerShareBadgeHtml(c.peerShare) : '<div style="margin-top:.25rem"><span class="pill" style="opacity:.7">Air-Drive: Off (enable 📡 Share on phone)</span></div>'}
             <div class="mono muted">${esc(shortKey(c.key))}</div>
             <div class="muted">${esc(metaParts.join(' · '))}</div>
             <div class="inline-form hidden">
@@ -559,11 +775,13 @@ async function refreshClients() {
             </div>
           </div>
           <div class="actions">
+            ${peerShareActionsHtml(c.peerShare)}
             <button class="lc-copy ghost btn-sm">Copy Key</button>
             <button class="lc-approve ghost btn-sm">${c.trusted ? 'Edit Label' : 'Approve'}</button>
             <button class="lc-revoke danger btn-sm">Kick &amp; Revoke</button>
           </div>`;
 
+        bindPeerShareButtons(row, c.key, c.peerShare);
         const form = row.querySelector('.inline-form');
         const labelInput = row.querySelector('.lc-label');
         row.querySelector('.lc-copy').addEventListener('click', () => copyText(c.key, el('clients-msg'), 'Public key'));
@@ -597,6 +815,21 @@ async function refreshClients() {
             await refresh();
           } catch (e) { el('clients-msg').textContent = e.message; }
         });
+        cWrap.appendChild(row);
+      }
+      for (const ps of extraPeers) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = `
+          <div style="flex:1;min-width:0">
+            <div><span class="dot ok"></span><b>${esc(ps.hostName || 'Peer Device')}</b> <span class="pill ok">Phone Share</span></div>
+            ${peerShareBadgeHtml(ps)}
+            <div class="mono muted">${esc(shortKey(ps.key))}</div>
+          </div>
+          <div class="actions">
+            ${peerShareActionsHtml(ps)}
+          </div>`;
+        bindPeerShareButtons(row, ps.key, ps);
         cWrap.appendChild(row);
       }
     }
@@ -794,6 +1027,7 @@ async function refresh() {
 
   el('gate-start').disabled = s.gate.running;
   el('gate-stop').disabled = !s.gate.running;
+  if (el('sec-master-hint')) el('sec-master-hint').textContent = s.masterKeyHint || '—';
 
   const onlineCount = (s.clientsSummary && s.clientsSummary.connectedClients) || 0;
   el('nav-dev-count').textContent = onlineCount + ' online';
@@ -976,6 +1210,28 @@ el('sec-policy-apply').addEventListener('click', async () => {
     await refresh();
   } catch (e) {
     el('sec-msg').textContent = e.message;
+  }
+});
+
+el('sec-reset-master').addEventListener('click', async () => {
+  const clearTrusted = Boolean(el('sec-reset-clear-trusted') && el('sec-reset-clear-trusted').checked);
+  const msg = clearTrusted
+    ? 'Reset Master Key, clear ALL trusted devices, and kick all connected peers? Old QR codes and devices will stop working immediately.'
+    : 'Reset Master Key and connection password, and kick active peers? Old QR codes will stop working immediately.';
+  if (!confirm(msg)) return;
+  const btn = el('sec-reset-master');
+  btn.disabled = true;
+  el('sec-msg').textContent = 'Resetting Master Key & regenerating channel…';
+  try {
+    const r = await api('POST', '/api/security/reset-master', { clearTrusted, restartGate: true });
+    if (el('quick-pair-box')) el('quick-pair-box').classList.add('hidden');
+    if (el('pair-out')) el('pair-out').classList.add('hidden');
+    el('sec-msg').textContent = `Master Key reset (${r.masterKeyHint}).${r.restarted ? ' Tunnel restarted.' : ''} Generate a new QR code to re-pair.`;
+    await refresh();
+  } catch (e) {
+    el('sec-msg').textContent = 'Reset error: ' + e.message;
+  } finally {
+    btn.disabled = false;
   }
 });
 

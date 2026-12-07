@@ -46,6 +46,40 @@ function Open-ConsoleWindow {
     Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $openScript) -WindowStyle Hidden | Out-Null
 }
 
+function Stop-ConsoleServer {
+    try { Invoke-ConsoleApi 'POST' '/api/gate/stop' | Out-Null } catch {}
+    $pids = New-Object System.Collections.Generic.HashSet[int]
+    $rt = Get-ConsoleRuntime
+    if ($rt -and $rt.pid) {
+        [void]$pids.Add([int]$rt.pid)
+    }
+    try {
+        $owners = @(Get-NetTCPConnection -State Listen -LocalPort 18889 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+        foreach ($own in $owners) {
+            if ($own) { [void]$pids.Add([int]$own) }
+        }
+    } catch {}
+    try {
+        $procs = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -match 'console-server\.js' -and $_.CommandLine -match 'p2pbeam' }
+        foreach ($pr in $procs) {
+            if ($pr.ProcessId) { [void]$pids.Add([int]$pr.ProcessId) }
+        }
+    } catch {}
+    foreach ($pidVal in $pids) {
+        try {
+            $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$pidVal" -ErrorAction SilentlyContinue
+            if ($cim -and $cim.Name -match '^node(\.exe)?$' -and $cim.CommandLine -match 'console-server\.js') {
+                Stop-Process -Id $pidVal -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
+    Start-Sleep -Milliseconds 350
+    if (Test-Path -LiteralPath $runtimePath) {
+        Remove-Item -LiteralPath $runtimePath -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $iconIdle = New-TrayIcon $false
 $iconLive = New-TrayIcon $true
 
@@ -55,20 +89,32 @@ $notify.Text = 'p2pbeam Console (127.0.0.1:18889)'
 $notify.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$miOpen  = $menu.Items.Add('Open p2pbeam Console')
+$miOpen    = $menu.Items.Add('Open p2pbeam Console')
 $menu.Items.Add('-') | Out-Null
-$miStart = $menu.Items.Add('Start p2pgate Tunnel')
-$miStop  = $menu.Items.Add('Stop p2pgate Tunnel')
+$miStart   = $menu.Items.Add('Start p2pgate Tunnel')
+$miStop    = $menu.Items.Add('Stop p2pgate Tunnel')
+$miRestart = $menu.Items.Add('Restart Console Server')
 $menu.Items.Add('-') | Out-Null
-$miState = $menu.Items.Add('Open State Folder')
-$miExit  = $menu.Items.Add('Exit Tray')
+$miState   = $menu.Items.Add('Open State Folder')
+$miHide    = $menu.Items.Add('Hide Tray Only')
+$miExit    = $menu.Items.Add('Stop Server & Exit')
 
 $miOpen.Add_Click({ Open-ConsoleWindow })
 $notify.Add_DoubleClick({ Open-ConsoleWindow })
 $miStart.Add_Click({ Invoke-ConsoleApi 'POST' '/api/gate/start' | Out-Null })
 $miStop.Add_Click({ Invoke-ConsoleApi 'POST' '/api/gate/stop' | Out-Null })
+$miRestart.Add_Click({
+    Stop-ConsoleServer
+    Open-ConsoleWindow
+})
 $miState.Add_Click({ Start-Process explorer.exe $stateDir })
+$miHide.Add_Click({
+    $notify.Visible = $false
+    $notify.Dispose()
+    [System.Windows.Forms.Application]::Exit()
+})
 $miExit.Add_Click({
+    Stop-ConsoleServer
     $notify.Visible = $false
     $notify.Dispose()
     [System.Windows.Forms.Application]::Exit()

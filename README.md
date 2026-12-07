@@ -1,10 +1,35 @@
 # p2pbeam
 
-รับส่งไฟล์แบบ **Direct P2P (เครื่องต่อเครื่อง)** บน loopback `127.0.0.1` ผ่านท่อเข้ารหัสของ [p2pgate](../p2pgate) — **ไม่ผ่าน Cloud, ไม่ต้องใช้ Tailscale, ไม่ต้องเปิด Port Forwarding**
+รับส่งไฟล์และแชร์ไดรฟ์แบบ **Direct P2P (เครื่องต่อเครื่อง)** บน loopback `127.0.0.1` ผ่านท่อเข้ารหัสของ `p2pgate` (`HyperDHT`) — **ไม่ผ่าน Cloud, ไม่ต้องใช้ Tailscale, ไม่ต้องเปิด Port Forwarding** พร้อมระบบเร่งความเร็ว **Encrypted LAN Direct (`⚡ LAN`)** อัตโนมัติเมื่ออยู่บนเครือข่ายเดียวกัน
 
-> เวอร์ชันนี้เป็น **p2pbeam v1 (File-Only)** สำหรับแชร์ไฟล์โดยเฉพาะ (โค้ดเวอร์ชันเดิมที่รวม MCP bridge ถูกเก็บไว้ที่ Git tag `archive-with-mcp`)
+> **p2pbeam v1 (File-Only):** มุ่งเน้นการแชร์ไฟล์และ Air-Drive โดยเฉพาะ (โค้ดเวอร์ชันเดิมที่รวม MCP bridge ถูกเก็บไว้ที่ Git tag `archive-with-mcp`)
 
-> รายละเอียดสถาปัตยกรรมและ Deployment บน Docker/NAS อ่านต่อได้ที่ [docs/SPEC.md](docs/SPEC.md) และ [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
+---
+
+## จุดเด่นหลัก (`v0.6.9-slim`)
+
+- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย
+- **Air-Drive (WebDAV `/dav/` & ไดรฟ์ `Z:` บน Windows):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer (`Z:`) ได้ในคลิกเดียว พร้อมตัวช่วย **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp`, 4-stream chunked read) แก้ข้อจำกัดไฟล์ 48 MB (`0x800700DF`) / 4 GB ของ Windows WebClient และปุ่ม **`🔓 Unlock 4 GB`**
+- **Android App (`v0.6.9-slim`, ~18.5 MB, `arm64-v8a`):**
+  - ปุ่ม **Download สีเขียว (`#16A34A`)** และ **Upload สีฟ้า (`#0EA5E9`)** พร้อมไอคอนลูกศรเข้า-ออกถาดที่ชัดเจนเหมือนกันทั้งในแอปและหน้า Web View
+  - พรีวิวไฟล์ในตัว (**รูปภาพ Zoom**, **Text/Code/Log**, **PDF**, **Office** `.docx`/`.pptx`/`.xlsx`, และสตรีม **วิดีโอ/เสียง** ผ่าน WebDAV Range)
+  - แชร์ไฟล์จากมือถือเป็น **Phone Air-Drive** ในหน้าเดียว เลือก **Internal Storage / SD Card / USB OTG** หรือสิทธิ์ (`Read-Only` / `+ Upload` / `Full`) พร้อม **Biometric / Device Credential Security**
+- **Quick Terminal Share (`p2pbeam share`):** แชร์ด่วนจาก Terminal ในโปรเซสเดียว แสดงรหัสสั้น **`B2.`** และ **QR 33×33** ทันที
+- **Linux Headless / Docker / Synology NAS:** รองรับรันบนเซิร์ฟเวอร์หรือ NAS ไม่มีหน้าจอ ดูขั้นตอนที่ [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
+
+---
+
+## เริ่มต้นใช้งานอย่างรวดเร็ว (Quick Start)
+
+### สิ่งที่ต้องมี
+- **PC / Server:** `Node.js >= 20`, รัน `npm install` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ `Z:` ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
+- **Android:** ไฟล์ติดตั้ง `app-release.apk` (`v0.6.9-slim`, `arm64-v8a`)
+
+### วิธีที่ 1 — Windows PC ↔ Android
+1. **ฝั่ง PC (Server Console):** รัน `start-tray.cmd` (หรือ `node cli.js console --port 18889 --open`) แล้วกด **Start Tunnel** (`File Share` และ `B2.` QR จะทำงานให้อัตโนมัติ)
+2. **ฝั่งมือถือ:** เปิดแอป **p2pbeam** ที่แท็บ **Connect** → กด **Scan QR** สแกนโค้ดจากหน้าจอ PC
+3. **รับ-ส่งไฟล์:** แตะปุ่มสีเขียวเพื่อดาวน์โหลดไฟล์จาก PC, แตะไฟล์เพื่อพรีวิว หรือสลับแท็บ **Local** เพื่อกดปุ่มสีฟ้าอัปโหลดไฟล์กลับเข้า PC
+4. **Phone → PC Air-Drive (`Z:`):** ที่แท็บ **Share** บนมือถือ เปิดสวิตช์ **"Allow connected PC to Web View / Map Drive"** แล้วกด **Start Share** จากนั้นฝั่ง PC ในหน้า **Clients & Security → Live Connected Clients** สามารถกดเปิด **🌐 Web View** หรือ **💿 Map Drive (`Z:`)** ได้ทันที
 
 ---
 
@@ -19,43 +44,70 @@ p2pbeam share /path/to/folder
 # อนุญาตให้อัปโหลด / จัดการไฟล์เต็มรูปแบบ + ตั้งชื่อและอายุลิงก์
 p2pbeam share /path/to/folder --upload --name DS224-QUICK --ttl 30m
 p2pbeam share /path/to/folder --full --persist --passphrase my-secret
+
+# ใช้รูปแบบ BEAM1. แบบยาวแทน B2. หรือปิด QR / สี
+p2pbeam share /path/to/folder --beam1 --no-color
 ```
 
 ---
 
 ## 2. Server Console Web UI (`p2pbeam console`)
 
-จัดการโฟลเดอร์แชร์, รหัส Pairing / QR, อุปกรณ์ที่เชื่อถือ (`trusted_devices`) และการ Revoke/Unblock แบบเรียลไทม์:
+จัดการโฟลเดอร์แชร์, รหัส Pairing / QR, อุปกรณ์ที่เชื่อถือ (`trusted_devices`), และการ **Revoke / Unblock** แบบเรียลไทม์:
 
 ```sh
 p2pbeam console --port 18889 [--open]
 # เปิดลิงก์ UI: http://127.0.0.1:18889/#t=<token>
 ```
 
-- เมื่อกด **Start** ที่ P2P Tunnel (`p2pgate`) ระบบจะ **Auto-start File Share** ให้พร้อมใช้งานทันที
+- เมื่อกด **Start** ที่ P2P Tunnel (`p2pgate`) ระบบจะ **Auto-start File Share** และเปิด **Encrypted LAN Direct** ให้พร้อมใช้งานทันที
 - สร้างรหัส **Pairing & QR** (`B2.` / `BEAM1.` / ไฟล์เข้ารหัส `.p2pbeam`)
-- จัดการสิทธิ์อุปกรณ์ (`trusted` fastpath, `scram` password, **Revoke** / **Unblock**) และดู **Live Logs**
+- จัดการสิทธิ์อุปกรณ์ (`Password + Trusted` หรือ `Approved-Only`, **Revoke** / **Unblock**), **Reset Master Key**, และดู **Live Logs**
+- ควบคุม **Live Connected Clients** ที่เปิดแชร์กลับ (เปิด **🌐 Web View** หรือแมพไดรฟ์ **💿 Map Drive (`Z:`)** พร้อมแถบปลดลิมิต Air-Drive บน Windows)
 - สำหรับรันแบบ Headless / LAN / Docker / Synology NAS ดูขั้นตอนใน [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
 
 ---
 
-## 3. ฝั่ง Client (Desktop / Linux / Termux / Android APK)
+## 3. ฝั่ง Client (Desktop / Linux / Termux / WebDAV Air-Drive)
 
 ### Client Web UI
 ```sh
 p2pbeam client-ui --port 18888 [--open]
 ```
-วางรหัส `B2.` / `BEAM1.` / `BEAM1E.`, อัปโหลด `.p2pbeam`, หรือกด **Scan QR** แล้วกด **Open Files** ที่ `http://127.0.0.1:18894/`
+วางรหัส `B2.` / `BEAM1.` / `BEAM1E.`, อัปโหลดไฟล์ `.p2pbeam`, หรือกด **Scan QR** แล้วเลือก **🌐 Web View** (`http://127.0.0.1:18894/`) หรือ **💿 Map Drive** (`Z:` / `/mnt/phone`) ได้ทันทีจากหน้าเว็บ Client Console
 
-### One-command CLI Pairing & Doctor
+### One-command CLI Pairing & Air-Drive (`mount`)
 ```sh
+# เปิด Web UI + WebDAV
 p2pbeam pair <B2.xxx|BEAM1.xxx> [--port 18894]
 p2pbeam pair --from-file p2pbeam-pair.p2pbeam --passphrase <pw>
+
+# Air-Drive: แมพเป็นไดรฟ์บน Windows (Z:) หรือจุดเชื่อมบน Linux (/mnt/phone)
+p2pbeam mount <B2.xxx|BEAM1.xxx> Z:
+p2pbeam mount <B2.xxx|BEAM1.xxx> ~/phone-drive
+
+# แสดง QR ในเทอร์มินัล / ตรวจสุขภาพเครื่อง
+p2pbeam qr <B2.xxx|BEAM1.xxx|URL>
 p2pbeam doctor
 ```
 
-### Android App
-รองรับแอป Android (`v0.4.7-slim`) สแกน QR `B2.` / `BEAM1.` เพื่อเปิดหน้าจัดการไฟล์ผ่านท่อ loopback `127.0.0.1:18894` โดยตรง
+- **WebDAV (Air-Drive):** `http://127.0.0.1:18894/dav/` ใช้ได้กับ GNOME Files / Dolphin (`dav://127.0.0.1:18894/dav/`), `rclone mount`, หรือ Windows Explorer ตามสิทธิ์ `Read-Only` / `Upload` / `Full` ของฝั่งแชร์
+- **ทิปความเร็ว Windows Air-Drive & LAN:**
+  - Windows `WebClient` เดิมจำกัดขนาดไฟล์ที่ ~48 MB (`0x800700DF`) — กด **`🚀 Enable Unlimited (rclone)`** ใน Console เพื่อติดตั้ง `~/.p2pbeam/bin/rclone.exe` อัตโนมัติ (ใช้ 4 streams อ่านไฟล์ใหญ่ 4 GB+ ได้ไม่ติดลิมิต และไม่ง้อ UAC เมื่อมี `WinFsp` อยู่แล้ว)
+  - หากเปิด **`⚡ LAN Direct`** แล้วได้ ~1–5 MB/s มักเกิดจาก Wi-Fi ย่าน **2.4 GHz** หนาแน่น/มี packet loss — แนะนำให้เชื่อม PC และมือถือบน **Wi-Fi 5 GHz (หรือสาย LAN บน PC)** เพื่อรีดความเร็วเต็มสปีด
+
+---
+
+## 4. Android App (`v0.6.9-slim`)
+
+- **Distinct Color-Coded Icons:** แยก **Download (สีเขียว `#16A34A` / `#10B981`)** กับ **Upload (สีฟ้า `#0EA5E9` / `#0284C7`)** พร้อมไอคอนถาดลูกศรเหมือนกันทั้งหน้า List / Compact / Details, Bottom Sheet, Transfer Queue, ตัวพรีวิว (`Save`) และ Web File Share
+- **Clean 3-Tab Home UI:** แบ่งหน้าหลักเป็น **Connect** / **Share** / **Files** พร้อม **⚙ Settings** (ดู Device Public Key, ตั้งค่า Full Storage Access, โฟลเดอร์ดาวน์โหลด และล้าง Preview Cache) และป้าย **`· ⚡ LAN`** เมื่อเดินท่อผ่าน LAN Direct
+- **1-Screen Phone Air-Drive & Internal/SD Card Switcher:** เลือกโฟลเดอร์ (`📱 Internal Storage` / `💾 SD Card` / `📁 This Folder` / `📥 Downloads` / `📷 Camera` / `📂 More…`), สิทธิ์ (`Read-Only` / `+ Upload` / `Full`) และเวลาหยุดอัตโนมัติ (`15m / 30m / 1h / Manual`) พร้อมตรวจจับ **SD Card / USB OTG** และแปลง `SAF → Path` อัตโนมัติ
+- **Mobile Security Suite:** ยืนยันตัวตนด้วย **ลายนิ้วมือ / สแกนหน้า / รหัสปลดล็อกเครื่อง (`BiometricPrompt` + Device Credential)** ก่อน Start Share, ยกระดับสิทธิ์, เปิดดู QR (มี Privacy Mask), เปลี่ยนโฟลเดอร์ และ Reset Key Pair พร้อม **Lock App on Open**, **Fresh QR Code ทุกรอบ** และ **Auto-Stop Timer**
+- **Live Client Bridge & In-Session Share:** เปิด/ปิดแชร์ไฟล์จากใน Session ได้ทันที พร้อม Foreground Service + Heartbeat และอนุญาตให้ PC ที่เชื่อมอยู่เปิด **Web View** หรือ **Map Drive (`Z:`)** ของมือถือได้
+- **In-App Previewer:** แตะไฟล์ทั้ง Remote และ Local เพื่อพรีวิว **รูปภาพ** (Pinch/Double-tap Zoom), **Text/Code/Log** (สูงสุด 512 KB), **PDF**, **Office** (`.docx`/`.pptx`/`.xlsx`) และ **Video/Audio** (HTTP Range ผ่าน `/dav/`, LRU cache 80 MiB)
+
+วิธีบิลด์ APK เองดูได้ที่ [android/README.md](android/README.md)
 
 ---
 
@@ -63,13 +115,14 @@ p2pbeam doctor
 
 | บริการ | Address | พอร์ตเริ่มต้น | หมายเหตุ |
 |---|---|---|---|
-| **Server Console UI** | `127.0.0.1` | `18889` | ใช้ `--host 0.0.0.0` เมื่อรัน Headless/NAS (แยกจาก admin port อื่น) |
-| **Client Console UI** | `127.0.0.1` | `18888` | วางโค้ด / สแกน QR / เปิดหน้า File Share |
-| **File Share Endpoint** | `127.0.0.1` | `18894` | ทั้งฝั่ง Server (`files`) และ Client tunnel |
+| **Server Console UI** | `127.0.0.1` | `18889` | ใช้ `--host 0.0.0.0` เมื่อรัน Headless/NAS (อ่านใน [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)) |
+| **Client Console UI** | `127.0.0.1` | `18888` | วางโค้ด / สแกน QR / เปิดหน้า File Share & Air-Drive |
+| **File Share & WebDAV** | `127.0.0.1` | `18894` | Endpoint ทั้งฝั่ง Server (`files`) และ Client tunnel |
+| **Encrypted LAN Direct** | Private LAN IP | Ephemeral TLS port | เปิดใช้เฉพาะเมื่ออยู่ LAN เดียวกัน; ยืนยัน SHA-256 pin + Token 256-bit |
 
 ---
 
-## ทดสอบ
+## ทดสอบและเอกสารเพิ่มเติม
 
 ทุกชุดทดสอบใช้โฟลเดอร์ชั่วคราวและพอร์ตแยก ไม่กระทบ `~/.p2pbeam`, `~/.p2pgate` หรือโปรเซสที่รันอยู่จริง:
 
@@ -78,3 +131,8 @@ npm run check
 npm test
 # รันแยกได้: node test-cli.js && node test-console.js && node test-fileshare.js
 ```
+
+- **สถาปัตยกรรมและ API:** [docs/SPEC.md](docs/SPEC.md)
+- **Linux Headless / Docker / Synology NAS:** [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
+- **Android Build & โครงสร้างแอป:** [android/README.md](android/README.md)
+- **แผนพัฒนา:** [docs/ROADMAP.md](docs/ROADMAP.md)

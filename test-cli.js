@@ -102,6 +102,11 @@ try {
     pairB2Run.status === 0 && (pairB2Run.stdout || '').includes('would start'),
     'exit=' + pairB2Run.status);
 
+  const mountDry = runCli(['mount', b2, 'Z:', '--dry-run', '--p2pgate', process.execPath], emptyHome);
+  check('mount --dry-run decodes B2 and reports WebDAV Air-Drive URL',
+    mountDry.status === 0 && (mountDry.stdout || '').includes('http://127.0.0.1:18894/dav/'),
+    'exit=' + mountDry.status);
+
   const doctor = runCli(['doctor'], emptyHome);
   check('doctor reports what exists on this machine',
     doctor.status === 0 && (doctor.stdout || '').includes('p2pbeam doctor') && (doctor.stdout || '').includes('p2pgate targets: files'),

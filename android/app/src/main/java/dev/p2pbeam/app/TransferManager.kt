@@ -408,8 +408,9 @@ object TransferManager {
     fun fmtBytes(bytes: Long): String {
         return when {
             bytes < 1024L -> "$bytes B"
-            bytes < 1048576L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-            else -> String.format(Locale.US, "%.1f MB", bytes / 1048576.0)
+            bytes < 1_048_576L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            bytes < 1_073_741_824L -> String.format(Locale.US, "%.1f MB", bytes / 1_048_576.0)
+            else -> String.format(Locale.US, "%.1f GB", bytes / 1_073_741_824.0)
         }
     }
 

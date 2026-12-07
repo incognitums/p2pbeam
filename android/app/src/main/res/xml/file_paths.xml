@@ -3,4 +3,5 @@
     <files-path name="beam_downloads" path="downloads/" />
     <cache-path name="beam_cache" path="." />
     <external-path name="external_storage" path="." />
+    <root-path name="storage_root" path="storage/" />
 </paths>

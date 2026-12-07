@@ -58,6 +58,8 @@ data class SheetAction(
     val strokeHex: String = "#2B3B5C",
     val titleColorHex: String = "#E8EEFC",
     val isSelected: Boolean = false,
+    val iconResId: Int? = null,
+    val iconBgHex: String? = null,
     val onClick: () -> Unit,
 )
 
@@ -79,6 +81,8 @@ data class DisplayFileItem(
     val onPrimaryClick: (() -> Unit)?,
     val onMoreClick: () -> Unit,
     val detailButtons: List<Pair<String, () -> Unit>> = emptyList(),
+    val primaryIconResId: Int? = null,
+    val primaryShowTextWithIcon: Boolean = false,
 )
 
 /**
@@ -174,6 +178,94 @@ object FileViewUi {
                 minimumHeight = mh
             }
             setPadding(dp(context, padHDp), dp(context, padVDp), dp(context, padHDp), dp(context, padVDp))
+            if (onClick != null) setOnClickListener { onClick() }
+        }
+    }
+
+    fun circleIconBadge(
+        context: Context,
+        iconResId: Int,
+        bgHex: String,
+        sizeDp: Int = 28,
+        padDp: Int = 5,
+    ): ImageView {
+        val sizePx = dp(context, sizeDp)
+        val padPx = dp(context, padDp)
+        return ImageView(context).apply {
+            setImageResource(iconResId)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(padPx, padPx, padPx, padPx)
+            background = GradientDrawable().apply {
+                cornerRadius = sizePx / 2f
+                setColor(Color.parseColor(bgHex))
+            }
+        }
+    }
+
+    fun circleIconButton(
+        context: Context,
+        iconResId: Int,
+        bgHex: String,
+        sizeDp: Int = 38,
+        contentDesc: String = "",
+        onClick: () -> Unit,
+    ): ImageView {
+        val sizePx = dp(context, sizeDp)
+        val padPx = dp(context, if (sizeDp <= 34) 7 else 8)
+        return ImageView(context).apply {
+            setImageResource(iconResId)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(padPx, padPx, padPx, padPx)
+            contentDescription = contentDesc
+            background = ripplePill(bgHex, sizePx / 2f)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    fun iconPillButton(
+        context: Context,
+        iconResId: Int,
+        text: String,
+        bgHex: String,
+        textColorHex: String = "#FFFFFF",
+        textSizeSp: Float = 13f,
+        padHDp: Int = 12,
+        padVDp: Int = 8,
+        radiusDp: Int = 12,
+        iconSizeDp: Int = 16,
+        bold: Boolean = true,
+        minHeightDp: Int = 0,
+        onClick: (() -> Unit)? = null,
+    ): LinearLayout {
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = ripplePill(bgHex, dp(context, radiusDp).toFloat())
+            isClickable = true
+            isFocusable = true
+            if (minHeightDp > 0) {
+                minimumHeight = dp(context, minHeightDp)
+            }
+            setPadding(dp(context, padHDp), dp(context, padVDp), dp(context, padHDp), dp(context, padVDp))
+            addView(ImageView(context).apply {
+                setImageResource(iconResId)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                val icPx = dp(context, iconSizeDp)
+                layoutParams = LinearLayout.LayoutParams(icPx, icPx).apply {
+                    marginEnd = dp(context, 6)
+                }
+            })
+            addView(TextView(context).apply {
+                this.text = text
+                textSize = textSizeSp
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                if (bold) setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(textColorHex))
+            })
             if (onClick != null) setOnClickListener { onClick() }
         }
     }
@@ -300,17 +392,33 @@ object FileViewUi {
                 }
             }
 
-            val badgeBgHex = if (act.isSelected) "#1D4ED8" else "#0B1120"
-            val actIcon = TextView(context).apply {
-                text = act.icon
-                textSize = 16f
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(context, 10).toFloat()
-                    setColor(Color.parseColor(badgeBgHex))
+            val badgeBgHex = act.iconBgHex ?: if (act.isSelected) "#1D4ED8" else "#0B1120"
+            val actIcon: View = if (act.iconResId != null) {
+                ImageView(context).apply {
+                    setImageResource(act.iconResId)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    val p = dp(context, 7)
+                    setPadding(p, p, p, p)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 18).toFloat()
+                        setColor(Color.parseColor(badgeBgHex))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 36), dp(context, 36)).apply {
+                        marginEnd = dp(context, 12)
+                    }
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(context, 36), dp(context, 36)).apply {
-                    marginEnd = dp(context, 12)
+            } else {
+                TextView(context).apply {
+                    text = act.icon
+                    textSize = 16f
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 10).toFloat()
+                        setColor(Color.parseColor(badgeBgHex))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 36), dp(context, 36)).apply {
+                        marginEnd = dp(context, 12)
+                    }
                 }
             }
             val textCol = LinearLayout(context).apply {
@@ -632,18 +740,43 @@ object FileViewUi {
                 }
                 for ((idx, pair) in item.detailButtons.withIndex()) {
                     val (label, action) = pair
-                    val isPrimary = idx == 0
-                    val btn = pillButton(
-                        context = context,
-                        text = label,
-                        bgHex = if (isPrimary) item.primaryBgHex else "#24324D",
-                        textColorHex = "#FFFFFF",
-                        textSizeSp = 11.5f,
-                        padHDp = 11,
-                        padVDp = 6,
-                        radiusDp = 10,
-                        bold = isPrimary,
-                    ) { action() }.apply {
+                    val useIcon = if (item.isDir) {
+                        (idx == 1 && item.primaryIconResId != null)
+                    } else {
+                        (idx == 0 && item.primaryIconResId != null)
+                    }
+                    val btnBg = when {
+                        useIcon -> item.primaryBgHex
+                        !item.isDir && idx == 0 -> item.primaryBgHex
+                        else -> "#24324D"
+                    }
+                    val btn: View = if (useIcon) {
+                        iconPillButton(
+                            context = context,
+                            iconResId = item.primaryIconResId!!,
+                            text = label,
+                            bgHex = btnBg,
+                            textColorHex = "#FFFFFF",
+                            textSizeSp = 11.5f,
+                            padHDp = 11,
+                            padVDp = 6,
+                            radiusDp = 10,
+                            iconSizeDp = 14,
+                            bold = true,
+                        ) { action() }
+                    } else {
+                        pillButton(
+                            context = context,
+                            text = label,
+                            bgHex = btnBg,
+                            textColorHex = "#FFFFFF",
+                            textSizeSp = 11.5f,
+                            padHDp = 11,
+                            padVDp = 6,
+                            radiusDp = 10,
+                            bold = (idx == 0),
+                        ) { action() }
+                    }.apply {
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -828,7 +961,36 @@ object FileViewUi {
         val minH = if (compact) 32 else 38
         val moreMinW = if (compact) 32 else 36
 
-        if (item.primaryLabel != null && item.onPrimaryClick != null) {
+        if (item.primaryIconResId != null && item.onPrimaryClick != null) {
+            if (item.primaryShowTextWithIcon && !item.primaryLabel.isNullOrBlank()) {
+                rowCard.addView(
+                    iconPillButton(
+                        context = context,
+                        iconResId = item.primaryIconResId,
+                        text = item.primaryLabel,
+                        bgHex = item.primaryBgHex,
+                        textColorHex = "#FFFFFF",
+                        textSizeSp = if (compact) 11.5f else 12.5f,
+                        padHDp = if (compact) 8 else 10,
+                        padVDp = if (compact) 5 else 7,
+                        radiusDp = rad,
+                        iconSizeDp = if (compact) 14 else 16,
+                        bold = true,
+                        minHeightDp = minH,
+                    ) { item.onPrimaryClick.invoke() },
+                )
+            } else {
+                rowCard.addView(
+                    circleIconButton(
+                        context = context,
+                        iconResId = item.primaryIconResId,
+                        bgHex = item.primaryBgHex,
+                        sizeDp = if (compact) 32 else 38,
+                        contentDesc = item.primaryLabel ?: "",
+                    ) { item.onPrimaryClick.invoke() },
+                )
+            }
+        } else if (item.primaryLabel != null && item.onPrimaryClick != null) {
             rowCard.addView(
                 pillButton(
                     context = context,

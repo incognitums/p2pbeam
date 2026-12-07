@@ -3,16 +3,23 @@ package dev.p2pbeam.app
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
@@ -22,7 +29,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -38,6 +48,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -65,22 +77,43 @@ enum class FileTab {
     LOCAL,
 }
 
+enum class HomeTab {
+    CONNECT,
+    SHARE,
+    FILES,
+}
+
 class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
+    private lateinit var homeHeader: LinearLayout
+    private lateinit var homeLivePill: TextView
+    private lateinit var homeStageFrame: android.widget.FrameLayout
+    private lateinit var bottomNavBar: LinearLayout
+    private lateinit var navConnectBtn: LinearLayout
+    private lateinit var navShareBtn: LinearLayout
+    private lateinit var navFilesBtn: LinearLayout
+    private lateinit var navConnectIcon: TextView
+    private lateinit var navConnectLabel: TextView
+    private lateinit var navShareIcon: TextView
+    private lateinit var navShareLabel: TextView
+    private lateinit var navFilesIcon: TextView
+    private lateinit var navFilesLabel: TextView
     private lateinit var connectPage: ScrollView
+    private lateinit var sharePage: ScrollView
     private lateinit var sessionPage: LinearLayout
+    private var activeHomeTab: HomeTab = HomeTab.CONNECT
 
     private lateinit var statusText: TextView
     private lateinit var pinRow: LinearLayout
     private lateinit var pinInput: EditText
     private lateinit var myDevicesCard: LinearLayout
     private lateinit var myDevicesList: LinearLayout
-    private lateinit var pairInput: EditText
 
     private lateinit var sessionHostText: TextView
     private lateinit var accessBadge: TextView
     private lateinit var sessionTargetsText: TextView
     private lateinit var btnBackOffline: TextView
+    private lateinit var btnSessionShare: TextView
     private lateinit var btnQueue: TextView
     private lateinit var btnToggleSearch: TextView
     private lateinit var quickBar: LinearLayout
@@ -94,7 +127,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private lateinit var pathBreadcrumb: TextView
     private lateinit var btnViewMode: TextView
     private lateinit var btnSort: TextView
-    private lateinit var btnZipDir: TextView
+    private lateinit var btnZipDir: View
     private lateinit var btnLocalActionChip: TextView
     private lateinit var searchRow: LinearLayout
     private lateinit var searchInput: EditText
@@ -128,8 +161,58 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private var devicePublicKeyHex: String = ""
     private var connectedPairInput: String = ""
     private var currentAuthError: JSONObject? = null
-    private lateinit var connectKeyText: TextView
+    private lateinit var shareStatusPill: TextView
+    private lateinit var btnShareGrantAccess: Button
+    private lateinit var shareFolderText: TextView
+    private lateinit var btnShareModeRo: TextView
+    private lateinit var btnShareModeUp: TextView
+    private lateinit var btnShareModeFull: TextView
+    private lateinit var btnStartPhoneShare: Button
+    private lateinit var shareActiveBox: LinearLayout
+    private lateinit var shareQrLockedCover: LinearLayout
+    private lateinit var shareQrCard: LinearLayout
+    private lateinit var shareQrHint: TextView
+    private lateinit var shareQrImage: ImageView
+    private lateinit var shareStatsText: TextView
+    private lateinit var shareCodeText: TextView
+    private lateinit var sharePcHintTv: TextView
+    private lateinit var chkAllowPcAirDrive: android.widget.CheckBox
+    private lateinit var btnTtl15: TextView
+    private lateinit var btnTtl30: TextView
+    private lateinit var btnTtl60: TextView
+    private lateinit var btnTtlOff: TextView
+    private lateinit var appLockOverlay: LinearLayout
+    private lateinit var securityPrefs: ShareSecurityPrefs
+    private var selectedShareDir: String = ""
+    private var selectedShareMode: String = "readonly"
+    private var allowPcAirDrive: Boolean = true
+    private var ignorePcAirDriveCheckChange: Boolean = false
+    private var isSharingActive: Boolean = false
+    private var shareQrRevealed: Boolean = false
+    private var activeShareExpiresAtMs: Long = 0L
+    private var isAppLocked: Boolean = false
+    private var suppressNextAppLock: Boolean = false
+    private var lastBackgroundedAtMs: Long = 0L
+    private var activeSharePairCode: String = ""
+    private var activeShareDir: String = ""
+    private var activeShareMode: String = "readonly"
+    private var activeShareTransferCount: Int = 0
+    private var activeShareLastTransfer: String = ""
+    private var activeShareQrBitmap: Bitmap? = null
+    private var shareDialog: AlertDialog? = null
+    private var shareWatcherActive: Boolean = false
+    private var lastShareGeneration: Int = -1
+    private var lastShareLabel: String = ""
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val shareWatchRunnable = object : Runnable {
+        override fun run() {
+            if (!shareWatcherActive || !isUiActive || !isSharingActive) return
+            refreshShareStatus(silent = true)
+            if (shareWatcherActive && isUiActive && isSharingActive) {
+                uiHandler.postDelayed(this, 3000L)
+            }
+        }
+    }
     private var sessionWatcherActive = false
     private val sessionWatchRunnable = object : Runnable {
         override fun run() {
@@ -151,6 +234,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private var connectedTargets: String = ""
     private var currentRemotePath: String = ""
     private var currentAccessMode: String = "upload"
+    @Volatile
+    private var isLanDirectSession: Boolean = false
     private var viewMode: FileViewMode = FileViewMode.LIST
     private var sortMode: String = "name"
     private var searchQuery: String = ""
@@ -198,6 +283,13 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 loadLocalList()
             }
             Toast.makeText(this, successToast, Toast.LENGTH_SHORT).show()
+            if (::shareFolderText.isInitialized) {
+                val savedShare = getSharedPreferences("p2pbeam", MODE_PRIVATE).getString("share_dir", null)
+                if (savedShare.isNullOrBlank()) {
+                    selectedShareDir = resolveDefaultShareDir()
+                }
+                updateShareCardUi()
+            }
         } else if (showDeniedToast) {
             Toast.makeText(this, "Storage permission denied", Toast.LENGTH_SHORT).show()
         }
@@ -207,7 +299,6 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         if (res.resultCode == RESULT_OK) {
             val qr = res.data?.getStringExtra(ScanQrActivity.EXTRA_QR_TEXT).orEmpty()
             if (qr.isNotBlank()) {
-                pairInput.setText(qr)
                 previewPairing(qr)
             }
         }
@@ -219,14 +310,25 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
+    private val deviceCredentialLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        AuthGuardUi.handleDeviceCredentialResult(res.resultCode == RESULT_OK)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("p2pbeam", MODE_PRIVATE)
+        securityPrefs = ShareSecurityPrefs.load(this)
         authToken = prefs.getString("token", null)
         viewMode = FileViewMode.fromKey(prefs.getString("file_view_mode", "list"))
         sortMode = prefs.getString("file_sort_mode", "name") ?: "name"
         showQuickBar = prefs.getBoolean("show_quick_bar", false)
+        selectedShareMode = prefs.getString("share_mode", "readonly") ?: "readonly"
+        if (selectedShareMode !in listOf("readonly", "upload", "full")) selectedShareMode = "readonly"
+        allowPcAirDrive = prefs.getBoolean("share_allow_pc_airdrive", true)
+        selectedShareDir = prefs.getString("share_dir", null)?.takeIf { it.isNotBlank() && File(it).isDirectory } ?: resolveDefaultShareDir()
 
         val verName = try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "dev"
@@ -241,30 +343,93 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             )
         }
 
-        // === PAGE 1: CONNECT SCREEN ===
+        val hd = { v: Int -> FileViewUi.dp(this, v) }
+        homeHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(hd(18), hd(12), hd(14), hd(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val brandCol = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        brandCol.addView(TextView(this).apply {
+            text = "p2pbeam"
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F1F5F9"))
+        })
+        brandCol.addView(TextView(this).apply {
+            text = " $verName"
+            textSize = 11f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(hd(6), hd(2), 0, 0)
+        })
+        homeLivePill = TextView(this).apply {
+            text = "● LIVE"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#4ADE80"))
+            background = cardBg("#0F291E", "#166534")
+            setPadding(hd(10), hd(5), hd(10), hd(5))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = hd(8) }
+            setOnClickListener {
+                if (activeHomeTab == HomeTab.SHARE && isSharingActive && activeShareQrBitmap != null) {
+                    revealShareQrAndThen { showFullscreenQrDialog() }
+                } else {
+                    selectHomeTab(HomeTab.SHARE)
+                }
+            }
+        }
+        val btnHomeSettings = TextView(this).apply {
+            text = "⚙"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = FileViewUi.ripplePill("#1E293B", hd(10).toFloat())
+            setPadding(hd(12), hd(6), hd(12), hd(6))
+            setOnClickListener { showSettingsBottomSheet() }
+        }
+        homeHeader.addView(brandCol)
+        homeHeader.addView(homeLivePill)
+        homeHeader.addView(btnHomeSettings)
+
+        homeStageFrame = android.widget.FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        // === PAGE 1A: CONNECT TAB ===
         connectPage = ScrollView(this).apply {
             isFillViewport = true
-            layoutParams = LinearLayout.LayoutParams(
+            layoutParams = android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
         val connectCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 56, 48, 48)
+            setPadding(hd(18), hd(14), hd(18), hd(24))
         }
 
-        val title = TextView(this).apply {
-            text = "p2pbeam"
-            textSize = 28f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#E8EEFC"))
-        }
         statusText = TextView(this).apply {
             text = "Starting embedded runtime..."
-            textSize = 14f
-            setTextColor(Color.parseColor("#8B9DC3"))
-            setPadding(0, 8, 0, 24)
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(hd(4), 0, hd(4), hd(14))
         }
 
         pinRow = LinearLayout(this).apply {
@@ -313,127 +478,529 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         val scanCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg("#11192B", "#1F2B45")
-            setPadding(36, 36, 36, 36)
+            setPadding(hd(20), hd(20), hd(20), hd(20))
         }
         val scanPrompt = TextView(this).apply {
-            text = "Pair New Device"
+            text = "Connect to Peer"
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#E8EEFC"))
+            setTextColor(Color.parseColor("#F1F5F9"))
         }
         val scanDesc = TextView(this).apply {
-            text = "Scan the QR code from p2pbeam Console to connect directly over P2P."
-            textSize = 14f
-            setTextColor(Color.parseColor("#8B9DC3"))
-            setPadding(0, 8, 0, 24)
+            text = "Scan a QR code from Desktop Console or another Phone, or paste a pairing code."
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, hd(6), 0, hd(18))
         }
         val btnScan = Button(this).apply {
-            text = "Scan QR Code"
+            text = "📷  Scan QR Code"
+            isAllCaps = false
             textSize = 16f
+            setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             background = pillBg("#2563EB")
-            setPadding(32, 26, 32, 26)
+            setPadding(hd(16), hd(14), hd(16), hd(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener { ensureCameraAndScan() }
+        }
+        val btnPasteCode = Button(this).apply {
+            text = "📋  Paste Pairing Code"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = cardBg("#182338", "#2B3B5E")
+            setPadding(hd(16), hd(12), hd(16), hd(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = hd(10) }
+            setOnClickListener { showPasteCodeDialog() }
         }
         scanCard.addView(scanPrompt)
         scanCard.addView(scanDesc)
         scanCard.addView(btnScan)
+        scanCard.addView(btnPasteCode)
 
-        val manualCard = LinearLayout(this).apply {
+        val cd = { v: Int -> FileViewUi.dp(this, v) }
+        val shareCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg("#11192B", "#1F2B45")
-            setPadding(36, 28, 36, 28)
+            setPadding(36, 32, 36, 32)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = 24 }
         }
-        val manualLabel = TextView(this).apply {
-            text = "Or paste pairing code"
-            textSize = 14f
+        val shareHdrRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val sharePrompt = TextView(this).apply {
+            text = "Share from This Phone"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E8EEFC"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        shareStatusPill = TextView(this).apply {
+            text = "OFF"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#94A3B8"))
+            background = pillBg("#1E293B")
+            setPadding(cd(10), cd(4), cd(10), cd(4))
+        }
+        shareHdrRow.addView(sharePrompt)
+        shareHdrRow.addView(shareStatusPill)
+
+        val shareDesc = TextView(this).apply {
+            text = "Share photos or any folder directly to PC or another Android via P2P QR."
+            textSize = 13.5f
             setTextColor(Color.parseColor("#8B9DC3"))
-            setPadding(0, 0, 0, 8)
+            setPadding(0, 8, 0, 14)
         }
-        pairInput = EditText(this).apply {
-            hint = "BEAM1.xxxxx"
-            setTextColor(Color.parseColor("#E8EEFC"))
-            setHintTextColor(Color.parseColor("#64748B"))
-            minLines = 2
-            maxLines = 4
-        }
-        val btnManualConnect = Button(this).apply {
-            text = "Preview & Connect"
-            setTextColor(Color.parseColor("#E8EEFC"))
-            background = pillBg("#24324D")
+
+        btnShareGrantAccess = Button(this).apply {
+            text = "🔓 Grant Full Storage Access (Photos / Any Folder)"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#FDE68A"))
+            background = FileViewUi.ripplePill("#78350F", cd(10).toFloat())
+            setPadding(cd(12), cd(8), cd(12), cd(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 14 }
+            ).apply { bottomMargin = cd(10) }
+            setOnClickListener { requestAllFilesPermission() }
+        }
+
+        val shareFolderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg("#0B1120", "#1F2B45")
+            setPadding(cd(12), cd(10), cd(10), cd(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = cd(10) }
+        }
+        shareFolderText = TextView(this).apply {
+            text = formatShareShortLabel(selectedShareDir)
+            textSize = 13f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            setTextColor(Color.parseColor("#E8EEFC"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = cd(8) }
+        }
+        val btnPickShareFolder = FileViewUi.pillButton(
+            context = this,
+            text = "Choose",
+            bgHex = "#24324D",
+            textSizeSp = 12.5f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { showShareFolderPickerSheet() }
+        shareFolderRow.addView(shareFolderText)
+        shareFolderRow.addView(btnPickShareFolder)
+
+        val shareModeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = cd(12) }
+        }
+        fun buildModeChip(modeKey: String, label: String): TextView = TextView(this).apply {
+            text = label
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setPadding(cd(8), cd(8), cd(8), cd(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (modeKey != "full") marginEnd = cd(6)
+            }
             setOnClickListener {
-                val raw = pairInput.text.toString().trim()
-                if (raw.isNotBlank()) previewPairing(raw)
+                val targetDir = if (isSharingActive) activeShareDir.ifBlank { selectedShareDir } else selectedShareDir
+                val applyMode = {
+                    selectedShareMode = modeKey
+                    getSharedPreferences("p2pbeam", MODE_PRIVATE).edit().putString("share_mode", modeKey).apply()
+                    updateShareCardUi()
+                    if (isSharingActive && activeShareMode != modeKey) {
+                        updateActivePhoneShare(targetDir, modeKey, openQrDialog = false)
+                    }
+                }
+                val needsElevateAuth = modeKey != "readonly" && (isSharingActive || modeKey == "full")
+                val runWithWarning = {
+                    if (modeKey == "full" && selectedShareMode != "full" && isSensitiveShareDir(targetDir)) {
+                        confirmFullModeAndApply(targetDir, applyMode)
+                    } else {
+                        applyMode()
+                    }
+                }
+                if (needsElevateAuth && modeKey != selectedShareMode) {
+                    requireShareAuth(
+                        title = "Allow ${modeKey.uppercase(Locale.US)} Access",
+                        subtitle = "Verify identity before elevating share permissions",
+                    ) { runWithWarning() }
+                } else {
+                    runWithWarning()
+                }
             }
         }
-        manualCard.addView(manualLabel)
-        manualCard.addView(pairInput)
-        manualCard.addView(btnManualConnect)
+        btnShareModeRo = buildModeChip("readonly", "Read-Only")
+        btnShareModeUp = buildModeChip("upload", "+ Upload")
+        btnShareModeFull = buildModeChip("full", "Full")
+        shareModeRow.addView(btnShareModeRo)
+        shareModeRow.addView(btnShareModeUp)
+        shareModeRow.addView(btnShareModeFull)
 
-        val btnManageLocal = Button(this).apply {
-            text = "📁 Manage Local Downloads"
-            isAllCaps = false
-            textSize = 14f
-            setTextColor(Color.parseColor("#E8EEFC"))
-            background = cardBg("#11192B", "#1F2B45")
-            setPadding(28, 22, 28, 22)
+        val shareTtlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 20 }
-            setOnClickListener { openOfflineLocalManager() }
+            ).apply { bottomMargin = cd(12) }
+        }
+        shareTtlRow.addView(TextView(this).apply {
+            text = "⏱ Auto-Stop"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = cd(8) }
+        })
+        fun buildTtlChip(mins: Int, label: String): TextView = TextView(this).apply {
+            text = label
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setPadding(cd(6), cd(6), cd(6), cd(6))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (mins != 0) marginEnd = cd(5)
+            }
+            setOnClickListener { setAutoStopMinutes(mins) }
+        }
+        btnTtl15 = buildTtlChip(15, "15m")
+        btnTtl30 = buildTtlChip(30, "30m")
+        btnTtl60 = buildTtlChip(60, "1h")
+        btnTtlOff = buildTtlChip(0, "Manual")
+        shareTtlRow.addView(btnTtl15)
+        shareTtlRow.addView(btnTtl30)
+        shareTtlRow.addView(btnTtl60)
+        shareTtlRow.addView(btnTtlOff)
+
+        btnStartPhoneShare = Button(this).apply {
+            text = "📡 Start Sharing (Show QR)"
+            isAllCaps = false
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#042F2E"))
+            background = pillBg("#10B981")
+            setPadding(32, 24, 32, 24)
+            setOnClickListener {
+                val runAction = {
+                    val authTitle = if (isSharingActive) "Update Active Share" else "Start Phone Share"
+                    val authSub = "Verify identity to share ${formatShareShortLabel(selectedShareDir)}"
+                    requireShareAuth(title = authTitle, subtitle = authSub) {
+                        if (isSharingActive) {
+                            updateActivePhoneShare(selectedShareDir, selectedShareMode, openQrDialog = false)
+                        } else {
+                            startPhoneShare(selectedShareDir, selectedShareMode, openQrDialog = false)
+                        }
+                    }
+                }
+                if (selectedShareMode == "full" && isSensitiveShareDir(selectedShareDir) && !isSharingActive) {
+                    confirmFullModeAndApply(selectedShareDir, runAction)
+                } else {
+                    runAction()
+                }
+            }
         }
 
-        connectKeyText = TextView(this).apply {
-            text = "🔑 Device Key: loading..."
-            textSize = 12f
+        shareActiveBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setTextColor(Color.parseColor("#93C5FD"))
-            background = FileViewUi.ripplePill("#11192B", FileViewUi.dp(this@MainActivity, 10).toFloat())
-            setPadding(24, 14, 24, 14)
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 14 }
-            setOnClickListener { showDeviceKeyDialog() }
+            ).apply { topMargin = cd(10) }
+        }
+        shareQrLockedCover = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = cardBg("#0B1120", "#334155")
+            setPadding(cd(18), cd(26), cd(18), cd(26))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = cd(8) }
+            addView(TextView(this@MainActivity).apply {
+                text = "🔒 QR & Pair Code Hidden"
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#E2E8F0"))
+                gravity = Gravity.CENTER
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Tap to authenticate & reveal"
+                textSize = 12f
+                setTextColor(Color.parseColor("#93C5FD"))
+                gravity = Gravity.CENTER
+                setPadding(0, cd(6), 0, 0)
+            })
+            setOnClickListener { revealShareQrAndThen {} }
+        }
+        shareQrCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = cd(16).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(cd(14), cd(14), cd(14), cd(14))
+            setOnClickListener { revealShareQrAndThen { showFullscreenQrDialog() } }
+        }
+        shareQrImage = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(cd(188), cd(188))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        shareQrCard.addView(shareQrImage)
+        shareQrHint = TextView(this).apply {
+            text = "Tap QR to enlarge for scanning"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, cd(6), 0, cd(6))
+        }
+        shareStatsText = TextView(this).apply {
+            text = "Waiting for peer…"
+            textSize = 12.5f
+            gravity = Gravity.CENTER_HORIZONTAL
+            setTextColor(Color.parseColor("#93C5FD"))
+            setPadding(0, 0, 0, cd(6))
+        }
+        shareCodeText = TextView(this).apply {
+            text = ""
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            background = cardBg("#0B1120", "#1F2B45")
+            setPadding(cd(10), cd(8), cd(10), cd(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                revealShareQrAndThen {
+                    if (activeSharePairCode.isNotBlank()) copyToClipboard("Pairing code", activeSharePairCode)
+                }
+            }
+        }
+        chkAllowPcAirDrive = android.widget.CheckBox(this).apply {
+            text = "Allow connected PC to Web View / Map Drive"
+            isChecked = allowPcAirDrive
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            buttonTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+            setPadding(cd(4), cd(2), 0, cd(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = cd(4) }
+            setOnCheckedChangeListener { _, isChecked ->
+                if (ignorePcAirDriveCheckChange) return@setOnCheckedChangeListener
+                val commitCheck = {
+                    allowPcAirDrive = isChecked
+                    prefs.edit().putBoolean("share_allow_pc_airdrive", isChecked).apply()
+                    updateShareCardUi()
+                    thread {
+                        try {
+                            refreshRuntimeToken()
+                            apiCall("POST", "/api/share/pc-airdrive", JSONObject().put("allow", isChecked))
+                        } catch (_: Exception) {}
+                    }
+                }
+                if (isChecked && isSharingActive && !allowPcAirDrive) {
+                    requireShareAuth(
+                        title = "Allow PC Air-Drive",
+                        subtitle = "Verify identity to expose Phone Share to connected PC",
+                        onCancel = {
+                            ignorePcAirDriveCheckChange = true
+                            chkAllowPcAirDrive.isChecked = false
+                            ignorePcAirDriveCheckChange = false
+                        },
+                    ) { commitCheck() }
+                } else {
+                    commitCheck()
+                }
+            }
+        }
+        sharePcHintTv = TextView(this).apply {
+            text = "PC Air-Drive: paste code in Client Console (Map Drive) or p2pbeam mount <code> Z:"
+            textSize = 11f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(0, cd(5), 0, cd(10))
+        }
+        val shareBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val btnShareCopy = FileViewUi.pillButton(
+            context = this,
+            text = "📋 Copy",
+            bgHex = "#24324D",
+            textSizeSp = 12f,
+            padHDp = 8,
+            padVDp = 9,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            revealShareQrAndThen {
+                if (activeSharePairCode.isNotBlank()) copyToClipboard("Pairing code", activeSharePairCode)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = cd(5) }
+        }
+        val btnShareBigQr = FileViewUi.pillButton(
+            context = this,
+            text = "🔍 QR",
+            bgHex = "#2563EB",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12f,
+            padHDp = 8,
+            padVDp = 9,
+            radiusDp = 10,
+            bold = true,
+        ) { revealShareQrAndThen { showFullscreenQrDialog() } }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = cd(5) }
+        }
+        val btnShareNewQr = FileViewUi.pillButton(
+            context = this,
+            text = "🔄 New QR",
+            bgHex = "#334155",
+            textColorHex = "#E8EEFC",
+            textSizeSp = 12f,
+            padHDp = 8,
+            padVDp = 9,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            requireShareAuth(
+                title = "Generate New Share QR",
+                subtitle = "Old QR code will stop working immediately",
+            ) {
+                startPhoneShare(
+                    activeShareDir.ifBlank { selectedShareDir },
+                    activeShareMode.ifBlank { selectedShareMode },
+                    openQrDialog = false,
+                    rotate = true,
+                )
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply { marginEnd = cd(5) }
+        }
+        val btnShareStop = FileViewUi.pillButton(
+            context = this,
+            text = "⏹ Stop",
+            bgHex = "#991B1B",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12f,
+            padHDp = 8,
+            padVDp = 9,
+            radiusDp = 10,
+            bold = true,
+        ) { stopPhoneShare() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f)
+        }
+        shareBtnRow.addView(btnShareCopy)
+        shareBtnRow.addView(btnShareBigQr)
+        shareBtnRow.addView(btnShareNewQr)
+        shareBtnRow.addView(btnShareStop)
+        shareActiveBox.addView(shareQrLockedCover)
+        shareActiveBox.addView(shareQrCard)
+        shareActiveBox.addView(shareQrHint)
+        shareActiveBox.addView(shareStatsText)
+        shareActiveBox.addView(shareCodeText)
+        shareActiveBox.addView(sharePcHintTv)
+        shareActiveBox.addView(shareBtnRow)
+
+        shareCard.addView(shareHdrRow)
+        shareCard.addView(shareDesc)
+        shareCard.addView(btnShareGrantAccess)
+        shareCard.addView(shareFolderRow)
+        shareCard.addView(shareModeRow)
+        shareCard.addView(shareTtlRow)
+        shareCard.addView(chkAllowPcAirDrive)
+        shareCard.addView(btnStartPhoneShare)
+        shareCard.addView(shareActiveBox)
+
+        (myDevicesCard.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            topMargin = hd(16)
+            bottomMargin = 0
+        }
+        (shareCard.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            topMargin = 0
         }
 
         val connectSpacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         val connectFooter = TextView(this).apply {
-            text = "p2pbeam $verName"
+            text = "Tap a saved device or scan QR to browse, preview & Air-Drive"
             textSize = 12f
             gravity = Gravity.CENTER_HORIZONTAL
             setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, 24, 0, 8)
+            setPadding(0, hd(18), 0, hd(6))
         }
 
-        connectCol.addView(title)
         connectCol.addView(statusText)
         connectCol.addView(pinRow)
-        connectCol.addView(myDevicesCard)
         connectCol.addView(scanCard)
-        connectCol.addView(manualCard)
-        connectCol.addView(btnManageLocal)
-        connectCol.addView(connectKeyText)
+        connectCol.addView(myDevicesCard)
         connectCol.addView(connectSpacer)
         connectCol.addView(connectFooter)
         connectPage.addView(connectCol)
+
+        // === PAGE 1B: SHARE TAB ===
+        sharePage = ScrollView(this).apply {
+            isFillViewport = true
+            visibility = View.GONE
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val shareCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(hd(18), hd(14), hd(18), hd(24))
+        }
+        shareCol.addView(shareCard)
+        shareCol.addView(TextView(this).apply {
+            text = "Note: Phone Share keeps running in the background while on other tabs. Changing the shared folder updates immediately without rescanning."
+            textSize = 12f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(hd(4), hd(14), hd(4), hd(8))
+        })
+        sharePage.addView(shareCol)
 
         // === PAGE 2: NATIVE FILE MANAGER SESSION SCREEN ===
         sessionPage = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
+            layoutParams = android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -497,6 +1064,25 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         headerTitleCol.addView(sessionHostText)
         headerTitleCol.addView(accessBadge)
 
+        btnSessionShare = FileViewUi.pillButton(
+            context = this,
+            text = "📡",
+            bgHex = "#1E293B",
+            textColorHex = "#CBD5E1",
+            textSizeSp = 14f,
+            padHDp = 8,
+            padVDp = 7,
+            radiusDp = 11,
+            bold = true,
+            minWidthDp = 38,
+            minHeightDp = 40,
+        ) { showSessionAirDriveSheet() }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = d(6) }
+        }
         btnQueue = FileViewUi.pillButton(
             context = this,
             text = "Q",
@@ -549,25 +1135,26 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = d(7) }
         }
-        val btnMoreMenu = FileViewUi.pillButton(
+        val btnSessionSettings = FileViewUi.pillButton(
             context = this,
-            text = "⋯",
+            text = "⚙",
             bgHex = "#24324D",
-            textSizeSp = 18f,
+            textSizeSp = 17f,
             padHDp = 10,
             padVDp = 7,
             radiusDp = 11,
             bold = true,
             minWidthDp = 42,
             minHeightDp = 40,
-        ) { showHeaderOverflowSheet() }
+        ) { showSettingsBottomSheet() }
 
         headerTopRow.addView(btnBackOffline)
         headerTopRow.addView(headerTitleCol)
+        headerTopRow.addView(btnSessionShare)
         headerTopRow.addView(btnQueue)
         headerTopRow.addView(btnRefresh)
         headerTopRow.addView(btnToggleSearch)
-        headerTopRow.addView(btnMoreMenu)
+        headerTopRow.addView(btnSessionSettings)
 
         // Optional collapsible Quick Bar (toggled from Overflow sheet or preference)
         quickBar = LinearLayout(this).apply {
@@ -773,43 +1360,61 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = d(6) }
         }
-        btnZipDir = FileViewUi.pillButton(
+        btnZipDir = FileViewUi.iconPillButton(
             context = this,
+            iconResId = R.drawable.ic_download_tray,
             text = ".zip",
-            bgHex = "#1E293B",
-            textSizeSp = 13f,
-            padHDp = 11,
+            bgHex = "#15803D",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12.5f,
+            padHDp = 9,
             padVDp = 6,
             radiusDp = 10,
+            iconSizeDp = 15,
             bold = true,
-            minWidthDp = 44,
             minHeightDp = 36,
         ) {
             val u = "$fileShareUrl/api/download-zip?path=" + Uri.encode(currentRemotePath)
             queueDownload(u)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = d(6) }
         }
         btnLocalActionChip = FileViewUi.pillButton(
             context = this,
-            text = "⚙",
-            bgHex = "#1E293B",
-            textSizeSp = 14f,
-            padHDp = 11,
+            text = "🎯 Target",
+            bgHex = "#166534",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12.5f,
+            padHDp = 10,
             padVDp = 6,
             radiusDp = 10,
             bold = true,
             minWidthDp = 42,
             minHeightDp = 36,
         ) {
-            val cur = currentLocalLocation
-            val activeDest = LocalStorageManager.getActiveDestination(applicationContext)
-            if (cur != null && !LocalStorageManager.isSameLocation(cur, activeDest)) {
-                setCurrentLocalAsTarget()
-            } else {
-                showDestinationSettingsDialog()
-            }
+            setCurrentLocalAsTarget()
         }.apply {
             visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = d(6) }
         }
+        val btnToolbarMore = FileViewUi.pillButton(
+            context = this,
+            text = "⋯",
+            bgHex = "#1E293B",
+            textSizeSp = 17f,
+            padHDp = 10,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+            minWidthDp = 42,
+            minHeightDp = 36,
+        ) { showHeaderOverflowSheet() }
 
         navRow.addView(btnUpDir)
         navRow.addView(pathBreadcrumb)
@@ -817,6 +1422,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         navRow.addView(btnSort)
         navRow.addView(btnZipDir)
         navRow.addView(btnLocalActionChip)
+        navRow.addView(btnToolbarMore)
 
         searchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -882,17 +1488,19 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             setBackgroundColor(Color.parseColor("#0D1424"))
             setPadding(d(12), d(8), d(12), d(8))
         }
-        val btnUploadFiles = FileViewUi.pillButton(
+        val btnUploadFiles = FileViewUi.iconPillButton(
             context = this,
-            text = "+ Upload Files",
-            bgHex = "#2563EB",
+            iconResId = R.drawable.ic_upload_tray,
+            text = "Upload Files",
+            bgHex = "#0284C7",
             textColorHex = "#FFFFFF",
             textSizeSp = 13f,
             padHDp = 12,
             padVDp = 9,
             radiusDp = 12,
+            iconSizeDp = 17,
             bold = true,
-        ) { multiFilePickerLauncher.launch(arrayOf("*/*")) }.apply {
+        ) { suppressNextAppLock = true; multiFilePickerLauncher.launch(arrayOf("*/*")) }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = d(8) }
         }
         val btnNewFolder = FileViewUi.pillButton(
@@ -931,19 +1539,33 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         }
         val btnLocalStorage = FileViewUi.pillButton(
             context = this,
-            text = "📂 Change Folder",
+            text = "📂 Folder",
             bgHex = "#2563EB",
             textColorHex = "#FFFFFF",
             textSizeSp = 13f,
-            padHDp = 12,
+            padHDp = 10,
             padVDp = 9,
             radiusDp = 12,
             bold = true,
         ) { showDestinationSettingsDialog() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = d(8) }
+        }
+        val btnLocalShare = FileViewUi.pillButton(
+            context = this,
+            text = "📡 Share",
+            bgHex = "#10B981",
+            textColorHex = "#042F2E",
+            textSizeSp = 13f,
+            padHDp = 10,
+            padVDp = 9,
+            radiusDp = 12,
+            bold = true,
+        ) { showShareCurrentLocalFolderSheet() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         localActionBar.addView(btnLocalNewFolder)
         localActionBar.addView(btnLocalStorage)
+        localActionBar.addView(btnLocalShare)
 
         // Transfer Progress + Cancel Bar
         transferBar = LinearLayout(this).apply {
@@ -1003,12 +1625,144 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         sessionPage.addView(transferBar)
         sessionPage.addView(sessionBottom)
 
-        rootContainer.addView(connectPage)
-        rootContainer.addView(sessionPage)
-        setContentView(rootContainer)
+        // === BOTTOM NAVIGATION BAR ===
+        val nd = { v: Int -> FileViewUi.dp(this, v) }
+        fun buildNavItem(iconStr: String, labelStr: String, onClickAction: () -> Unit): Triple<LinearLayout, TextView, TextView> {
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(nd(6), nd(6), nd(6), nd(8))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { onClickAction() }
+            }
+            val iconTv = TextView(this).apply {
+                text = iconStr
+                textSize = 17f
+                gravity = Gravity.CENTER
+                setPadding(nd(14), nd(3), nd(14), nd(3))
+            }
+            val labelTv = TextView(this).apply {
+                text = labelStr
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                setPadding(0, nd(2), 0, 0)
+            }
+            col.addView(iconTv)
+            col.addView(labelTv)
+            return Triple(col, iconTv, labelTv)
+        }
+
+        val (cBtn, cIcon, cLbl) = buildNavItem("🔗", "Connect") { selectHomeTab(HomeTab.CONNECT) }
+        val (sBtn, sIcon, sLbl) = buildNavItem("📡", "Share") { selectHomeTab(HomeTab.SHARE) }
+        val (fBtn, fIcon, fLbl) = buildNavItem("📁", "Files") { selectHomeTab(HomeTab.FILES) }
+        navConnectBtn = cBtn; navConnectIcon = cIcon; navConnectLabel = cLbl
+        navShareBtn = sBtn; navShareIcon = sIcon; navShareLabel = sLbl
+        navFilesBtn = fBtn; navFilesIcon = fIcon; navFilesLabel = fLbl
+
+        val bottomNavRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0B1120"))
+            setPadding(nd(8), nd(2), nd(8), nd(4))
+        }
+        bottomNavRow.addView(navConnectBtn)
+        bottomNavRow.addView(navShareBtn)
+        bottomNavRow.addView(navFilesBtn)
+
+        bottomNavBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        bottomNavBar.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+        bottomNavBar.addView(bottomNavRow)
+
+        homeStageFrame.addView(connectPage)
+        homeStageFrame.addView(sharePage)
+        homeStageFrame.addView(sessionPage)
+
+        rootContainer.addView(homeHeader)
+        rootContainer.addView(homeStageFrame)
+        rootContainer.addView(bottomNavBar)
+
+        appLockOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#090D16"))
+            setPadding(hd(28), hd(28), hd(28), hd(28))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            addView(TextView(this@MainActivity).apply {
+                text = "🔒"
+                textSize = 44f
+                gravity = Gravity.CENTER
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "p2pbeam Locked"
+                textSize = 21f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#F1F5F9"))
+                gravity = Gravity.CENTER
+                setPadding(0, cd(12), 0, cd(6))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Verify identity to open"
+                textSize = 13.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, cd(22))
+            })
+            addView(FileViewUi.pillButton(
+                context = this@MainActivity,
+                text = "🔓 Unlock",
+                bgHex = "#2563EB",
+                textColorHex = "#FFFFFF",
+                textSizeSp = 14.5f,
+                padHDp = 26,
+                padVDp = 12,
+                radiusDp = 12,
+                bold = true,
+            ) { promptUnlockApp() })
+        }
+
+        val appRootFrame = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(rootContainer, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+            addView(appLockOverlay, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+        }
+        setContentView(appRootFrame)
+
+        if (securityPrefs.lockAppOnOpen && AuthGuardUi.isDeviceSecure(this)) {
+            isAppLocked = true
+            appLockOverlay.visibility = View.VISIBLE
+            appLockOverlay.post {
+                if (isAppLocked) promptUnlockApp()
+            }
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (isAppLocked) {
+                    moveTaskToBack(true)
+                    return
+                }
                 if (sessionPage.visibility == View.VISIBLE) {
                     if (isSearchVisible) {
                         toggleSearchBar(false)
@@ -1019,13 +1773,15 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         } else if (isConnectedSession) {
                             switchTab(FileTab.REMOTE)
                         } else {
-                            showConnectPage()
+                            selectHomeTab(HomeTab.CONNECT)
                         }
                     } else if (currentRemotePath.isNotEmpty()) {
                         navigateUpFolder()
                     } else {
                         confirmDisconnect()
                     }
+                } else if (activeHomeTab != HomeTab.CONNECT) {
+                    selectHomeTab(HomeTab.CONNECT)
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -1033,6 +1789,9 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             }
         })
 
+        updateBottomNavUi()
+        updateHomeLivePill()
+        updateShareCardUi()
         renderSavedPeers()
         checkLocalStatus()
 
@@ -1041,6 +1800,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             !prefs.getBoolean("notif_asked", false)
         ) {
             prefs.edit().putBoolean("notif_asked", true).apply()
+            suppressNextAppLock = true
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -1048,6 +1808,18 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     override fun onStart() {
         super.onStart()
         isUiActive = true
+        if (suppressNextAppLock) {
+            suppressNextAppLock = false
+            lastBackgroundedAtMs = 0L
+        } else if (securityPrefs.lockAppOnOpen && AuthGuardUi.isDeviceSecure(this)) {
+            val awayMs = if (lastBackgroundedAtMs > 0L) (SystemClock.elapsedRealtime() - lastBackgroundedAtMs) else 0L
+            lastBackgroundedAtMs = 0L
+            if (isAppLocked || awayMs >= 3_000L) {
+                lockAppAndPrompt(triggerPrompt = true)
+            }
+        } else {
+            lastBackgroundedAtMs = 0L
+        }
         TransferManager.addListener(this)
         val jobs = TransferManager.getJobsSnapshot()
         val active = TransferManager.getActiveJob()
@@ -1090,6 +1862,13 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             confirmApkInstall(File(pendingApk.apkFilePath!!), pendingApk.sha256!!)
         }
 
+        if (::shareFolderText.isInitialized) {
+            updateShareCardUi()
+        }
+        if (isSharingActive) {
+            startShareWatcher()
+            refreshShareStatus(silent = true)
+        }
         if (isConnectedSession && currentAuthError == null) {
             startSessionWatcher()
         }
@@ -1098,7 +1877,20 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     override fun onStop() {
         isUiActive = false
+        if (!isChangingConfigurations) {
+            shareQrRevealed = false
+            AuthGuardUi.clearGrace()
+            if (securityPrefs.requireAuthToShare) {
+                shareDialog?.dismiss()
+                shareDialog = null
+            }
+            if (::shareQrLockedCover.isInitialized && isSharingActive) {
+                updateShareCardUi()
+            }
+            lastBackgroundedAtMs = if (suppressNextAppLock) 0L else SystemClock.elapsedRealtime()
+        }
         stopSessionWatcher()
+        stopShareWatcher()
         val jobs = TransferManager.getJobsSnapshot()
         lastKnownUploadDoneCount = jobs.count {
             it.direction == TransferDirection.UPLOAD && it.state == TransferState.DONE
@@ -1111,6 +1903,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     override fun onDestroy() {
+        shareDialog?.dismiss()
+        shareDialog = null
         queueDialog?.dismiss()
         queueDialog = null
         queueListLayout = null
@@ -1335,9 +2129,21 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val arrow = if (job.direction == TransferDirection.DOWNLOAD) "↓" else "↑"
+        val isDownload = (job.direction == TransferDirection.DOWNLOAD)
+        val dirBadge = FileViewUi.circleIconBadge(
+            context = this,
+            iconResId = if (isDownload) R.drawable.ic_download_tray else R.drawable.ic_upload_tray,
+            bgHex = if (isDownload) "#16A34A" else "#0EA5E9",
+            sizeDp = 26,
+            padDp = 5,
+        ).apply {
+            val sz = FileViewUi.dp(this@MainActivity, 26)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginEnd = FileViewUi.dp(this@MainActivity, 8)
+            }
+        }
         val titleTv = TextView(this).apply {
-            text = "$arrow ${job.fileName}"
+            text = job.fileName
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#E8EEFC"))
@@ -1360,6 +2166,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             background = pillBg(badgeColor)
             setPadding(14, 5, 14, 5)
         }
+        topRow.addView(dirBadge)
         topRow.addView(titleTv)
         topRow.addView(stateBadge)
         card.addView(topRow)
@@ -1645,6 +2452,20 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         if (isConnectedSession) {
             actions.add(
                 SheetAction(
+                    icon = "📡",
+                    title = if (isSharingActive) "Phone Air-Drive (LIVE)" else "Start Phone Air-Drive",
+                    subtitle = if (isSharingActive) {
+                        "Sharing ${formatShareShortLabel(activeShareDir)} — tap to manage or stop"
+                    } else {
+                        "Share a phone folder so connected PC can Web View / Map Drive"
+                    },
+                    accentHex = if (isSharingActive) "#0F291E" else "#1E293B",
+                    strokeHex = if (isSharingActive) "#166534" else "#334155",
+                    onClick = { showSessionAirDriveSheet() },
+                ),
+            )
+            actions.add(
+                SheetAction(
                     icon = "📜",
                     title = "Transfer & Diagnostic Logs",
                     subtitle = "View recent uploads, downloads and device log",
@@ -1679,14 +2500,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         )
         actions.add(
             SheetAction(
-                icon = "🔑",
-                title = "My Device Public Key",
-                subtitle = if (devicePublicKeyHex.length >= 20) {
-                    "${devicePublicKeyHex.take(12)}…${devicePublicKeyHex.takeLast(8)} (Tap to copy)"
-                } else {
-                    "View & copy key for server approval"
-                },
-                onClick = { showDeviceKeyDialog() },
+                icon = "⚙️",
+                title = "App Settings & Preview Cache",
+                subtitle = "Device Key, storage & clear preview cache",
+                onClick = { showSettingsBottomSheet() },
             ),
         )
         if (isConnectedSession) {
@@ -1831,12 +2648,12 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private fun updateAccessBadge(mode: String) {
         currentAccessMode = mode
         if (activeTab != FileTab.REMOTE) return
-        val (label, bg) = when (mode) {
+        val (baseLabel, bg) = when (mode) {
             "full" -> "Full" to "#166534"
             "readonly" -> "Read-Only" to "#475569"
             else -> "Upload" to "#1D4ED8"
         }
-        accessBadge.text = label
+        accessBadge.text = if (isLanDirectSession) "$baseLabel · ⚡ LAN" else baseLabel
         accessBadge.background = pillBg(bg)
         bottomActionBar.visibility = if (mode == "readonly") View.GONE else View.VISIBLE
     }
@@ -1854,19 +2671,421 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     private fun showConnectPage() {
-        isConnectedSession = false
-        stopSessionWatcher()
-        sessionPage.visibility = View.GONE
-        connectPage.visibility = View.VISIBLE
-        updateConnectKeyChip()
-        renderSavedPeers()
+        selectHomeTab(HomeTab.CONNECT)
     }
 
-    private fun updateConnectKeyChip() {
-        if (!::connectKeyText.isInitialized) return
-        if (devicePublicKeyHex.length >= 20) {
-            connectKeyText.text = "🔑 Device Key: ${devicePublicKeyHex.take(12)}…${devicePublicKeyHex.takeLast(8)}  (Tap to copy)"
+    private fun selectHomeTab(tab: HomeTab) {
+        activeHomeTab = tab
+        if (tab == HomeTab.FILES) {
+            openOfflineLocalManager()
+            return
         }
+        isConnectedSession = false
+        stopSessionWatcher()
+        homeHeader.visibility = View.VISIBLE
+        bottomNavBar.visibility = View.VISIBLE
+        sessionPage.visibility = View.GONE
+        connectPage.visibility = if (tab == HomeTab.CONNECT) View.VISIBLE else View.GONE
+        sharePage.visibility = if (tab == HomeTab.SHARE) View.VISIBLE else View.GONE
+        updateBottomNavUi()
+        updateHomeLivePill()
+        if (tab == HomeTab.CONNECT) {
+            renderSavedPeers()
+        } else if (tab == HomeTab.SHARE) {
+            updateShareCardUi()
+            refreshShareStatus(silent = true)
+        }
+    }
+
+    private fun updateBottomNavUi() {
+        if (!::navConnectIcon.isInitialized) return
+        val rad = FileViewUi.dp(this, 12).toFloat()
+        fun styleItem(icon: TextView, label: TextView, active: Boolean) {
+            icon.background = if (active) FileViewUi.ripplePill("#172554", rad) else null
+            label.setTextColor(Color.parseColor(if (active) "#60A5FA" else "#64748B"))
+            label.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+        }
+        styleItem(navConnectIcon, navConnectLabel, activeHomeTab == HomeTab.CONNECT)
+        styleItem(navShareIcon, navShareLabel, activeHomeTab == HomeTab.SHARE)
+        styleItem(navFilesIcon, navFilesLabel, activeHomeTab == HomeTab.FILES)
+        navShareLabel.text = if (isSharingActive) "Share ●" else "Share"
+        if (isSharingActive && activeHomeTab != HomeTab.SHARE) {
+            navShareLabel.setTextColor(Color.parseColor("#4ADE80"))
+        }
+    }
+
+    private fun updateHomeLivePill() {
+        if (!::homeLivePill.isInitialized) return
+        homeLivePill.visibility = if (isSharingActive) View.VISIBLE else View.GONE
+    }
+
+    private fun showPasteCodeDialog() {
+        val d = { v: Int -> FileViewUi.dp(this, v) }
+        val input = EditText(this).apply {
+            hint = "B2.xxxxx or BEAM1.xxxxx"
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(d(12), d(12), d(12), d(12))
+            minLines = 2
+            maxLines = 4
+        }
+        try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+            if (clipText.startsWith("B2.") || clipText.startsWith("BEAM1.") || clipText.startsWith("p2pbeam://")) {
+                input.setText(clipText)
+                input.setSelection(clipText.length)
+            }
+        } catch (_: Exception) {
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(18), d(10), d(18), d(6))
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Paste Pairing Code")
+            .setMessage("Paste a pairing code from p2pbeam Desktop or Phone Share.")
+            .setView(box)
+            .setPositiveButton("Preview & Connect") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.isNotBlank()) previewPairing(raw)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSettingsBottomSheet() {
+        val hasAllFiles = LocalStorageManager.hasAllFilesPermission(applicationContext)
+        val dest = LocalStorageManager.getActiveDestination(applicationContext)
+        val cacheBytes = FilePreviewUi.getCacheSizeBytes(applicationContext)
+        val keySub = if (devicePublicKeyHex.length >= 20) {
+            "${devicePublicKeyHex.take(12)}…${devicePublicKeyHex.takeLast(8)} (Tap to view & copy)"
+        } else {
+            "Initializing identity key..."
+        }
+        val verName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.6.0-slim"
+        } catch (_: Exception) {
+            "0.6.0-slim"
+        }
+        val actions = mutableListOf(
+            SheetAction(
+                icon = "🔐",
+                title = "Share Security",
+                subtitle = "Lock: ${if (securityPrefs.requireAuthToShare) "ON" else "OFF"} · Auto-Stop: ${ShareSecurityPrefs.autoStopLabel(securityPrefs.autoStopMinutes)} · Fresh QR: ${if (securityPrefs.freshCodeEverySession) "ON" else "OFF"} · App Lock: ${if (securityPrefs.lockAppOnOpen) "ON" else "OFF"}",
+                onClick = { showShareSecuritySheet() },
+            ),
+            SheetAction(
+                icon = "🔑",
+                title = "Device Public Key",
+                subtitle = keySub,
+                onClick = { showDeviceKeyDialog() },
+            ),
+            SheetAction(
+                icon = if (hasAllFiles) "✅" else "🔓",
+                title = "Full Storage Access",
+                subtitle = if (hasAllFiles) {
+                    "Granted (Browse & share any folder on internal storage)"
+                } else {
+                    "Not granted — tap to allow All Files access"
+                },
+                onClick = {
+                    if (hasAllFiles) {
+                        Toast.makeText(this, "Full Storage Access is already granted", Toast.LENGTH_SHORT).show()
+                    } else {
+                        requestAllFilesPermission()
+                    }
+                },
+            ),
+            SheetAction(
+                icon = "📥",
+                title = "Download Destination",
+                subtitle = "${dest.displayPath} (${LocalStorageManager.getBackendBadge(dest.backend)})",
+                onClick = { showDestinationSettingsDialog() },
+            ),
+            SheetAction(
+                icon = if (isBatteryOptIgnored()) "✅" else "🔋",
+                title = "Background & Battery",
+                subtitle = if (isBatteryOptIgnored()) {
+                    "Unrestricted ✓ (Background Air-Drive stays connected)"
+                } else {
+                    "Battery Optimized — tap to allow uninterrupted background Air-Drive"
+                },
+                onClick = { requestIgnoreBatteryOptimizations() },
+            ),
+            SheetAction(
+                icon = "🧹",
+                title = "Clear Preview Cache",
+                subtitle = "${FilePreviewUi.formatBytes(cacheBytes)} cached for images, PDFs & docs",
+                onClick = {
+                    val freed = FilePreviewUi.clearCache(applicationContext)
+                    Toast.makeText(
+                        this,
+                        "Cleared ${FilePreviewUi.formatBytes(freed)} preview cache",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+            ),
+            SheetAction(
+                icon = "ℹ️",
+                title = "About p2pbeam v$verName",
+                subtitle = "Zero-dependency P2P file beam, Phone Share & Air-Drive",
+                onClick = {
+                    Toast.makeText(this, "p2pbeam v$verName • No relay, pure P2P", Toast.LENGTH_SHORT).show()
+                },
+            ),
+        )
+        FileViewUi.showActionBottomSheet(
+            context = this,
+            icon = "⚙️",
+            title = "Settings",
+            subtitle = "Device identity, storage & preview cache",
+            actions = actions,
+        )
+    }
+
+    private fun requireShareAuth(
+        title: String,
+        subtitle: String,
+        allowGraceMs: Long = 10_000L,
+        forceEvenIfDisabled: Boolean = false,
+        onCancel: () -> Unit = {},
+        onAuthorized: () -> Unit,
+    ) {
+        if (!forceEvenIfDisabled && !securityPrefs.requireAuthToShare) {
+            onAuthorized()
+            return
+        }
+        AuthGuardUi.authenticate(
+            activity = this,
+            title = title,
+            subtitle = subtitle,
+            allowGraceMs = allowGraceMs,
+            fallbackLauncher = deviceCredentialLauncher,
+            onBeforeExternalLaunch = { suppressNextAppLock = true },
+            onSuccess = onAuthorized,
+            onCancel = onCancel,
+        )
+    }
+
+    private fun revealShareQrAndThen(action: () -> Unit) {
+        if (!securityPrefs.requireAuthToShare || shareQrRevealed) {
+            action()
+            return
+        }
+        requireShareAuth(
+            title = "Reveal Share QR & Code",
+            subtitle = "Verify identity to show QR & pairing code",
+        ) {
+            shareQrRevealed = true
+            updateShareCardUi()
+            action()
+        }
+    }
+
+    private fun lockAppAndPrompt(triggerPrompt: Boolean = true) {
+        if (!::appLockOverlay.isInitialized) return
+        isAppLocked = true
+        appLockOverlay.visibility = View.VISIBLE
+        if (triggerPrompt) {
+            promptUnlockApp()
+        }
+    }
+
+    private fun promptUnlockApp() {
+        AuthGuardUi.authenticate(
+            activity = this,
+            title = "Unlock p2pbeam",
+            subtitle = "Verify identity to open p2pbeam",
+            allowGraceMs = 0L,
+            fallbackLauncher = deviceCredentialLauncher,
+            onBeforeExternalLaunch = { suppressNextAppLock = true },
+            onSuccess = {
+                isAppLocked = false
+                if (::appLockOverlay.isInitialized) {
+                    appLockOverlay.visibility = View.GONE
+                }
+            },
+            onCancel = {
+                isAppLocked = true
+                if (::appLockOverlay.isInitialized) {
+                    appLockOverlay.visibility = View.VISIBLE
+                }
+            },
+        )
+    }
+
+    private fun formatAutoStopSummary(): String {
+        val label = ShareSecurityPrefs.autoStopLabel(securityPrefs.autoStopMinutes)
+        if (!isSharingActive) return label
+        val rem = AuthGuardUi.formatRemainingTime(activeShareExpiresAtMs)
+        return if (rem.isNotBlank()) "$label ($rem)" else label
+    }
+
+    private fun setAutoStopMinutes(mins: Int) {
+        securityPrefs = securityPrefs.copy(autoStopMinutes = mins)
+        securityPrefs.save(this)
+        if (isSharingActive) {
+            activeShareExpiresAtMs = if (mins > 0) System.currentTimeMillis() + mins * 60_000L else 0L
+        }
+        updateShareCardUi()
+        if (!isSharingActive) return
+        thread {
+            try {
+                refreshRuntimeToken()
+                val ttlParam = ShareSecurityPrefs.autoStopTtlParam(mins)
+                val (code, json) = apiCall("POST", "/api/share/update", JSONObject().put("ttl", ttlParam))
+                if (code == 200 && json.optBoolean("ok")) {
+                    val sh = json.optJSONObject("share")
+                    runOnUiThread {
+                        if (sh != null) applyShareObject(sh)
+                        BeamService.setShareState(
+                            applicationContext,
+                            isSharingActive,
+                            formatShareShortLabel(activeShareDir),
+                            activeShareExpiresAtMs,
+                            activeShareTransferCount,
+                        )
+                        updateShareCardUi()
+                        Toast.makeText(
+                            this,
+                            "Auto-Stop timer set to ${ShareSecurityPrefs.autoStopLabel(mins)}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun showAutoStopPickerSheet(onSelected: (() -> Unit)? = null) {
+        val options = listOf(
+            15 to "15 minutes" to "Auto-stop Phone Share after 15m",
+            30 to "30 minutes (Recommended)" to "Balanced privacy & transfer window",
+            60 to "1 hour" to "Longer Air-Drive sessions",
+            0 to "Manual (No timer)" to "Stays active until stopped manually",
+        )
+        val actions = options.map { (pair, sub) ->
+            val (mins, label) = pair
+            SheetAction(
+                icon = if (mins == 0) "∞" else "⏱",
+                title = label,
+                subtitle = sub,
+                isSelected = (securityPrefs.autoStopMinutes == mins),
+                onClick = {
+                    setAutoStopMinutes(mins)
+                    onSelected?.invoke()
+                },
+            )
+        }
+        FileViewUi.showActionBottomSheet(
+            context = this,
+            icon = "⏱",
+            title = "Auto-Stop Phone Share",
+            subtitle = "Choose how long sharing stays open automatically",
+            actions = actions,
+        )
+    }
+
+    private fun showShareSecuritySheet() {
+        val deviceSecure = AuthGuardUi.isDeviceSecure(this)
+        val actions = listOf(
+            SheetAction(
+                icon = if (securityPrefs.requireAuthToShare) "🔐" else "🔓",
+                title = "Require Biometric / Screen Lock to Share",
+                subtitle = if (securityPrefs.requireAuthToShare) {
+                    "ON ✓ (Verifies before Start Share, Upload/Full, QR reveal & Reset)"
+                } else {
+                    "OFF — Anyone holding this phone can start sharing"
+                },
+                onClick = {
+                    if (securityPrefs.requireAuthToShare) {
+                        requireShareAuth(
+                            title = "Disable Share Lock?",
+                            subtitle = "Verify identity before turning off share authentication",
+                            allowGraceMs = 0L,
+                            forceEvenIfDisabled = true,
+                        ) {
+                            securityPrefs = securityPrefs.copy(requireAuthToShare = false)
+                            securityPrefs.save(this)
+                            shareQrRevealed = true
+                            updateShareCardUi()
+                            Toast.makeText(this, "Share authentication disabled", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        securityPrefs = securityPrefs.copy(requireAuthToShare = true)
+                        securityPrefs.save(this)
+                        updateShareCardUi()
+                        Toast.makeText(this, "Share authentication enabled", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ),
+            SheetAction(
+                icon = if (securityPrefs.lockAppOnOpen) "🛡️" else "📱",
+                title = "Lock App on Open",
+                subtitle = if (securityPrefs.lockAppOnOpen) {
+                    "ON ✓ (Requires unlock on app open / resume)"
+                } else if (!deviceSecure) {
+                    "Requires Android PIN, pattern, or biometric lock"
+                } else {
+                    "OFF — App opens directly (share actions remain protected)"
+                },
+                onClick = {
+                    if (securityPrefs.lockAppOnOpen) {
+                        requireShareAuth(
+                            title = "Disable App Lock?",
+                            subtitle = "Verify identity before disabling app open lock",
+                            allowGraceMs = 0L,
+                            forceEvenIfDisabled = true,
+                        ) {
+                            securityPrefs = securityPrefs.copy(lockAppOnOpen = false)
+                            securityPrefs.save(this)
+                            Toast.makeText(this, "App lock disabled", Toast.LENGTH_SHORT).show()
+                        }
+                    } else if (!deviceSecure) {
+                        Toast.makeText(this, "Set a screen lock in Android Settings first", Toast.LENGTH_LONG).show()
+                    } else {
+                        securityPrefs = securityPrefs.copy(lockAppOnOpen = true)
+                        securityPrefs.save(this)
+                        Toast.makeText(this, "Lock App on Open enabled", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ),
+            SheetAction(
+                icon = "⏱",
+                title = "Auto-Stop Phone Share (${ShareSecurityPrefs.autoStopLabel(securityPrefs.autoStopMinutes)})",
+                subtitle = "Automatically stops Phone Share after timer expires",
+                onClick = { showAutoStopPickerSheet() },
+            ),
+            SheetAction(
+                icon = if (securityPrefs.freshCodeEverySession) "🔁" else "📌",
+                title = "Fresh QR Code Every Share Session",
+                subtitle = if (securityPrefs.freshCodeEverySession) {
+                    "ON ✓ (New secret & QR on every Start — old QRs never work)"
+                } else {
+                    "OFF — Reuses saved phone QR until you tap 🔄 New QR"
+                },
+                onClick = {
+                    val next = !securityPrefs.freshCodeEverySession
+                    securityPrefs = securityPrefs.copy(freshCodeEverySession = next)
+                    securityPrefs.save(this)
+                    Toast.makeText(
+                        this,
+                        if (next) "Fresh QR every session enabled" else "Reusable phone QR enabled",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+            ),
+        )
+        FileViewUi.showActionBottomSheet(
+            context = this,
+            icon = "🔐",
+            title = "Share Security",
+            subtitle = if (deviceSecure) "Protected by Android Biometric / Screen Lock" else "No Android screen lock configured",
+            actions = actions,
+        )
     }
 
     private fun copyToClipboard(label: String, value: String) {
@@ -1903,8 +3122,92 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             .setPositiveButton("Copy Key") { _, _ ->
                 copyToClipboard("Device public key", devicePublicKeyHex)
             }
+            .setNeutralButton("🔄 Reset Key Pair") { _, _ ->
+                confirmResetDeviceKeyPair()
+            }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    private fun confirmResetDeviceKeyPair() {
+        AlertDialog.Builder(this)
+            .setTitle("Reset Device Key Pair?")
+            .setMessage("This disconnects active tunnels, stops Phone Share, and creates a brand-new identity keypair. Existing server approvals for your old key will stop working immediately.")
+            .setPositiveButton("Reset Key Pair") { _, _ ->
+                requireShareAuth(
+                    title = "Reset Device Key Pair",
+                    subtitle = "Verify identity to replace this device's identity key",
+                    allowGraceMs = 0L,
+                    forceEvenIfDisabled = securityPrefs.requireAuthToShare || securityPrefs.lockAppOnOpen,
+                ) {
+                thread {
+                    try {
+                        refreshRuntimeToken()
+                        val (code, json) = apiCall("POST", "/api/identity/reset", JSONObject().put("stopShare", true))
+                        runOnUiThread {
+                            if (code == 200 && json.optBoolean("ok")) {
+                                val nextPk = json.optString("publicKeyHex", "")
+                                if (nextPk.isNotBlank()) devicePublicKeyHex = nextPk
+                                isConnectedSession = false
+                                isSharingActive = false
+                                activeSharePairCode = ""
+                                activeShareQrBitmap = null
+                                connectedPairInput = ""
+                                stopSessionWatcher()
+                                stopShareWatcher()
+                                TransferManager.cancelAll(applicationContext)
+                                BeamService.setShareState(applicationContext, false, null)
+                                updateHomeLivePill()
+                                updateBottomNavUi()
+                                updateShareCardUi()
+                                showConnectPage()
+                                statusText.text = "New Device Key ready: ${devicePublicKeyHex.take(10)}…"
+                                Toast.makeText(this, "Device Key Pair reset!", Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(this, "Reset failed: ${json.optString("error", "HTTP $code")}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "Reset error: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun isBatteryOptIgnored(): Boolean {
+        return try {
+            val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        try {
+            val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) {
+                Toast.makeText(this, "Unrestricted background running is already enabled", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            suppressNextAppLock = true
+            startActivity(i)
+        } catch (_: Exception) {
+            try {
+                suppressNextAppLock = true
+                startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Open Android Battery settings for p2pbeam -> Unrestricted", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun fetchClientAuthError(): JSONObject? {
@@ -1921,7 +3224,17 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             val pk = json.optString("publicKeyHex", "")
             if (pk.isNotBlank()) {
                 devicePublicKeyHex = pk
-                runOnUiThread { updateConnectKeyChip() }
+            }
+            val tArr = json.optJSONArray("tunnels")
+            val isLan = tArr != null && tArr.length() > 0 &&
+                tArr.optJSONObject(0)?.optString("transport") == "lan-direct"
+            if (isLan != isLanDirectSession) {
+                isLanDirectSession = isLan
+                runOnUiThread {
+                    if (isConnectedSession && currentAuthError == null) {
+                        updateAccessBadge(currentAccessMode)
+                    }
+                }
             }
             json.optJSONObject("authError")
         } catch (_: Exception) {
@@ -2040,7 +3353,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     private fun showSessionPage(host: String, targetsSummary: String) {
         isConnectedSession = true
+        isLanDirectSession = false
         currentAuthError = null
+        lastShareGeneration = -1
+        lastShareLabel = ""
         currentEntries = emptyList()
         connectedHost = host
         connectedTargets = targetsSummary
@@ -2054,6 +3370,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         tabBar.visibility = View.VISIBLE
         quickBar.visibility = if (showQuickBar) View.VISIBLE else View.GONE
         btnQuickLogs.visibility = View.VISIBLE
+        btnQuickDisconnect.visibility = View.VISIBLE
         btnQuickDisconnect.text = "Disconnect"
         btnQuickDisconnect.background = FileViewUi.ripplePill("#991B1B", FileViewUi.dp(this, 8).toFloat())
         activeTab = FileTab.REMOTE
@@ -2062,32 +3379,42 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         updateAccessBadge("upload")
         applyTabVisibility()
         refreshDestinationStrip()
+        homeHeader.visibility = View.GONE
+        bottomNavBar.visibility = View.GONE
         connectPage.visibility = View.GONE
+        sharePage.visibility = View.GONE
         sessionPage.visibility = View.VISIBLE
+        updateSessionShareButton()
         startSessionWatcher()
         loadRemoteList("")
     }
 
     private fun openOfflineLocalManager() {
+        activeHomeTab = HomeTab.FILES
         isConnectedSession = false
+        stopSessionWatcher()
         searchQuery = ""
         toggleSearchBar(false)
-        btnBackOffline.visibility = View.VISIBLE
-        sessionHostText.text = "📁 Local"
+        btnBackOffline.visibility = View.GONE
+        sessionHostText.text = "📁 Files"
         sessionHostText.setTextColor(Color.parseColor("#60A5FA"))
-        sessionTargetsText.text = "Offline file & destination manager"
+        sessionTargetsText.text = "Device files & download destination"
         tabBar.visibility = View.GONE
         quickBar.visibility = if (showQuickBar) View.VISIBLE else View.GONE
         btnQuickLogs.visibility = View.GONE
-        btnQuickDisconnect.text = "← Back"
-        btnQuickDisconnect.background = FileViewUi.ripplePill("#24324D", FileViewUi.dp(this, 8).toFloat())
+        btnQuickDisconnect.visibility = View.GONE
+        if (::btnSessionShare.isInitialized) btnSessionShare.visibility = View.GONE
         safNavStack.clear()
         currentLocalLocation = LocalStorageManager.getActiveDestination(applicationContext)
         activeTab = FileTab.LOCAL
         applyTabVisibility()
         refreshDestinationStrip()
+        homeHeader.visibility = View.GONE
         connectPage.visibility = View.GONE
+        sharePage.visibility = View.GONE
         sessionPage.visibility = View.VISIBLE
+        bottomNavBar.visibility = View.VISIBLE
+        updateBottomNavUi()
         updateTransferUi(TransferManager.getJobsSnapshot(), TransferManager.getActiveJob())
         loadLocalList()
     }
@@ -2102,7 +3429,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         applyTabVisibility()
         refreshDestinationStrip()
         if (tab == FileTab.REMOTE) {
-            pathBreadcrumb.text = "/" + currentRemotePath
+            pathBreadcrumb.text = formatRemoteBreadcrumb(currentRemotePath)
             btnUpDir.visibility = if (currentRemotePath.isNotEmpty()) View.VISIBLE else View.GONE
             val declined = currentAuthError
             if (declined != null) {
@@ -2131,7 +3458,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         btnTabLocal.setTextColor(if (isLocal) Color.WHITE else Color.parseColor("#94A3B8"))
 
         btnZipDir.visibility = if (isLocal) View.GONE else View.VISIBLE
-        btnLocalActionChip.visibility = if (isLocal) View.VISIBLE else View.GONE
+        if (!isLocal) btnLocalActionChip.visibility = View.GONE
         if (isLocal) {
             bottomActionBar.visibility = View.GONE
             localActionBar.visibility = View.VISIBLE
@@ -2161,16 +3488,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             val cur = currentLocalLocation ?: activeDest
             val same = LocalStorageManager.isSameLocation(cur, activeDest)
             val chipRad = FileViewUi.dp(this, 10).toFloat()
-            btnLocalActionChip.visibility = View.VISIBLE
             if (same) {
                 pathBreadcrumb.text = "✓ ${cur.displayPath}"
                 pathBreadcrumb.setTextColor(Color.parseColor("#4ADE80"))
-                btnLocalActionChip.text = "⚙"
-                btnLocalActionChip.background = FileViewUi.ripplePill("#1E293B", chipRad)
-                btnLocalActionChip.setTextColor(Color.parseColor("#E8EEFC"))
+                btnLocalActionChip.visibility = View.GONE
             } else {
                 pathBreadcrumb.text = cur.displayPath
                 pathBreadcrumb.setTextColor(Color.parseColor("#E8EEFC"))
+                btnLocalActionChip.visibility = View.VISIBLE
                 btnLocalActionChip.text = "🎯 Target"
                 btnLocalActionChip.background = FileViewUi.ripplePill("#166534", chipRad)
                 btnLocalActionChip.setTextColor(Color.WHITE)
@@ -2276,7 +3601,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
             val primaryPair: Pair<String?, String> = when {
                 entry.isDir -> null to "#24324D"
-                canQuickUpload -> "↑" to "#2563EB"
+                canQuickUpload -> "Upload" to "#0EA5E9"
                 entry.isApk -> "Install" to "#16A34A"
                 else -> "Open" to "#24324D"
             }
@@ -2286,7 +3611,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 detailButtons.add("Open" to { openLocalDirectory(loc, entry) })
             } else {
                 if (canQuickUpload) {
-                    detailButtons.add("↑ Upload" to { uploadLocalEntryToRemote(entry) })
+                    detailButtons.add("Upload" to { uploadLocalEntryToRemote(entry) })
+                }
+                if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, entry.mimeType)) {
+                    detailButtons.add("👁️ Preview" to { openLocalPreview(entry) })
                 }
                 detailButtons.add(
                     if (entry.isApk) {
@@ -2310,12 +3638,15 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 detailSubline = entry.filePath ?: "${loc.displayPath}/${entry.name}",
                 primaryLabel = primaryPair.first,
                 primaryBgHex = primaryPair.second,
+                primaryIconResId = if (!entry.isDir && canQuickUpload) R.drawable.ic_upload_tray else null,
                 showMoreButton = true,
                 thumbKey = thumbKey,
                 thumbLoader = thumbLoader,
                 onTap = {
                     if (entry.isDir) {
                         openLocalDirectory(loc, entry)
+                    } else if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, entry.mimeType)) {
+                        openLocalPreview(entry)
                     } else {
                         showLocalEntryActions(entry)
                     }
@@ -2385,6 +3716,18 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     ),
                 )
             } else {
+                if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, entry.mimeType)) {
+                    actions.add(
+                        SheetAction(
+                            icon = "👁️",
+                            title = "Preview",
+                            subtitle = "View inside p2pbeam",
+                            accentHex = "#0F172A",
+                            strokeHex = "#38BDF8",
+                            onClick = { openLocalPreview(entry) },
+                        ),
+                    )
+                }
                 actions.add(
                     SheetAction(
                         icon = "📄",
@@ -2399,10 +3742,12 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 actions.add(
                     SheetAction(
                         icon = "↑",
+                        iconResId = R.drawable.ic_upload_tray,
+                        iconBgHex = "#0EA5E9",
                         title = "Upload to Remote",
                         subtitle = "Queue upload to $remoteLabel",
-                        accentHex = "#172554",
-                        strokeHex = "#2563EB",
+                        accentHex = "#0C2340",
+                        strokeHex = "#0EA5E9",
                         onClick = { uploadLocalEntryToRemote(entry) },
                     ),
                 )
@@ -2467,6 +3812,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
+            suppressNextAppLock = true
             startActivity(viewIntent)
         } catch (_: Exception) {
             Toast.makeText(this, "No app installed to open ${entry.name}", Toast.LENGTH_SHORT).show()
@@ -2486,6 +3832,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
+            suppressNextAppLock = true
             startActivity(Intent.createChooser(shareIntent, "Share ${entry.name}"))
         } catch (_: Exception) {
             Toast.makeText(this, "No app available to share this file", Toast.LENGTH_SHORT).show()
@@ -2626,61 +3973,83 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         val dest = LocalStorageManager.getActiveDestination(applicationContext)
         val hasAllFiles = LocalStorageManager.hasAllFilesPermission(applicationContext)
         val actions = mutableListOf<SheetAction>()
+        val volumes = LocalStorageManager.listStorageVolumes(this)
+        val activeViewLoc = currentLocalLocation ?: dest
+        val activeViewPath = activeViewLoc.fileDir?.absolutePath?.trimEnd('/')
 
-        actions.add(
-            SheetAction(
-                icon = "📂",
-                title = "Pick Custom Folder (SAF)",
-                subtitle = "Choose any folder or SD card via system picker",
-                isSelected = (dest.backend == LocalBackend.SAF_TREE),
-                onClick = { openTreeLauncher.launch(null) },
-            ),
-        )
-
-        if (!hasAllFiles) {
+        if (hasAllFiles) {
+            volumes.forEach { vol ->
+                val icon = if (vol.isPrimary) "📱" else "💾"
+                val freeStr = if (vol.freeBytes > 0L) " · ${TransferManager.fmtBytes(vol.freeBytes)} free" else ""
+                val volPath = vol.rootDir.absolutePath.trimEnd('/')
+                val isCurVol = activeViewLoc.backend == LocalBackend.ALL_FILES &&
+                    activeViewPath != null &&
+                    (activeViewPath == volPath || activeViewPath.startsWith("$volPath/"))
+                actions.add(
+                    SheetAction(
+                        icon = icon,
+                        title = vol.label,
+                        subtitle = "${vol.rootDir.absolutePath}$freeStr",
+                        isSelected = isCurVol,
+                        onClick = {
+                            safNavStack.clear()
+                            currentLocalLocation = LocalLocation(
+                                backend = LocalBackend.ALL_FILES,
+                                displayPath = LocalStorageManager.formatAllFilesDisplayPath(vol.rootDir),
+                                fileDir = vol.rootDir,
+                            )
+                            if (activeTab != FileTab.LOCAL) {
+                                switchTab(FileTab.LOCAL)
+                            } else {
+                                loadLocalList()
+                            }
+                        },
+                    ),
+                )
+            }
+        } else {
             actions.add(
                 SheetAction(
                     icon = "🔓",
                     title = "Enable Full Storage Access",
-                    subtitle = "Browse & manage all folders in Internal Storage",
+                    subtitle = "Unlock 1-tap Internal Storage & SD Card switching + sharing",
+                    accentHex = "#3A260C",
+                    strokeHex = "#92400E",
+                    titleColorHex = "#FDE68A",
                     onClick = { requestAllFilesPermission() },
                 ),
             )
-        } else {
-            actions.add(
-                SheetAction(
-                    icon = "📱",
-                    title = "Browse Internal Storage Root",
-                    subtitle = "Jump to /storage/emulated/0",
-                    isSelected = (dest.backend == LocalBackend.ALL_FILES && activeTab == FileTab.LOCAL &&
-                        currentLocalLocation?.fileDir?.absolutePath == LocalStorageManager.storageRootDir().absolutePath),
-                    onClick = {
-                        safNavStack.clear()
-                        val root = LocalStorageManager.storageRootDir()
-                        currentLocalLocation = LocalLocation(
-                            backend = LocalBackend.ALL_FILES,
-                            displayPath = "Internal Storage/",
-                            fileDir = root,
-                        )
-                        if (activeTab != FileTab.LOCAL) {
-                            switchTab(FileTab.LOCAL)
-                        } else {
-                            loadLocalList()
-                        }
-                    },
-                ),
-            )
         }
+
+        val isSafViewSelected = activeViewLoc.backend == LocalBackend.SAF_TREE
+        actions.add(
+            SheetAction(
+                icon = "📂",
+                title = "Pick Custom Folder (SAF)",
+                subtitle = when {
+                    isSafViewSelected -> "Active: ${activeViewLoc.displayPath} · Press Back to cancel picker"
+                    hasAllFiles -> "Android system picker (press Back to cancel · fallback only)"
+                    else -> "Android system picker (press Back to cancel)"
+                },
+                isSelected = isSafViewSelected,
+                onClick = { suppressNextAppLock = true; openTreeLauncher.launch(null) },
+            ),
+        )
 
         val curLoc = currentLocalLocation
         if (activeTab == FileTab.LOCAL && curLoc != null &&
             !LocalStorageManager.isSameLocation(curLoc, dest)
         ) {
+            val targetSub = if (dest.backend == LocalBackend.SAF_TREE && curLoc.backend == LocalBackend.ALL_FILES) {
+                "Save future downloads into ${curLoc.displayPath} (exits SAF)"
+            } else {
+                "Save future downloads into ${curLoc.displayPath}"
+            }
             actions.add(
                 SheetAction(
                     icon = "🎯",
                     title = "Set Current Folder as Target",
-                    subtitle = "Save future downloads into ${curLoc.displayPath}",
+                    subtitle = targetSub,
                     accentHex = "#0F291E",
                     strokeHex = "#166534",
                     onClick = { setCurrentLocalAsTarget() },
@@ -2688,21 +4057,46 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             )
         }
 
-        actions.add(
-            SheetAction(
-                icon = "↺",
-                title = "Reset to Download/p2pbeam",
-                subtitle = "Restore default download destination",
-                onClick = {
-                    LocalStorageManager.resetToDefaultDestination(applicationContext)
-                    safNavStack.clear()
-                    currentLocalLocation = LocalStorageManager.getActiveDestination(applicationContext)
-                    refreshDestinationStrip()
-                    if (activeTab == FileTab.LOCAL) loadLocalList()
-                    Toast.makeText(this, "Reset to Download/p2pbeam", Toast.LENGTH_SHORT).show()
-                },
-            ),
-        )
+        if (dest.backend == LocalBackend.SAF_TREE) {
+            actions.add(
+                SheetAction(
+                    icon = "✕",
+                    title = "Exit SAF Mode",
+                    subtitle = if (hasAllFiles) {
+                        "Switch target back to Download/p2pbeam (Full Access)"
+                    } else {
+                        "Switch target back to Download/p2pbeam (Standard)"
+                    },
+                    accentHex = "#2A1F10",
+                    strokeHex = "#92400E",
+                    titleColorHex = "#FDE68A",
+                    onClick = {
+                        LocalStorageManager.resetToDefaultDestination(applicationContext)
+                        safNavStack.clear()
+                        currentLocalLocation = LocalStorageManager.getActiveDestination(applicationContext)
+                        refreshDestinationStrip()
+                        if (activeTab == FileTab.LOCAL) loadLocalList()
+                        Toast.makeText(this, "Exited SAF mode — using Download/p2pbeam", Toast.LENGTH_SHORT).show()
+                    },
+                ),
+            )
+        } else {
+            actions.add(
+                SheetAction(
+                    icon = "↺",
+                    title = "Reset to Download/p2pbeam",
+                    subtitle = "Restore default download destination",
+                    onClick = {
+                        LocalStorageManager.resetToDefaultDestination(applicationContext)
+                        safNavStack.clear()
+                        currentLocalLocation = LocalStorageManager.getActiveDestination(applicationContext)
+                        refreshDestinationStrip()
+                        if (activeTab == FileTab.LOCAL) loadLocalList()
+                        Toast.makeText(this, "Reset to Download/p2pbeam", Toast.LENGTH_SHORT).show()
+                    },
+                ),
+            )
+        }
 
         FileViewUi.showActionBottomSheet(
             context = this,
@@ -2720,9 +4114,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
                         data = Uri.parse("package:$packageName")
                     }
+                    suppressNextAppLock = true
                     allFilesSettingsLauncher.launch(intent)
                 } catch (_: Exception) {
                     try {
+                        suppressNextAppLock = true
                         allFilesSettingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                     } catch (_: Exception) {
                         Toast.makeText(this, "Cannot open storage permission settings", Toast.LENGTH_LONG).show()
@@ -2737,6 +4133,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ).show()
             }
             else -> {
+                suppressNextAppLock = true
                 legacyStoragePermLauncher.launch(
                     arrayOf(
                         Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -2791,11 +4188,31 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         fileListContainer.addView(card)
     }
 
+    private fun formatRemoteBreadcrumb(relPath: String): String {
+        val clean = relPath.trim('/')
+        return if (lastShareLabel.isNotBlank()) {
+            if (clean.isNotEmpty()) "$lastShareLabel/$clean" else "$lastShareLabel/"
+        } else {
+            "/$clean"
+        }
+    }
+
+    private fun isDeadStreamError(err: Throwable?): Boolean {
+        val msg = (err?.message.orEmpty() + " " + err?.javaClass?.simpleName.orEmpty()).lowercase(Locale.US)
+        return msg.contains("unexpected end of stream") ||
+            msg.contains("eof") ||
+            msg.contains("connection reset") ||
+            msg.contains("broken pipe") ||
+            msg.contains("socket closed") ||
+            msg.contains("failed to connect") ||
+            msg.contains("econnrefused")
+    }
+
     private fun loadRemoteList(path: String) {
         currentRemotePath = path.trim('/')
         runOnUiThread {
             if (activeTab == FileTab.REMOTE) {
-                pathBreadcrumb.text = "/" + currentRemotePath
+                pathBreadcrumb.text = formatRemoteBreadcrumb(currentRemotePath)
                 btnUpDir.visibility = if (currentRemotePath.isNotEmpty()) View.VISIBLE else View.GONE
                 if (TransferManager.getActiveCount() == 0) {
                     sessionStatusText.text = "Loading /${currentRemotePath}..."
@@ -2815,6 +4232,13 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         setRequestProperty("Connection", "close")
                     }
                     val code = conn.responseCode
+                    if (code == 404 && currentRemotePath.isNotEmpty()) {
+                        runOnUiThread {
+                            Toast.makeText(this, "🔄 Folder changed — jumped to new root", Toast.LENGTH_SHORT).show()
+                            loadRemoteList("")
+                        }
+                        return@thread
+                    }
                     val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                     val body = stream?.bufferedReader()?.readText().orEmpty()
                     val json = JSONObject(body)
@@ -2825,6 +4249,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         "accessMode",
                         if (json.optBoolean("inboxEnabled", false)) "upload" else "readonly"
                     )
+                    val shareGen = json.optInt("shareGeneration", 0)
+                    val shareLbl = json.optString("shareLabel", "")
                     val arr = json.optJSONArray("entries") ?: JSONArray()
                     val parsed = mutableListOf<RemoteEntry>()
                     for (i in 0 until arr.length()) {
@@ -2840,6 +4266,17 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         )
                     }
                     runOnUiThread {
+                        val prevGen = lastShareGeneration
+                        if (shareGen > 0) lastShareGeneration = shareGen
+                        if (shareLbl.isNotBlank()) lastShareLabel = shareLbl
+                        if (prevGen > 0 && shareGen > 0 && prevGen != shareGen) {
+                            val shown = if (lastShareLabel.isNotBlank()) lastShareLabel else "/"
+                            Toast.makeText(this, "🔄 Peer switched folder to $shown (${mode.uppercase(Locale.US)})", Toast.LENGTH_SHORT).show()
+                            if (currentRemotePath.isNotEmpty()) {
+                                loadRemoteList("")
+                                return@runOnUiThread
+                            }
+                        }
                         currentAuthError = null
                         currentEntries = parsed
                         currentAccessMode = mode
@@ -2849,6 +4286,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                             startSessionWatcher()
                         }
                         if (activeTab == FileTab.REMOTE) {
+                            pathBreadcrumb.text = formatRemoteBreadcrumb(currentRemotePath)
                             updateAccessBadge(mode)
                             renderRemoteEntries()
                             if (TransferManager.getActiveCount() == 0) {
@@ -2869,7 +4307,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         runOnUiThread { handleAuthDeclined(ae) }
                         return@thread
                     }
-                    Thread.sleep(500L * (attempt + 1))
+                    if (attempt >= 1 && isDeadStreamError(e)) break
+                    Thread.sleep(450L * (attempt + 1))
                 }
             }
             val finalAe = fetchClientAuthError()
@@ -2879,17 +4318,78 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 return@thread
             }
             val errMsg = lastErr?.message ?: "Connection failed"
+            val dead = isDeadStreamError(lastErr)
             TransferManager.appendClientLog(applicationContext, "List error ($currentRemotePath): $errMsg")
             runOnUiThread {
                 if (activeTab == FileTab.REMOTE) {
-                    sessionStatusText.text = "Load error: $errMsg"
+                    val d = { v: Int -> FileViewUi.dp(this, v) }
+                    sessionStatusText.text = if (dead) "Connection lost — scan new QR or retry" else "Load error: $errMsg"
                     fileListContainer.removeAllViews()
-                    fileListContainer.addView(TextView(this).apply {
-                        text = "Failed to load folder: $errMsg\n\nTap Refresh to retry."
-                        textSize = 14f
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = cardBg("#1A1320", "#7F1D1D")
+                        setPadding(d(18), d(18), d(18), d(18))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = d(8) }
+                    }
+                    card.addView(TextView(this).apply {
+                        text = if (dead) "⚠️ Connection Lost" else "⚠️ Unable to Load Folder"
+                        textSize = 17f
+                        setTypeface(null, Typeface.BOLD)
                         setTextColor(Color.parseColor("#FCA5A5"))
-                        setPadding(16, 24, 16, 24)
                     })
+                    card.addView(TextView(this).apply {
+                        text = if (dead) {
+                            "The sender may have stopped sharing, generated a new QR code, or lost connection."
+                        } else {
+                            "Could not load folder from peer."
+                        }
+                        textSize = 13.5f
+                        setTextColor(Color.parseColor("#E8EEFC"))
+                        setPadding(0, d(8), 0, d(6))
+                    })
+                    card.addView(TextView(this).apply {
+                        text = errMsg
+                        textSize = 11.5f
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        setPadding(0, 0, 0, d(14))
+                    })
+                    card.addView(Button(this).apply {
+                        text = "📷 Scan New QR"
+                        isAllCaps = false
+                        setTextColor(Color.WHITE)
+                        background = FileViewUi.ripplePill("#2563EB", d(10).toFloat())
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = d(8) }
+                        setOnClickListener { ensureCameraAndScan() }
+                    })
+                    card.addView(Button(this).apply {
+                        text = "↻ Retry"
+                        isAllCaps = false
+                        setTextColor(Color.parseColor("#E8EEFC"))
+                        background = FileViewUi.ripplePill("#24324D", d(10).toFloat())
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = d(8) }
+                        setOnClickListener { loadRemoteList(currentRemotePath) }
+                    })
+                    card.addView(Button(this).apply {
+                        text = "🔌 Disconnect"
+                        isAllCaps = false
+                        setTextColor(Color.parseColor("#FCA5A5"))
+                        background = FileViewUi.ripplePill("#7F1D1D", d(10).toFloat())
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
+                        setOnClickListener { disconnectTunnel() }
+                    })
+                    fileListContainer.addView(card)
                 }
             }
         }
@@ -2930,9 +4430,9 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             val detailButtons = mutableListOf<Pair<String, () -> Unit>>()
             if (isDir) {
                 detailButtons.add("Open" to { openRemoteDirectory(rel) })
-                detailButtons.add("🗜️ .zip" to { queueDownload(downloadUrl) })
+                detailButtons.add(".zip" to { queueDownload(downloadUrl) })
             } else {
-                detailButtons.add("↓ Download" to { queueDownload(downloadUrl) })
+                detailButtons.add("Download" to { queueDownload(downloadUrl) })
             }
             detailButtons.add("Actions ▾" to { showEntryActions(entry) })
 
@@ -2945,12 +4445,16 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 icon = iconForEntry(entry),
                 typeLabel = typeLabelFor(entry.name, isDir, entry.isApk),
                 detailSubline = "Remote: /$rel",
-                primaryLabel = if (isDir) ".zip" else "↓",
-                primaryBgHex = if (isDir) "#24324D" else "#2563EB",
+                primaryLabel = if (isDir) ".zip" else "Download",
+                primaryBgHex = if (isDir) "#15803D" else "#16A34A",
+                primaryIconResId = R.drawable.ic_download_tray,
+                primaryShowTextWithIcon = isDir,
                 showMoreButton = true,
                 onTap = {
                     if (isDir) {
                         openRemoteDirectory(rel)
+                    } else if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, "")) {
+                        openRemotePreview(rel, entry)
                     } else {
                         showEntryActions(entry)
                     }
@@ -2982,14 +4486,28 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             actions.add(
                 SheetAction(
                     icon = "🗜️",
+                    iconResId = R.drawable.ic_download_tray,
+                    iconBgHex = "#10B981",
                     title = "Download as .zip",
                     subtitle = "Archive and queue download to device",
-                    accentHex = "#172554",
-                    strokeHex = "#2563EB",
+                    accentHex = "#0B291E",
+                    strokeHex = "#10B981",
                     onClick = { queueDownload("$fileShareUrl/api/download-zip?path=" + Uri.encode(rel)) },
                 ),
             )
         } else {
+            if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, "")) {
+                actions.add(
+                    SheetAction(
+                        icon = "👁️",
+                        title = "Preview",
+                        subtitle = "View before saving to device",
+                        accentHex = "#0F172A",
+                        strokeHex = "#38BDF8",
+                        onClick = { openRemotePreview(rel, entry) },
+                    ),
+                )
+            }
             val dlSubtitle = if (entry.isApk) {
                 "Queue download & prompt SHA-256 install check"
             } else {
@@ -2998,10 +4516,12 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             actions.add(
                 SheetAction(
                     icon = "↓",
+                    iconResId = R.drawable.ic_download_tray,
+                    iconBgHex = "#10B981",
                     title = "Download File",
                     subtitle = dlSubtitle,
-                    accentHex = "#172554",
-                    strokeHex = "#2563EB",
+                    accentHex = "#0B291E",
+                    strokeHex = "#10B981",
                     onClick = { queueDownload("$fileShareUrl/api/download?path=" + Uri.encode(rel)) },
                 ),
             )
@@ -3041,6 +4561,38 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             title = entry.name,
             subtitle = subtitle,
             actions = actions,
+        )
+    }
+
+    private fun openRemotePreview(relPath: String, entry: RemoteEntry) {
+        val downloadUrl = "$fileShareUrl/api/download?path=" + Uri.encode(relPath)
+        val davSegs = relPath.split('/').filter { it.isNotEmpty() }.joinToString("/") { Uri.encode(it) }
+        val streamUrl = "$fileShareUrl/dav/$davSegs"
+        FilePreviewUi.openPreview(
+            context = this,
+            source = PreviewSource.Remote(
+                displayName = entry.name,
+                fileSize = entry.size,
+                mimeType = "",
+                relPath = relPath,
+                downloadUrl = downloadUrl,
+                streamUrl = streamUrl,
+                mtimeMs = entry.mtimeMs,
+            ),
+            callbacks = PreviewCallbacks(
+                onSaveRemoteToDevice = { onFinished ->
+                    queueDownload(downloadUrl)
+                    Toast.makeText(this, "Queued ${entry.name} for download", Toast.LENGTH_SHORT).show()
+                    onFinished(null)
+                },
+            ),
+        )
+    }
+
+    private fun openLocalPreview(entry: LocalEntry) {
+        FilePreviewUi.openPreview(
+            context = this,
+            source = PreviewSource.Local(entry = entry),
         )
     }
 
@@ -3189,11 +4741,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     // === Tunnel Console API ===
 
-    private fun apiCall(method: String, path: String, body: JSONObject? = null, token: String? = authToken): Pair<Int, JSONObject> {
+    private fun apiCall(method: String, path: String, body: JSONObject? = null, token: String? = authToken, readTimeoutMs: Int = 15000): Pair<Int, JSONObject> {
         val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 5000
-            readTimeout = 15000
+            readTimeout = readTimeoutMs
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Connection", "close")
             if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
@@ -3255,10 +4807,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         val pk = json.optString("publicKeyHex", "")
                         if (pk.isNotBlank()) {
                             devicePublicKeyHex = pk
-                            updateConnectKeyChip()
                         }
                         val state = json.optString("state", "idle")
                         val ae = json.optJSONObject("authError")
+                        val shareActive = json.optBoolean("shareActive", false)
                         pinRow.visibility = View.GONE
                         if (state == "declined" && ae != null) {
                             statusText.text = "⛔ ${ae.optString("title", "Access Declined")}: ${ae.optString("message", "")}"
@@ -3268,6 +4820,19 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         } else {
                             statusText.text = "Ready. Tap a saved device or scan QR code."
                         }
+                        if (shareActive) {
+                            refreshShareStatus(silent = true)
+                        } else if (isSharingActive) {
+                            isSharingActive = false
+                            shareQrRevealed = false
+                            activeShareExpiresAtMs = 0L
+                            activeSharePairCode = ""
+                            activeShareQrBitmap = null
+                            BeamService.setShareState(applicationContext, false, null)
+                        }
+                        updateHomeLivePill()
+                        updateBottomNavUi()
+                        updateShareCardUi()
                     } else if (code == 401) {
                         pinRow.visibility = View.VISIBLE
                         statusText.text = "External client detected: enter 6-digit PIN."
@@ -3317,6 +4882,883 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         return authToken
     }
 
+    // === Phone P2P Share Mode (Android -> Android / PC) ===
+
+    private fun isPrivateLanIpv4Address(addr: Inet4Address): Boolean {
+        if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress) return false
+        val b = addr.address
+        if (b.size != 4) return false
+        val a = b[0].toInt() and 0xFF
+        val c = b[1].toInt() and 0xFF
+        return a == 10 ||
+            (a == 172 && c in 16..31) ||
+            (a == 192 && c == 168) ||
+            (a == 100 && c in 64..127)
+    }
+
+    private fun getDeviceLanIpv4s(): JSONArray {
+        val out = LinkedHashSet<String>()
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val net = cm?.activeNetwork
+            val lp = if (net != null) cm.getLinkProperties(net) else null
+            lp?.linkAddresses?.forEach { la ->
+                val a = la.address
+                if (a is Inet4Address && isPrivateLanIpv4Address(a)) {
+                    a.hostAddress?.let { out.add(it) }
+                }
+            }
+        } catch (_: Exception) {}
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val a = addrs.nextElement()
+                    if (a is Inet4Address && isPrivateLanIpv4Address(a)) {
+                        a.hostAddress?.let { out.add(it) }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return JSONArray().apply {
+            out.take(12).forEach { put(it) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveDefaultShareDir(): String {
+        if (LocalStorageManager.hasAllFilesPermission(this)) {
+            val defDir = LocalStorageManager.defaultAllFilesDir().apply { mkdirs() }
+            if (defDir.isDirectory) return defDir.absolutePath
+            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (dl.isDirectory) return dl.absolutePath
+        }
+        val appExt = getExternalFilesDir(null)?.apply { mkdirs() }
+        if (appExt != null && appExt.isDirectory) return appExt.absolutePath
+        return File(filesDir, "shared").apply { mkdirs() }.absolutePath
+    }
+
+    private fun needsFullStorageAccessForDir(dirPath: String): Boolean {
+        if (LocalStorageManager.hasAllFilesPermission(this)) return false
+        val clean = dirPath.trimEnd('/')
+        val ownExtDirs = getExternalFilesDirs(null).orEmpty().mapNotNull { it?.absolutePath?.trimEnd('/') }
+        if (ownExtDirs.any { clean == it || clean.startsWith("$it/") }) return false
+        val appInternal = filesDir.absolutePath.trimEnd('/')
+        if (clean == appInternal || clean.startsWith("$appInternal/")) return false
+        val root = LocalStorageManager.storageRootDir().absolutePath.trimEnd('/')
+        return clean == root || clean.startsWith("$root/") || clean.startsWith("/storage/")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isSensitiveShareDir(path: String): Boolean {
+        val clean = path.trimEnd('/')
+        val root = LocalStorageManager.storageRootDir().absolutePath.trimEnd('/')
+        val dcim = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM).absolutePath.trimEnd('/')
+        val dcimCam = "$dcim/Camera"
+        val isRemovableRoot = Regex("^/storage/[^/]+$").matches(clean) &&
+            !clean.equals("/storage/emulated", ignoreCase = true) &&
+            !clean.equals("/storage/self", ignoreCase = true)
+        return clean == root || isRemovableRoot || clean == dcim || clean == dcimCam
+    }
+
+    private fun confirmFullModeAndApply(path: String, onConfirm: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("Enable Full Access?")
+            .setMessage("Full mode allows connected peers to rename or permanently delete files inside:\n${formatShareShortLabel(path)}\n($path)\n\nContinue?")
+            .setPositiveButton("Enable Full") { _, _ -> onConfirm() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun formatShareShortLabel(path: String): String {
+        if (path.isBlank()) return "Select folder"
+        val clean = path.trimEnd('/')
+        val display = LocalStorageManager.formatAllFilesDisplayPath(File(clean)).trimEnd('/')
+        val icon = when {
+            display == "SD Card" || display.startsWith("SD Card/") || display.startsWith("SD Card (") -> "💾"
+            display.contains("DCIM/Camera") -> "📷"
+            display.contains("DCIM") || display.contains("Pictures") -> "🖼️"
+            display.contains("Download") -> "📥"
+            display == "Internal Storage" -> "📱"
+            else -> "📁"
+        }
+        val pretty = if (display == "Internal Storage") "Internal Storage (/)" else display
+        return "$icon $pretty"
+    }
+
+    private fun updateShareCardUi() {
+        if (!::shareFolderText.isInitialized) return
+        val d = { v: Int -> FileViewUi.dp(this, v) }
+        btnShareGrantAccess.visibility = if (LocalStorageManager.hasAllFilesPermission(this)) View.GONE else View.VISIBLE
+        shareFolderText.text = formatShareShortLabel(selectedShareDir)
+
+        fun styleModeChip(tv: TextView, active: Boolean) {
+            tv.background = FileViewUi.ripplePill(if (active) "#2563EB" else "#1E293B", d(9).toFloat())
+            tv.setTextColor(if (active) Color.WHITE else Color.parseColor("#94A3B8"))
+        }
+        styleModeChip(btnShareModeRo, selectedShareMode == "readonly")
+        styleModeChip(btnShareModeUp, selectedShareMode == "upload")
+        styleModeChip(btnShareModeFull, selectedShareMode == "full")
+
+        if (::btnTtl15.isInitialized) {
+            styleModeChip(btnTtl15, securityPrefs.autoStopMinutes == 15)
+            styleModeChip(btnTtl30, securityPrefs.autoStopMinutes == 30)
+            styleModeChip(btnTtl60, securityPrefs.autoStopMinutes == 60)
+            styleModeChip(btnTtlOff, securityPrefs.autoStopMinutes == 0)
+        }
+
+        if (::sharePcHintTv.isInitialized) {
+            sharePcHintTv.text = if (isConnectedSession && allowPcAirDrive) {
+                "Connected to $connectedHost: Server Console → Live Clients → 🌐 Web View / 💿 Map Drive"
+            } else {
+                "PC Air-Drive: paste code in Client Console (Map Drive) or p2pbeam mount <code> Z:"
+            }
+        }
+        updateSessionShareButton()
+        if (::chkAllowPcAirDrive.isInitialized && chkAllowPcAirDrive.isChecked != allowPcAirDrive) {
+            ignorePcAirDriveCheckChange = true
+            chkAllowPcAirDrive.isChecked = allowPcAirDrive
+            ignorePcAirDriveCheckChange = false
+        }
+        if (isSharingActive) {
+            val rem = AuthGuardUi.formatRemainingTime(activeShareExpiresAtMs)
+            shareStatusPill.text = if (rem.isNotBlank()) {
+                "LIVE • ${activeShareMode.uppercase(Locale.US)} • $rem"
+            } else {
+                "LIVE • ${activeShareMode.uppercase(Locale.US)}"
+            }
+            shareStatusPill.setTextColor(Color.parseColor("#86EFAC"))
+            shareStatusPill.background = pillBg("#166534")
+            shareActiveBox.visibility = View.VISIBLE
+            val showQr = !securityPrefs.requireAuthToShare || shareQrRevealed
+            shareQrLockedCover.visibility = if (showQr) View.GONE else View.VISIBLE
+            shareQrCard.visibility = if (showQr) View.VISIBLE else View.GONE
+            shareQrHint.visibility = if (showQr) View.VISIBLE else View.GONE
+            shareCodeText.visibility = if (showQr) View.VISIBLE else View.GONE
+            if (activeShareQrBitmap != null) {
+                shareQrImage.setImageBitmap(activeShareQrBitmap)
+            }
+            shareCodeText.text = activeSharePairCode
+            val remTag = if (rem.isNotBlank()) " · ⏱ $rem" else ""
+            val baseStat = if (activeShareTransferCount > 0) {
+                val tail = if (activeShareLastTransfer.isNotBlank()) " · $activeShareLastTransfer" else ""
+                "Live ($activeShareMode) · $activeShareTransferCount transfer(s)$tail$remTag"
+            } else {
+                "Waiting for peer… (${formatShareShortLabel(activeShareDir)})$remTag"
+            }
+            shareStatsText.text = baseStat
+            val configDiffers = activeShareDir != selectedShareDir || activeShareMode != selectedShareMode
+            btnStartPhoneShare.visibility = if (configDiffers) View.VISIBLE else View.GONE
+            btnStartPhoneShare.text = "↻ Update Active Share"
+        } else {
+            shareStatusPill.text = "OFF"
+            shareStatusPill.setTextColor(Color.parseColor("#94A3B8"))
+            shareStatusPill.background = pillBg("#1E293B")
+            shareActiveBox.visibility = View.GONE
+            btnStartPhoneShare.visibility = View.VISIBLE
+            btnStartPhoneShare.text = "📡 Start Sharing (Show QR)"
+        }
+    }
+
+    private fun renderQrBitmap(qrRows: JSONArray?, sizePx: Int = 560): Bitmap? {
+        if (qrRows == null || qrRows.length() == 0) return null
+        val n = qrRows.length()
+        val margin = 2
+        val total = n + margin * 2
+        val scale = maxOf(2, sizePx / total)
+        val dim = total * scale
+        val bmp = Bitmap.createBitmap(dim, dim, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.FILL
+            isAntiAlias = false
+        }
+        for (y in 0 until n) {
+            val row = qrRows.optString(y, "")
+            val len = minOf(n, row.length)
+            for (x in 0 until len) {
+                if (row[x] == '1') {
+                    val left = ((x + margin) * scale).toFloat()
+                    val top = ((y + margin) * scale).toFloat()
+                    canvas.drawRect(left, top, left + scale, top + scale, paint)
+                }
+            }
+        }
+        return bmp
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showShareFolderPickerSheet(
+        onPickedOverride: ((File) -> Unit)? = null,
+        initialSelectedPath: String? = null,
+    ) {
+        val defBeam = LocalStorageManager.defaultAllFilesDir()
+        val root = LocalStorageManager.storageRootDir()
+        val dcim = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
+        val dcimCam = File(dcim, "Camera")
+        val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val pics = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+        val actions = mutableListOf<SheetAction>()
+        val highlightPath = (initialSelectedPath ?: selectedShareDir).trimEnd('/')
+
+        fun applySelectedFolder(dir: File) {
+            if (!dir.exists()) dir.mkdirs()
+            if (onPickedOverride != null) {
+                onPickedOverride(dir)
+                return
+            }
+            val commit = {
+                selectedShareDir = dir.absolutePath
+                getSharedPreferences("p2pbeam", MODE_PRIVATE).edit().putString("share_dir", selectedShareDir).apply()
+                updateShareCardUi()
+                if (isSharingActive) {
+                    updateActivePhoneShare(selectedShareDir, selectedShareMode, openQrDialog = false)
+                }
+            }
+            if (isSharingActive && dir.absolutePath != activeShareDir) {
+                requireShareAuth(
+                    title = "Change Shared Folder",
+                    subtitle = "Verify identity to share ${formatShareShortLabel(dir.absolutePath)}",
+                ) { commit() }
+            } else {
+                commit()
+            }
+        }
+
+        val seenDirs = mutableSetOf<String>()
+
+        fun addPreset(icon: String, title: String, dir: File) {
+            val clean = dir.absolutePath.trimEnd('/')
+            if (!seenDirs.add(clean)) return
+            actions.add(
+                SheetAction(
+                    icon = icon,
+                    title = title,
+                    subtitle = dir.absolutePath,
+                    isSelected = (highlightPath == clean),
+                    onClick = {
+                        if (onPickedOverride == null && isSharingActive && selectedShareMode == "full" && isSensitiveShareDir(dir.absolutePath)) {
+                            confirmFullModeAndApply(dir.absolutePath) { applySelectedFolder(dir) }
+                        } else {
+                            applySelectedFolder(dir)
+                        }
+                    },
+                ),
+            )
+        }
+
+        if (!LocalStorageManager.hasAllFilesPermission(this)) {
+            actions.add(
+                SheetAction(
+                    icon = "🔓",
+                    title = "Grant Full Storage Access",
+                    subtitle = "Recommended to share Camera photos, Downloads, or SD Card folders",
+                    accentHex = "#3A260C",
+                    strokeHex = "#92400E",
+                    titleColorHex = "#FDE68A",
+                    onClick = { requestAllFilesPermission() },
+                ),
+            )
+        }
+
+        val extVolumes = LocalStorageManager.listStorageVolumes(this).filter { !it.isPrimary }
+        val standardPaths = buildSet {
+            extVolumes.forEach { vol ->
+                add(vol.rootDir.absolutePath.trimEnd('/'))
+                add(File(vol.rootDir, "DCIM").absolutePath.trimEnd('/'))
+                add(File(vol.rootDir, "Download").absolutePath.trimEnd('/'))
+            }
+            add(defBeam.absolutePath.trimEnd('/'))
+            add(dcimCam.absolutePath.trimEnd('/'))
+            add(dcim.absolutePath.trimEnd('/'))
+            add(dl.absolutePath.trimEnd('/'))
+            add(pics.absolutePath.trimEnd('/'))
+            add(root.absolutePath.trimEnd('/'))
+        }
+
+        val curLocalDir = LocalStorageManager.resolveRealDirForLocation(this, currentLocalLocation)
+        if (curLocalDir != null && curLocalDir.isDirectory && curLocalDir.absolutePath.trimEnd('/') !in standardPaths) {
+            addPreset("📁", "Current Local Folder", curLocalDir)
+        }
+
+        extVolumes.forEach { vol ->
+            addPreset("💾", vol.label, vol.rootDir)
+            val sdDcim = File(vol.rootDir, "DCIM")
+            if (sdDcim.isDirectory) addPreset("🖼️", "${vol.label} / DCIM", sdDcim)
+            val sdDl = File(vol.rootDir, "Download")
+            if (sdDl.isDirectory) addPreset("📥", "${vol.label} / Download", sdDl)
+        }
+
+        addPreset("📥", "p2pbeam (Download/p2pbeam)", defBeam)
+        addPreset("📷", "Camera Photos", dcimCam)
+        addPreset("🖼️", "All Photos (DCIM)", dcim)
+        addPreset("📥", "Downloads", dl)
+        addPreset("🖼️", "Pictures", pics)
+        addPreset("📱", "Internal Storage Root", root)
+
+        actions.add(
+            SheetAction(
+                icon = "✏️",
+                title = "Custom Folder Path…",
+                subtitle = "Enter any folder path on storage",
+                onClick = { showCustomShareFolderDialog(onPickedOverride, initialSelectedPath) },
+            ),
+        )
+
+        FileViewUi.showActionBottomSheet(
+            context = this,
+            icon = "📡",
+            title = "Select Folder to Share",
+            subtitle = "Current: ${formatShareShortLabel(highlightPath)}",
+            actions = actions,
+        )
+    }
+
+    private fun showCustomShareFolderDialog(
+        onPickedOverride: ((File) -> Unit)? = null,
+        initialPath: String? = null,
+    ) {
+        val input = EditText(this).apply {
+            setText(initialPath ?: selectedShareDir)
+            setSingleLine(true)
+            setTextColor(Color.parseColor("#E8EEFC"))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Share Folder Path")
+            .setView(input)
+            .setPositiveButton("Select") { _, _ ->
+                val path = input.text.toString().trim()
+                val f = File(path)
+                if (path.isNotBlank() && f.isDirectory) {
+                    if (onPickedOverride != null) {
+                        onPickedOverride(f)
+                        return@setPositiveButton
+                    }
+                    val commitCustom = {
+                        selectedShareDir = f.absolutePath
+                        getSharedPreferences("p2pbeam", MODE_PRIVATE).edit().putString("share_dir", selectedShareDir).apply()
+                        updateShareCardUi()
+                        if (isSharingActive) {
+                            updateActivePhoneShare(selectedShareDir, selectedShareMode, openQrDialog = false)
+                        }
+                    }
+                    if (isSharingActive && f.absolutePath != activeShareDir) {
+                        requireShareAuth(
+                            title = "Change Shared Folder",
+                            subtitle = "Verify identity to share ${formatShareShortLabel(f.absolutePath)}",
+                        ) { commitCustom() }
+                    } else {
+                        commitCustom()
+                    }
+                } else {
+                    Toast.makeText(this, "Folder not found: $path", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showShareCurrentLocalFolderSheet() {
+        val loc = currentLocalLocation ?: LocalStorageManager.getActiveDestination(applicationContext)
+        val dir = LocalStorageManager.resolveRealDirForLocation(this, loc)
+        openUnifiedAirDriveSheet(preferCurrentLocalDir = (dir != null && dir.isDirectory))
+    }
+
+    private fun updateActivePhoneShare(
+        dirPath: String,
+        accessMode: String,
+        openQrDialog: Boolean = false,
+        ttlMinsOverride: Int? = null,
+    ) {
+        val targetDir = dirPath.trim().ifBlank { resolveDefaultShareDir() }
+        val dirFile = File(targetDir)
+        if (!dirFile.isDirectory) {
+            Toast.makeText(this, "Folder not found: $targetDir", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (needsFullStorageAccessForDir(targetDir)) {
+            AlertDialog.Builder(this)
+                .setTitle("Storage Permission Needed")
+                .setMessage("Grant Full Storage Access so peers can read files inside:\n$targetDir")
+                .setPositiveButton("Grant Access") { _, _ -> requestAllFilesPermission() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        selectedShareDir = dirFile.absolutePath
+        selectedShareMode = accessMode
+        getSharedPreferences("p2pbeam", MODE_PRIVATE).edit()
+            .putString("share_dir", selectedShareDir)
+            .putString("share_mode", selectedShareMode)
+            .apply()
+        thread {
+            try {
+                refreshRuntimeToken()
+                val payload = JSONObject()
+                    .put("dir", dirFile.absolutePath)
+                    .put("accessMode", accessMode)
+                    .put("allowPcAirDrive", allowPcAirDrive)
+                    .put("lanHosts", getDeviceLanIpv4s())
+                if (ttlMinsOverride != null) {
+                    payload.put("ttl", ShareSecurityPrefs.autoStopTtlParam(ttlMinsOverride))
+                }
+                var (code, json) = apiCall("POST", "/api/share/update", payload)
+                if (code == 401) {
+                    refreshRuntimeToken()
+                    val retry = apiCall("POST", "/api/share/update", payload)
+                    code = retry.first
+                    json = retry.second
+                }
+                runOnUiThread {
+                    if (code == 409) {
+                        startPhoneShare(dirFile.absolutePath, accessMode, openQrDialog = openQrDialog)
+                    } else if (code == 200 && json.optBoolean("ok") && json.optBoolean("active")) {
+                        applyShareObject(json.optJSONObject("share"))
+                        BeamService.setShareState(
+                            applicationContext,
+                            true,
+                            formatShareShortLabel(activeShareDir),
+                            activeShareExpiresAtMs,
+                            activeShareTransferCount,
+                        )
+                        updateHomeLivePill()
+                        updateBottomNavUi()
+                        updateShareCardUi()
+                        Toast.makeText(
+                            this,
+                            "Updated folder (same QR — peer can tap Refresh)",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        if (openQrDialog) showFullscreenQrDialog()
+                    } else {
+                        Toast.makeText(
+                            this,
+                            "Update failed: ${json.optString("error", "HTTP $code")}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Update error: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun startPhoneShare(dirPath: String, accessMode: String, openQrDialog: Boolean = false, rotate: Boolean = false) {
+        val targetDir = dirPath.trim().ifBlank { resolveDefaultShareDir() }
+        val dirFile = File(targetDir)
+        if (!dirFile.exists() && targetDir == LocalStorageManager.defaultAllFilesDir().absolutePath) {
+            dirFile.mkdirs()
+        }
+        if (!dirFile.isDirectory) {
+            Toast.makeText(this, "Folder not found: $targetDir", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        if (needsFullStorageAccessForDir(targetDir)) {
+            AlertDialog.Builder(this)
+                .setTitle("Storage Permission Needed")
+                .setMessage("Grant Full Storage Access so peers can read files inside:\n$targetDir")
+                .setPositiveButton("Grant Access") { _, _ -> requestAllFilesPermission() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+
+        selectedShareDir = dirFile.absolutePath
+        selectedShareMode = accessMode
+        getSharedPreferences("p2pbeam", MODE_PRIVATE).edit()
+            .putString("share_dir", selectedShareDir)
+            .putString("share_mode", selectedShareMode)
+            .apply()
+
+        startBeamService()
+        btnStartPhoneShare.isEnabled = false
+        btnStartPhoneShare.text = "Starting P2P Share…"
+
+        thread {
+            try {
+                refreshRuntimeToken()
+                if (authToken.isNullOrBlank()) {
+                    for (i in 0 until 25) {
+                        Thread.sleep(400)
+                        if (!refreshRuntimeToken().isNullOrBlank()) break
+                    }
+                }
+                val ttlParam = ShareSecurityPrefs.autoStopTtlParam(securityPrefs.autoStopMinutes)
+                val payload = JSONObject()
+                    .put("dir", dirFile.absolutePath)
+                    .put("accessMode", accessMode)
+                    .put("hostName", Build.MODEL.ifBlank { "Android" }.take(20))
+                    .put("allowPcAirDrive", allowPcAirDrive)
+                    .put("lanHosts", getDeviceLanIpv4s())
+                    .put("freshCode", securityPrefs.freshCodeEverySession)
+                    .put("ttl", ttlParam)
+                    .put("rotate", rotate)
+                var (code, json) = apiCall("POST", "/api/share/start", payload, readTimeoutMs = 30000)
+                if (code == 401) {
+                    refreshRuntimeToken()
+                    val retry = apiCall("POST", "/api/share/start", payload, readTimeoutMs = 30000)
+                    code = retry.first
+                    json = retry.second
+                }
+                runOnUiThread {
+                    btnStartPhoneShare.isEnabled = true
+                    if (code == 200 && json.optBoolean("ok") && json.optBoolean("active")) {
+                        val sh = json.optJSONObject("share")
+                        shareQrRevealed = true
+                        applyShareObject(sh)
+                        BeamService.setShareState(
+                            applicationContext,
+                            true,
+                            formatShareShortLabel(activeShareDir),
+                            activeShareExpiresAtMs,
+                            activeShareTransferCount,
+                        )
+                        startShareWatcher()
+                        updateHomeLivePill()
+                        updateBottomNavUi()
+                        updateShareCardUi()
+                        if (openQrDialog) showFullscreenQrDialog()
+                    } else {
+                        updateShareCardUi()
+                        val err = json.optString("error", "HTTP $code")
+                        Toast.makeText(this, "Share start failed: $err", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    btnStartPhoneShare.isEnabled = true
+                    updateShareCardUi()
+                    Toast.makeText(this, "Share error: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun applyShareObject(sh: JSONObject?) {
+        if (sh == null) {
+            isSharingActive = false
+            activeSharePairCode = ""
+            activeShareQrBitmap = null
+            activeShareExpiresAtMs = 0L
+            return
+        }
+        isSharingActive = true
+        activeShareDir = sh.optString("shareDir", selectedShareDir)
+        activeShareMode = sh.optString("accessMode", selectedShareMode)
+        activeShareExpiresAtMs = AuthGuardUi.parseIsoEpochMs(sh.optString("expiresAt", ""))
+        val newPair = sh.optString("displayPair", "")
+        if (newPair.isNotBlank() && (newPair != activeSharePairCode || activeShareQrBitmap == null)) {
+            activeSharePairCode = newPair
+            activeShareQrBitmap = renderQrBitmap(sh.optJSONArray("qrRows"), 600)
+        }
+        activeShareTransferCount = sh.optInt("transferCount", 0)
+        val recent = sh.optJSONArray("recentTransfers")
+        activeShareLastTransfer = if (recent != null && recent.length() > 0) {
+            val last = recent.getJSONObject(recent.length() - 1)
+            val act = last.optString("action", "transfer")
+            val fn = last.optString("path", "").substringAfterLast('/')
+            val sz = TransferManager.fmtBytes(last.optLong("size", 0L))
+            if (fn.isNotBlank()) "$act $fn ($sz)" else act
+        } else {
+            ""
+        }
+    }
+
+    private fun updateSessionShareButton() {
+        if (!::btnSessionShare.isInitialized) return
+        if (!isConnectedSession) {
+            btnSessionShare.visibility = View.GONE
+            return
+        }
+        btnSessionShare.visibility = View.VISIBLE
+        val rad = FileViewUi.dp(this, 11).toFloat()
+        if (isSharingActive) {
+            btnSessionShare.text = "📡 LIVE"
+            btnSessionShare.setTextColor(Color.parseColor("#86EFAC"))
+            btnSessionShare.background = FileViewUi.ripplePill("#166534", rad)
+        } else {
+            btnSessionShare.text = "📡"
+            btnSessionShare.setTextColor(Color.parseColor("#CBD5E1"))
+            btnSessionShare.background = FileViewUi.ripplePill("#1E293B", rad)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openUnifiedAirDriveSheet(preferCurrentLocalDir: Boolean) {
+        val curLocalReal = LocalStorageManager.resolveRealDirForLocation(this, currentLocalLocation)
+        val initDir = when {
+            preferCurrentLocalDir && curLocalReal != null && curLocalReal.isDirectory -> curLocalReal.absolutePath
+            isSharingActive && activeShareDir.isNotBlank() -> activeShareDir
+            else -> selectedShareDir.ifBlank { resolveDefaultShareDir() }
+        }
+        val initMode = if (isSharingActive) activeShareMode else selectedShareMode
+        val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+        val camDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM), "Camera").absolutePath
+        val volumes = LocalStorageManager.listStorageVolumes(this)
+
+        AirDriveSheetUi.show(
+            context = this,
+            config = AirDriveSheetConfig(
+                isSharingActive = isSharingActive,
+                isConnectedSession = isConnectedSession,
+                connectedHost = connectedHost,
+                initialDir = initDir,
+                initialMode = initMode,
+                initialAutoStopMins = securityPrefs.autoStopMinutes,
+                initialAllowPcAirDrive = allowPcAirDrive,
+                activeShareDir = activeShareDir,
+                activeShareMode = activeShareMode,
+                activeShareExpiresAtMs = activeShareExpiresAtMs,
+                currentLocalDir = curLocalReal?.absolutePath,
+                hasAllFilesPermission = LocalStorageManager.hasAllFilesPermission(this),
+                volumes = volumes,
+                downloadsDir = dlDir,
+                cameraDir = camDir,
+                formatDirLabel = { p -> formatShareShortLabel(p) },
+                onGrantAllFiles = { requestAllFilesPermission() },
+                onPickMoreFolder = { currentDraftDir, onPicked ->
+                    showShareFolderPickerSheet(
+                        onPickedOverride = { file -> onPicked(file.absolutePath) },
+                        initialSelectedPath = currentDraftDir,
+                    )
+                },
+                onStartShare = { dir, mode, ttlMins, allowPc ->
+                    val runStart = {
+                        requireShareAuth(
+                            title = if (isConnectedSession) "Start Phone Air-Drive" else "Start Phone Share",
+                            subtitle = "Verify identity to share ${formatShareShortLabel(dir)} ($mode)",
+                        ) {
+                            securityPrefs = securityPrefs.copy(autoStopMinutes = ttlMins)
+                            securityPrefs.save(this)
+                            allowPcAirDrive = allowPc
+                            getSharedPreferences("p2pbeam", MODE_PRIVATE).edit()
+                                .putBoolean("share_allow_pc_airdrive", allowPc)
+                                .apply()
+                            if (::chkAllowPcAirDrive.isInitialized) {
+                                ignorePcAirDriveCheckChange = true
+                                chkAllowPcAirDrive.isChecked = allowPc
+                                ignorePcAirDriveCheckChange = false
+                            }
+                            startPhoneShare(dir, mode, openQrDialog = !isConnectedSession)
+                        }
+                    }
+                    if (mode == "full" && isSensitiveShareDir(dir)) {
+                        confirmFullModeAndApply(dir, runStart)
+                    } else {
+                        runStart()
+                    }
+                },
+                onApplyChanges = { dir, mode, ttlMins, allowPc ->
+                    val dirChanged = dir.trimEnd('/') != activeShareDir.trimEnd('/')
+                    val modeElevated = mode != activeShareMode && mode != "readonly"
+                    val pcBroadcastEnabled = allowPc && !allowPcAirDrive
+                    val risky = dirChanged || modeElevated || pcBroadcastEnabled
+
+                    val commitApply = {
+                        val timerChanged = ttlMins != securityPrefs.autoStopMinutes
+                        val folderOrModeChanged = dirChanged || mode != activeShareMode
+                        val pcChanged = allowPc != allowPcAirDrive
+
+                        securityPrefs = securityPrefs.copy(autoStopMinutes = ttlMins)
+                        securityPrefs.save(this)
+                        allowPcAirDrive = allowPc
+                        getSharedPreferences("p2pbeam", MODE_PRIVATE).edit()
+                            .putBoolean("share_allow_pc_airdrive", allowPc)
+                            .apply()
+                        if (::chkAllowPcAirDrive.isInitialized) {
+                            ignorePcAirDriveCheckChange = true
+                            chkAllowPcAirDrive.isChecked = allowPc
+                            ignorePcAirDriveCheckChange = false
+                        }
+
+                        if (folderOrModeChanged || pcChanged) {
+                            if (timerChanged) {
+                                activeShareExpiresAtMs = if (ttlMins > 0) System.currentTimeMillis() + ttlMins * 60_000L else 0L
+                            }
+                            updateActivePhoneShare(
+                                dirPath = dir,
+                                accessMode = mode,
+                                openQrDialog = false,
+                                ttlMinsOverride = if (timerChanged) ttlMins else null,
+                            )
+                        } else if (timerChanged) {
+                            setAutoStopMinutes(ttlMins)
+                        }
+                    }
+
+                    val checkSensitive = {
+                        if (mode == "full" && (mode != activeShareMode || dirChanged) && isSensitiveShareDir(dir)) {
+                            confirmFullModeAndApply(dir, commitApply)
+                        } else {
+                            commitApply()
+                        }
+                    }
+
+                    if (risky) {
+                        requireShareAuth(
+                            title = "Update Active Share",
+                            subtitle = "Verify identity to share ${formatShareShortLabel(dir)} ($mode)",
+                        ) { checkSensitive() }
+                    } else {
+                        checkSensitive()
+                    }
+                },
+                onStopShare = { stopPhoneShare() },
+                onShowQr = { revealShareQrAndThen { showFullscreenQrDialog() } },
+                onOpenSecurity = { showShareSecuritySheet() },
+            ),
+        )
+    }
+
+    private fun showSessionAirDriveSheet() {
+        openUnifiedAirDriveSheet(preferCurrentLocalDir = false)
+    }
+
+    private fun stopPhoneShare() {
+        stopShareWatcher()
+        isSharingActive = false
+        shareQrRevealed = false
+        activeShareExpiresAtMs = 0L
+        activeSharePairCode = ""
+        activeShareQrBitmap = null
+        activeShareTransferCount = 0
+        activeShareLastTransfer = ""
+        shareDialog?.dismiss()
+        shareDialog = null
+        BeamService.setShareState(applicationContext, false, null)
+        updateHomeLivePill()
+        updateBottomNavUi()
+        updateShareCardUi()
+        thread {
+            try {
+                refreshRuntimeToken()
+                apiCall("POST", "/api/share/stop", JSONObject())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun refreshShareStatus(silent: Boolean = true) {
+        thread {
+            try {
+                refreshRuntimeToken()
+                val (code, json) = apiCall("GET", "/api/share/status")
+                if (code == 200 && json.optBoolean("ok")) {
+                    val active = json.optBoolean("active", false)
+                    val sh = if (active) json.optJSONObject("share") else null
+                    runOnUiThread {
+                        val wasActive = isSharingActive
+                        val prevExpiry = activeShareExpiresAtMs
+                        applyShareObject(sh)
+                        if (isSharingActive) {
+                            BeamService.setShareState(
+                                applicationContext,
+                                true,
+                                formatShareShortLabel(activeShareDir),
+                                activeShareExpiresAtMs,
+                                activeShareTransferCount,
+                            )
+                            if (!wasActive) startShareWatcher()
+                        } else if (wasActive) {
+                            stopShareWatcher()
+                            shareQrRevealed = false
+                            activeShareExpiresAtMs = 0L
+                            BeamService.setShareState(applicationContext, false, null)
+                            val expiredByTimer = prevExpiry > 0L && System.currentTimeMillis() >= (prevExpiry - 5_000L)
+                            Toast.makeText(
+                                this,
+                                if (expiredByTimer) "Phone Share auto-stopped (timer expired)" else "Phone Share stopped",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        updateHomeLivePill()
+                        updateBottomNavUi()
+                        updateShareCardUi()
+                    }
+                }
+            } catch (_: Exception) {
+                if (!silent) {
+                    runOnUiThread { Toast.makeText(this, "Unable to refresh share status", Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
+    }
+
+    private fun startShareWatcher() {
+        if (shareWatcherActive) return
+        shareWatcherActive = true
+        uiHandler.removeCallbacks(shareWatchRunnable)
+        uiHandler.postDelayed(shareWatchRunnable, 3000L)
+    }
+
+    private fun stopShareWatcher() {
+        shareWatcherActive = false
+        uiHandler.removeCallbacks(shareWatchRunnable)
+    }
+
+    private fun showFullscreenQrDialog() {
+        if (!isSharingActive || activeShareQrBitmap == null) return
+        shareDialog?.dismiss()
+        val d = { v: Int -> FileViewUi.dp(this, v) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(d(20), d(16), d(20), d(12))
+        }
+        val meta = TextView(this).apply {
+            text = "${formatShareShortLabel(activeShareDir)} • ${activeShareMode.uppercase(Locale.US)}"
+            textSize = 13f
+            gravity = Gravity.CENTER_HORIZONTAL
+            setTextColor(Color.parseColor("#93C5FD"))
+            setPadding(0, 0, 0, d(12))
+        }
+        val qrFrame = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = d(18).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(d(16), d(16), d(16), d(16))
+        }
+        val bigQr = ImageView(this).apply {
+            setImageBitmap(activeShareQrBitmap)
+            layoutParams = LinearLayout.LayoutParams(d(270), d(270))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        qrFrame.addView(bigQr)
+        val codeTv = TextView(this).apply {
+            text = activeSharePairCode
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setTextColor(Color.parseColor("#E8EEFC"))
+            setPadding(0, d(12), 0, d(4))
+        }
+        box.addView(meta)
+        box.addView(qrFrame)
+        box.addView(codeTv)
+
+        shareDialog = AlertDialog.Builder(this)
+            .setTitle("Scan to Connect (${Build.MODEL.ifBlank { "Android" }.take(16)})")
+            .setView(box)
+            .setPositiveButton("Copy Code") { _, _ ->
+                if (activeSharePairCode.isNotBlank()) copyToClipboard("Pairing code", activeSharePairCode)
+            }
+            .setNeutralButton("Stop Share") { _, _ -> stopPhoneShare() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun previewPairing(raw: String) {
         statusText.text = "Reading pairing details..."
         thread {
@@ -3358,11 +5800,28 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         }
                         val summary = names.joinToString(" • ")
                         statusText.text = "Confirm connection to $host"
+                        val pd = { v: Int -> FileViewUi.dp(this, v) }
+                        val dlgBox = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(pd(22), pd(12), pd(22), pd(4))
+                        }
+                        dlgBox.addView(TextView(this).apply {
+                            text = "Targets:\n" + names.joinToString("\n") { "  • $it" }
+                            textSize = 14f
+                            setTextColor(Color.parseColor("#E8EEFC"))
+                            setPadding(0, 0, 0, pd(12))
+                        })
+                        val cbSave = CheckBox(this).apply {
+                            text = "Save to My Devices (permanent PC / NAS)"
+                            isChecked = !raw.trim().startsWith("B2.")
+                            setTextColor(Color.parseColor("#CBD5E1"))
+                        }
+                        dlgBox.addView(cbSave)
                         AlertDialog.Builder(this)
                             .setTitle("Connect to $host?")
-                            .setMessage("Targets:\n" + names.joinToString("\n") { "  • $it" })
+                            .setView(dlgBox)
                             .setPositiveButton("Connect") { _, _ ->
-                                savePeer(host, raw, summary)
+                                if (cbSave.isChecked) savePeer(host, raw, summary)
                                 connectTunnel(raw, host, summary)
                             }
                             .setNegativeButton("Cancel") { _, _ -> statusText.text = "Ready to scan QR code." }
@@ -3525,6 +5984,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     private fun disconnectTunnel() {
         isConnectedSession = false
+        lastShareGeneration = -1
+        lastShareLabel = ""
         stopSessionWatcher()
         TransferManager.cancelAll(applicationContext)
         sessionStatusText.text = "Disconnecting..."
@@ -3536,7 +5997,6 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 currentEntries = emptyList()
                 fileListContainer.removeAllViews()
                 currentRemotePath = ""
-                pairInput.setText("")
                 statusText.text = "Disconnected. Tap a saved device or scan QR."
                 showConnectPage()
             }
@@ -3547,11 +6007,13 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             launchScanner()
         } else {
+            suppressNextAppLock = true
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
     private fun launchScanner() {
+        suppressNextAppLock = true
         scanLauncher.launch(Intent(this, ScanQrActivity::class.java))
     }
 
@@ -3578,6 +6040,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     setDataAndType(uri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
+                suppressNextAppLock = true
                 startActivity(install)
             }
             .setNegativeButton("Cancel", null)

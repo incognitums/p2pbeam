@@ -300,6 +300,24 @@ async function main() {
       check('offline /api/devices/revoke persists ban and /api/devices/approve auto-unblocks',
         revOffline.status === 200 && revOffline.json.live === false && revOffline.json.banned === true && revOffline.json.devices.length === 0 &&
         reApprove.status === 200 && reApprove.json.unblocked === true && reApprove.json.devices.length === 1);
+
+      const stBeforeReset = await requestJson(srv.port, '/api/status', { token: srv.token });
+      const pairBeforeReset = await requestJson(srv.port, '/api/pairing/generate', { method: 'POST', token: srv.token, body: { compact: true } });
+      const resetRes = await requestJson(srv.port, '/api/security/reset-master', {
+        method: 'POST',
+        token: srv.token,
+        body: { clearTrusted: true, restartGate: false }
+      });
+      const stAfterReset = await requestJson(srv.port, '/api/status', { token: srv.token });
+      const secBefore = decodePair(pairBeforeReset.json.pairString).masterSecret;
+      const secAfter = decodePair(resetRes.json.pairing.pairString).masterSecret;
+      check('server console /api/security/reset-master rotates masterSecret, password and clears trusted devices',
+        stBeforeReset.status === 200 && Boolean(stBeforeReset.json.masterKeyHint) &&
+        resetRes.status === 200 && resetRes.json.clearedTrusted === true &&
+        resetRes.json.masterKeyHint !== stBeforeReset.json.masterKeyHint &&
+        stAfterReset.json.masterKeyHint === resetRes.json.masterKeyHint &&
+        stAfterReset.json.devices.length === 0 &&
+        secBefore !== secAfter);
     } finally {
       await srv.close();
       if (mockControl) await mockControl.close();
@@ -332,6 +350,223 @@ async function main() {
       });
       check('client console /api/preview returns hostName and targets without secret',
         prev.status === 200 && prev.json.ok && prev.json.hostName === 'test-host' && prev.json.targets.length === 2 && !prev.json.masterSecret);
+
+      const cliShareDir = path.join(tmpDir, 'cli-share');
+      fs.mkdirSync(cliShareDir, { recursive: true });
+      fs.writeFileSync(path.join(cliShareDir, 'photo.jpg'), 'jpeg-bytes', 'utf8');
+      const shIdle = await requestJson(cliUi.port, '/api/share/status', { token: cliUi.token });
+      check('client console /api/share/status starts inactive', shIdle.status === 200 && shIdle.json.active === false);
+
+      const shStart = await requestJson(cliUi.port, '/api/share/start', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { dir: cliShareDir, accessMode: 'readonly', hostName: 'ANDROID-TEST', startGate: false }
+      });
+      const shObj = shStart.json && shStart.json.share;
+      const stWithShare = await requestJson(cliUi.port, '/api/status', { token: cliUi.token });
+      const shList = shObj ? await requestJson(shObj.fileSharePort, '/api/list') : { status: 0, json: {} };
+      check('client console /api/share/start exposes B2 QR rows, SVG & file share server',
+        shStart.status === 200 && shStart.json.active === true && Boolean(shObj) &&
+        shObj.displayPair.startsWith('B2.') && Array.isArray(shObj.qrRows) && shObj.qrRows.length >= 29 && shObj.qrRows[0].length === shObj.qrRows.length &&
+        typeof shObj.qrSvg === 'string' && shObj.qrSvg.startsWith('<svg') && shObj.hostName === 'ANDROID-TEST' &&
+        stWithShare.status === 200 && stWithShare.json.shareActive === true && stWithShare.json.shareSummary.hostName === 'ANDROID-TEST' &&
+        shList.status === 200 && shList.json.entries.some((e) => e.name === 'photo.jpg'));
+
+      const cliShareDir2 = path.join(tmpDir, 'cli-share-2');
+      fs.mkdirSync(cliShareDir2, { recursive: true });
+      fs.writeFileSync(path.join(cliShareDir2, 'album.jpg'), 'jpeg-2', 'utf8');
+      const shSwap = await requestJson(cliUi.port, '/api/share/update', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { dir: cliShareDir2, accessMode: 'upload' }
+      });
+      const swObj = shSwap.json && shSwap.json.share;
+      const swList = await requestJson(shObj.fileSharePort, '/api/list');
+      check('client console /api/share/update hot-swaps folder & mode while preserving B2 QR',
+        shSwap.status === 200 && shSwap.json.hotSwapped === true && Boolean(swObj) &&
+        swObj.displayPair === shObj.displayPair && swObj.fileSharePort === shObj.fileSharePort &&
+        swObj.shareGeneration === 2 && swObj.accessMode === 'upload' && swObj.shareLabel === 'cli-share-2' &&
+        swList.status === 200 && swList.json.entries.some((e) => e.name === 'album.jpg'));
+
+      const shRot = await requestJson(cliUi.port, '/api/share/start', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { dir: cliShareDir2, accessMode: 'readonly', hostName: 'ANDROID-ROT', rotate: true, startGate: false }
+      });
+      const rotObj = shRot.json && shRot.json.share;
+      check('client console /api/share/start rotate=true generates fresh B2 QR code',
+        shRot.status === 200 && shRot.json.hotSwapped === false && Boolean(rotObj) &&
+        rotObj.displayPair !== shObj.displayPair);
+
+      const shStop = await requestJson(cliUi.port, '/api/share/stop', { method: 'POST', token: cliUi.token, body: {} });
+      let shClosed = false;
+      try { await requestJson(rotObj.fileSharePort, '/api/list'); } catch { shClosed = true; }
+      check('client console /api/share/stop shuts down share cleanly',
+        shStop.status === 200 && shStop.json.active === false && shClosed);
+
+      const ttlStart = await requestJson(cliUi.port, '/api/share/start', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { dir: cliShareDir2, accessMode: 'readonly', hostName: 'ANDROID-TTL', ttl: '1m', startGate: false }
+      });
+      const ttl1Obj = ttlStart.json && ttlStart.json.share;
+      const exp1Ms = ttl1Obj && ttl1Obj.expiresAt ? Date.parse(ttl1Obj.expiresAt) : 0;
+      const ttlUpdate = await requestJson(cliUi.port, '/api/share/update', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { ttl: '5m' }
+      });
+      const ttl2Obj = ttlUpdate.json && ttlUpdate.json.share;
+      const exp2Ms = ttl2Obj && ttl2Obj.expiresAt ? Date.parse(ttl2Obj.expiresAt) : 0;
+      const ttlClear = await requestJson(cliUi.port, '/api/share/update', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { ttl: '' }
+      });
+      const ttl3Obj = ttlClear.json && ttlClear.json.share;
+      await requestJson(cliUi.port, '/api/share/stop', { method: 'POST', token: cliUi.token, body: {} });
+
+      const reuse1 = await requestJson(cliUi.port, '/api/share/start', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { dir: cliShareDir2, accessMode: 'readonly', hostName: 'ANDROID-REUSE', freshCode: false, startGate: false }
+      });
+      const pairReuse1 = reuse1.json && reuse1.json.share && reuse1.json.share.displayPair;
+      await requestJson(cliUi.port, '/api/share/stop', { method: 'POST', token: cliUi.token, body: {} });
+      const reuse2 = await requestJson(cliUi.port, '/api/share/start', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { dir: cliShareDir2, accessMode: 'readonly', hostName: 'ANDROID-REUSE', freshCode: false, startGate: false }
+      });
+      const pairReuse2 = reuse2.json && reuse2.json.share && reuse2.json.share.displayPair;
+      const reuseRot = await requestJson(cliUi.port, '/api/share/start', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { dir: cliShareDir2, accessMode: 'readonly', hostName: 'ANDROID-REUSE', freshCode: false, rotate: true, startGate: false }
+      });
+      const pairReuseRot = reuseRot.json && reuseRot.json.share && reuseRot.json.share.displayPair;
+      await requestJson(cliUi.port, '/api/share/stop', { method: 'POST', token: cliUi.token, body: {} });
+
+      check('client console /api/share/start & update manage ttlMs/expiresAt and freshCode reuse vs rotate',
+        ttlStart.status === 200 && Boolean(ttl1Obj) && ttl1Obj.ephemeral === true && ttl1Obj.ttlMs === 60000 && Number.isFinite(exp1Ms) &&
+        ttlUpdate.status === 200 && Boolean(ttl2Obj) && ttl2Obj.ttlMs === 300000 && exp2Ms > exp1Ms &&
+        ttlClear.status === 200 && Boolean(ttl3Obj) && ttl3Obj.ttlMs === null && ttl3Obj.expiresAt === null &&
+        Boolean(pairReuse1) && reuse1.json.share.ephemeral === false &&
+        pairReuse2 === pairReuse1 && Boolean(pairReuseRot) && pairReuseRot !== pairReuse1);
+
+      const adNoTunnel = await requestJson(cliUi.port, '/api/airdrive/mount', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { dryRun: true }
+      });
+      const adUnmountIdle = await requestJson(cliUi.port, '/api/airdrive/unmount', {
+        method: 'POST',
+        token: cliUi.token,
+        body: {}
+      });
+      check('client console /api/airdrive/mount returns 409 when idle and unmount succeeds cleanly',
+        adNoTunnel.status === 409 && adNoTunnel.json.error === 'NO_ACTIVE_TUNNEL' &&
+        adUnmountIdle.status === 200 && adUnmountIdle.json.ok === true);
+
+      // Background Air-Drive auto-announcement + allow toggle while tunnel connected
+      const peerPayloads = [];
+      const mockHostFs = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (c) => { raw += c.toString(); });
+        req.on('end', () => {
+          if (req.url === '/api/peer-share') {
+            try { peerPayloads.push(JSON.parse(raw)); } catch {}
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+      });
+      await new Promise((r) => mockHostFs.listen(0, '127.0.0.1', r));
+      const mockFsPort = mockHostFs.address().port;
+      const origStartCli2 = bridge.client.startClient;
+      const net2 = require('node:net');
+      bridge.client.startClient = async (cfg) => {
+        const fwd = net2.createServer((sock) => {
+          const up = net2.connect(mockFsPort, '127.0.0.1');
+          sock.pipe(up);
+          up.pipe(sock);
+          sock.on('error', () => up.destroy());
+          up.on('error', () => sock.destroy());
+        });
+        await new Promise((r) => fwd.listen(cfg.localPort, '127.0.0.1', r));
+        return {
+          muxActive: true,
+          activeConnections: 0,
+          async close() {
+            await new Promise((r) => fwd.close(r));
+          }
+        };
+      };
+      try {
+        const freeTunnelPort = await require('./lib/airdrive').findFreeLoopbackPort();
+        const mockPair = encodeCompactPair({
+          masterSecret: SECRET,
+          password: 'mock-bg-password',
+          target: 'files',
+          localPort: freeTunnelPort,
+          targets: [{ name: 'files', localPort: freeTunnelPort }],
+          name: 'MOCK-HOST'
+        });
+        await requestJson(cliUi.port, '/api/connect', {
+          method: 'POST',
+          token: cliUi.token,
+          body: { input: mockPair }
+        });
+        await requestJson(cliUi.port, '/api/share/start', {
+          method: 'POST',
+          token: cliUi.token,
+          body: { dir: cliShareDir2, accessMode: 'readonly', hostName: 'PHONE-BG', allowPcAirDrive: true, startGate: false }
+        });
+        await new Promise((r) => setTimeout(r, 250));
+        await requestJson(cliUi.port, '/api/share/pc-airdrive', {
+          method: 'POST',
+          token: cliUi.token,
+          body: { allow: false }
+        });
+        await requestJson(cliUi.port, '/api/share/pc-airdrive', {
+          method: 'POST',
+          token: cliUi.token,
+          body: { allow: true }
+        });
+        await requestJson(cliUi.port, '/api/share/stop', { method: 'POST', token: cliUi.token, body: {} });
+        await new Promise((r) => setTimeout(r, 150));
+
+        const actSeq = peerPayloads.map((x) => x.active);
+        check('client console announces /api/peer-share automatically in background and respects pc-airdrive toggle',
+          actSeq.length >= 4 &&
+          actSeq[0] === true &&
+          actSeq[1] === false &&
+          actSeq[2] === true &&
+          actSeq[actSeq.length - 1] === false &&
+          Boolean(peerPayloads[0] && peerPayloads[0].pairCode),
+          'seq=' + JSON.stringify(actSeq));
+      } finally {
+        bridge.client.startClient = origStartCli2;
+        await new Promise((r) => mockHostFs.close(r));
+      }
+
+      const oldPk = cliUi.publicKeyHex;
+      const idReset = await requestJson(cliUi.port, '/api/identity/reset', {
+        method: 'POST',
+        token: cliUi.token,
+        body: { stopShare: true }
+      });
+      const stAfterId = await requestJson(cliUi.port, '/api/status', { token: cliUi.token });
+      check('client console /api/identity/reset creates fresh 64-hex keypair and disconnects tunnels',
+        idReset.status === 200 &&
+        /^[0-9a-f]{64}$/.test(idReset.json.publicKeyHex) &&
+        idReset.json.publicKeyHex !== oldPk &&
+        cliUi.publicKeyHex === idReset.json.publicKeyHex &&
+        stAfterId.status === 200 && stAfterId.json.publicKeyHex === idReset.json.publicKeyHex &&
+        stAfterId.json.tunnels.length === 0);
     } finally {
       await cliUi.close();
     }
@@ -560,6 +795,490 @@ async function main() {
       q2Decrypted.targets[0].name === 'files' &&
       closedReason === 'ttl' &&
       postTtlClosed);
+
+    // 9. Opt-in Peer Air-Drive in Server Console (/api/peer-share -> /api/clients -> /peer-view/<ticket>/ -> mount dryRun -> close)
+    const net = require('node:net');
+    const peerDir = path.join(tmpDir, 'peer-phone-share');
+    fs.mkdirSync(peerDir, { recursive: true });
+    fs.writeFileSync(path.join(peerDir, 'phone-note.txt'), 'hello-from-phone', 'utf8');
+    const pcShareDir = path.join(tmpDir, 'pc-srv-share');
+    fs.mkdirSync(pcShareDir, { recursive: true });
+    const srvAirState = path.join(tmpDir, 'srv-air-state');
+    const peerQuick = await startQuickShare({
+      dir: peerDir,
+      hostName: 'PHONE-PIXEL',
+      accessMode: 'readonly',
+      startGate: false
+    });
+    const srvAir = await createServerConsole({
+      port: 0,
+      host: '127.0.0.1',
+      stateDir: srvAirState,
+      autoStart: false
+    });
+    const origStartClient = bridge.client.startClient;
+    bridge.client.startClient = async (cfg) => {
+      const fwd = net.createServer((sock) => {
+        const up = net.connect(peerQuick.fileSharePort, '127.0.0.1');
+        sock.pipe(up);
+        up.pipe(sock);
+        sock.on('error', () => up.destroy());
+        up.on('error', () => sock.destroy());
+      });
+      await new Promise((r) => fwd.listen(cfg.localPort, '127.0.0.1', r));
+      return {
+        muxActive: true,
+        activeConnections: 0,
+        async close() {
+          await new Promise((r) => fwd.close(r));
+        }
+      };
+    };
+    try {
+      const fsStartRes = await requestJson(srvAir.port, '/api/fileshare/start', {
+        method: 'POST',
+        token: srvAir.token,
+        body: { shareDir: pcShareDir, accessMode: 'readonly', port: 0 }
+      });
+      const phoneKey = 'b'.repeat(64);
+      const annRes2 = await requestJson(fsStartRes.json.port, '/api/peer-share', {
+        method: 'POST',
+        body: {
+          active: true,
+          publicKeyHex: phoneKey,
+          pairCode: peerQuick.pairString,
+          shareLabel: 'Downloads/p2pbeam',
+          accessMode: 'upload',
+          hostName: 'PHONE-PIXEL'
+        }
+      });
+      const clsSnap = await requestJson(srvAir.port, '/api/clients', { token: srvAir.token });
+      const openPeer = await requestJson(srvAir.port, '/api/clients/peer/open', {
+        method: 'POST',
+        token: srvAir.token,
+        body: { key: phoneKey }
+      });
+      const pvHtml = openPeer.json && openPeer.json.webUrl
+        ? await requestJson(srvAir.port, openPeer.json.webUrl)
+        : { status: 0, raw: '' };
+      const pvList = openPeer.json && openPeer.json.webUrl
+        ? await requestJson(srvAir.port, openPeer.json.webUrl + 'api/list')
+        : { status: 0, json: {} };
+      const mountDry = await requestJson(srvAir.port, '/api/clients/peer/mount', {
+        method: 'POST',
+        token: srvAir.token,
+        body: { key: phoneKey, target: 'Z:', dryRun: true }
+      });
+      const closePeer = await requestJson(srvAir.port, '/api/clients/peer/close', {
+        method: 'POST',
+        token: srvAir.token,
+        body: { key: phoneKey }
+      });
+      const pvAfterClose = openPeer.json && openPeer.json.webUrl
+        ? await requestJson(srvAir.port, openPeer.json.webUrl)
+        : { status: 0 };
+
+      check('server console opt-in peer Air-Drive opens Web View proxy, dry-run mounts, and closes cleanly',
+        fsStartRes.status === 200 && annRes2.status === 200 &&
+        clsSnap.status === 200 && Array.isArray(clsSnap.json.peerShares) &&
+        clsSnap.json.peerShares.some((p) => p.key === phoneKey && p.shareLabel === 'Downloads/p2pbeam') &&
+        openPeer.status === 200 && /^\/peer-view\/[0-9a-f]{24}\/$/.test(openPeer.json.webUrl) &&
+        pvHtml.status === 200 && String(pvHtml.raw || '').includes('Shared Files') &&
+        pvList.status === 200 && pvList.json && Array.isArray(pvList.json.entries) &&
+        pvList.json.entries.some((e) => e.name === 'phone-note.txt') &&
+        mountDry.status === 200 && mountDry.json.dryRun === true && mountDry.json.target &&
+        closePeer.status === 200 && pvAfterClose.status === 404);
+    } finally {
+      bridge.client.startClient = origStartClient;
+      await srvAir.close();
+      await peerQuick.close();
+    }
+
+    const airdrive = require('./lib/airdrive');
+    const loopSrv = http.createServer((req2, res2) => {
+      res2.writeHead(200, { 'content-type': 'application/json' });
+      res2.end(JSON.stringify({ ok: true, pong: true }));
+    });
+    await new Promise((r) => loopSrv.listen(0, '127.0.0.1', r));
+    const loopPort = loopSrv.address().port;
+    try {
+      const cmdPromise = airdrive.runCmdAsync(
+        process.execPath,
+        ['-e', 'setTimeout(() => process.stdout.write("async-ok"), 250)'],
+        { timeoutMs: 5000 }
+      );
+      const pingWhileRunning = await requestJson(loopPort, '/ping');
+      const cmdRes = await cmdPromise;
+      check('airdrive runCmdAsync keeps event loop unblocked and exports async helpers',
+        typeof airdrive.ensureWindowsWebClientRunning === 'function' &&
+        typeof airdrive.unmountWebDavAsync === 'function' &&
+        typeof airdrive.installTransientSocketGuards === 'function' &&
+        pingWhileRunning.status === 200 && pingWhileRunning.json && pingWhileRunning.json.pong === true &&
+        cmdRes.status === 0 && !cmdRes.timedOut && cmdRes.stdout === 'async-ok');
+    } finally {
+      await new Promise((r) => loopSrv.close(r));
+    }
+
+    // 10. Air-Drive capabilities detection & 1-click unlock/rclone dry-run APIs
+    const regDefault = airdrive.parseWebClientRegQuery(
+      '    FileSizeLimitInBytes    REG_DWORD    0x2faf080\r\n    SendReceiveTimeoutInSec    REG_DWORD    0x3c\r\n'
+    );
+    const regUnlocked = airdrive.parseWebClientRegQuery(
+      '    FileSizeLimitInBytes    REG_DWORD    0xffffffff\r\n    SendReceiveTimeoutInSec    REG_DWORD    0xe10\r\n'
+    );
+    check('parseWebClientRegQuery parses default 50MB, unlocked 4GB (0xffffffff), and timeouts',
+      regDefault.fileSizeLimitBytes === 50000000 &&
+      regDefault.sendReceiveTimeoutSec === 60 &&
+      regUnlocked.fileSizeLimitBytes === 4294967295 &&
+      regUnlocked.sendReceiveTimeoutSec === 3600);
+
+    const capsNow = await airdrive.getAirDriveCapabilities({ forceRefresh: true });
+    check('getAirDriveCapabilities returns valid structured status',
+      Boolean(capsNow) &&
+      capsNow.platform === process.platform &&
+      typeof capsNow.canMountLocally === 'boolean' &&
+      typeof capsNow.winfspInstalled === 'boolean' &&
+      typeof capsNow.rcloneReady === 'boolean' &&
+      typeof capsNow.unlimited === 'boolean' &&
+      typeof capsNow.summaryLabel === 'string' &&
+      capsNow.summaryLabel.length > 0);
+
+    const capSrvLocal = await createServerConsole({
+      port: 0,
+      host: '127.0.0.1',
+      stateDir: path.join(tmpDir, 'cap-srv-local'),
+      autoStart: false
+    });
+    const capSrvRemote = await createServerConsole({
+      port: 0,
+      host: '127.0.0.1',
+      allowRemote: true,
+      stateDir: path.join(tmpDir, 'cap-srv-remote'),
+      autoStart: false
+    });
+    const capCli = await createClientConsole({
+      port: 0,
+      stateDir: path.join(tmpDir, 'cap-cli'),
+      publicKeyPath: path.join(tmpDir, 'cap-cli-key.json'),
+      configPath: path.join(tmpDir, 'cap-cli-cfg.json')
+    });
+    try {
+      const localClients = await requestJson(capSrvLocal.port, '/api/clients', { token: capSrvLocal.token });
+      const localUnlockDry = await requestJson(capSrvLocal.port, '/api/airdrive/unlock-limit', {
+        method: 'POST',
+        token: capSrvLocal.token,
+        body: { dryRun: true }
+      });
+      const localRcloneDry = await requestJson(capSrvLocal.port, '/api/airdrive/install-rclone', {
+        method: 'POST',
+        token: capSrvLocal.token,
+        body: { dryRun: true }
+      });
+      const remoteUnlockBlocked = await requestJson(capSrvRemote.port, '/api/airdrive/unlock-limit', {
+        method: 'POST',
+        token: capSrvRemote.token,
+        headers: { host: '127.0.0.1:' + capSrvRemote.port },
+        body: { dryRun: true }
+      });
+      const remoteRcloneBlocked = await requestJson(capSrvRemote.port, '/api/airdrive/install-rclone', {
+        method: 'POST',
+        token: capSrvRemote.token,
+        headers: { host: '127.0.0.1:' + capSrvRemote.port },
+        body: { dryRun: true }
+      });
+      const cliSt = await requestJson(capCli.port, '/api/status', { token: capCli.token });
+      const cliUnlockDry = await requestJson(capCli.port, '/api/airdrive/unlock-limit', {
+        method: 'POST',
+        token: capCli.token,
+        body: { dryRun: true }
+      });
+      const cliRcloneDry = await requestJson(capCli.port, '/api/airdrive/install-rclone', {
+        method: 'POST',
+        token: capCli.token,
+        body: { dryRun: true }
+      });
+
+      const isWin = process.platform === 'win32';
+      check('Server & Client Consoles expose airDrive capabilities, support dryRun unlock/rclone, and block remote unlock',
+        localClients.status === 200 &&
+        Boolean(localClients.json && localClients.json.airDrive) &&
+        (isWin ? Boolean(localClients.json.airDrive.capabilities && localClients.json.airDrive.capabilities.platform === 'win32') : true) &&
+        (isWin
+          ? (localUnlockDry.status === 200 && localUnlockDry.json.dryRun === true && localUnlockDry.json.targetLimitBytes === 4294967295 &&
+             localRcloneDry.status === 200 && localRcloneDry.json.dryRun === true && Boolean(localRcloneDry.json.targetPath))
+          : (localUnlockDry.status === 500 && /Windows/i.test(localUnlockDry.json.error || '') &&
+             localRcloneDry.status === 500 && /Windows/i.test(localRcloneDry.json.error || ''))) &&
+        remoteUnlockBlocked.status === 403 && remoteUnlockBlocked.json.error === 'LOCAL_ONLY' &&
+        remoteRcloneBlocked.status === 403 && remoteRcloneBlocked.json.error === 'LOCAL_ONLY' &&
+        cliSt.status === 200 && Object.prototype.hasOwnProperty.call(cliSt.json, 'airDrive') &&
+        (isWin
+          ? (cliUnlockDry.status === 200 && cliUnlockDry.json.dryRun === true &&
+             cliRcloneDry.status === 200 && cliRcloneDry.json.dryRun === true)
+          : (cliUnlockDry.status === 400 && /Windows/i.test(cliUnlockDry.json.error || '') &&
+             cliRcloneDry.status === 400 && /Windows/i.test(cliRcloneDry.json.error || ''))));
+    } finally {
+      await capCli.close();
+      await capSrvRemote.close();
+      await capSrvLocal.close();
+    }
+
+    // 11. Encrypted LAN Direct Fast-Path (TLS 1.3 + SHA-256 pinning + Phone->PC & PC->Phone auto-upgrade/fallback)
+    const lanDirect = require('./lib/lan-direct');
+    const net2 = require('node:net');
+    const httpMod = require('node:http');
+    const httpsMod = require('node:https');
+
+    check('lan-direct IP validation allows RFC1918/CGNAT and rejects public WAN & loopback by default',
+      lanDirect.isPrivateLanIp('192.168.10.123') === true &&
+      lanDirect.isPrivateLanIp('10.1.2.3') === true &&
+      lanDirect.isPrivateLanIp('172.16.5.4') === true &&
+      lanDirect.isPrivateLanIp('100.81.177.10') === true &&
+      lanDirect.isPrivateLanIp('8.8.8.8') === false &&
+      lanDirect.isPrivateLanIp('169.254.1.1') === false &&
+      lanDirect.isPrivateLanIp('127.0.0.1') === false &&
+      lanDirect.isPrivateLanIp('127.0.0.1', { allowLoopback: true }) === true &&
+      lanDirect.isAllowedLanRemoteAddress('::ffff:192.168.10.183') === true &&
+      lanDirect.isAllowedLanRemoteAddress('8.8.4.4') === false);
+
+    const dummyHealthSrv = httpMod.createServer((req, res) => {
+      if (req.url === '/health') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, ping: 'pong' }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((r) => dummyHealthSrv.listen(0, '127.0.0.1', r));
+    const lanUnitSrv = await lanDirect.createLanDirectServer({
+      targetPort: dummyHealthSrv.address().port,
+      bindHost: '127.0.0.1',
+      allowLoopback: true
+    });
+    try {
+      const ann = lanUnitSrv.getAnnouncement({ includeLoopback: true });
+      const okProbe = await lanDirect.probeLanDirect(ann, { timeoutMs: 1500, allowLoopback: true });
+      const badPinProbe = await lanDirect.probeLanDirect(
+        { ...ann, certSha256: 'f'.repeat(64) },
+        { timeoutMs: 1500, allowLoopback: true }
+      );
+      const badTokStatus = await new Promise((resolve) => {
+        const req = httpsMod.request(
+          {
+            hostname: '127.0.0.1',
+            port: ann.port,
+            path: '/health',
+            method: 'GET',
+            rejectUnauthorized: false,
+            headers: { [lanDirect.TOKEN_HEADER]: '0'.repeat(64), connection: 'close' }
+          },
+          (res) => { res.resume(); resolve(res.statusCode); }
+        );
+        req.on('error', () => resolve(0));
+        req.end();
+      });
+      check('lan-direct TLS server validates SHA-256 cert pin and 256-bit token',
+        Boolean(ann) &&
+        okProbe.ok === true && lanDirect.isPrivateLanIp(okProbe.host, { allowLoopback: true }) &&
+        badPinProbe.ok === false &&
+        badTokStatus === 403);
+    } finally {
+      await lanUnitSrv.close();
+      await new Promise((r) => dummyHealthSrv.close(r));
+    }
+
+    // 11b. Phone -> PC Air-Drive LAN Direct + unreachable fallback to P2P
+    const lanShareDir = path.join(tmpDir, 'lan-share-src');
+    fs.mkdirSync(lanShareDir, { recursive: true });
+    fs.writeFileSync(path.join(lanShareDir, 'fast-lan.bin'), 'lan-direct-speed-ok', 'utf8');
+    const lanQuick = await startQuickShare({
+      dir: lanShareDir,
+      hostName: 'PHONE-LAN',
+      accessMode: 'readonly',
+      startGate: false,
+      allowLoopbackLanDirect: true
+    });
+    const srvLanTest = await createServerConsole({
+      port: 0,
+      host: '127.0.0.1',
+      stateDir: path.join(tmpDir, 'srv-lan-test'),
+      autoStart: false,
+      allowLoopbackLanDirect: true
+    });
+    const savedStartClient = bridge.client.startClient;
+    let p2pFallbackCalls = 0;
+    bridge.client.startClient = async (cfg) => {
+      p2pFallbackCalls += 1;
+      const fwd = net2.createServer((sock) => {
+        const up = net2.connect(lanQuick.fileSharePort, '127.0.0.1');
+        sock.pipe(up);
+        up.pipe(sock);
+        sock.on('error', () => up.destroy());
+        up.on('error', () => sock.destroy());
+      });
+      await new Promise((r) => fwd.listen(cfg.localPort, '127.0.0.1', r));
+      return {
+        muxActive: true,
+        activeConnections: 0,
+        async close() { await new Promise((r) => fwd.close(r)); }
+      };
+    };
+    try {
+      const fsS = await requestJson(srvLanTest.port, '/api/fileshare/start', {
+        method: 'POST',
+        token: srvLanTest.token,
+        body: { shareDir: lanShareDir, accessMode: 'readonly', port: 0 }
+      });
+      const lanPeerKey = 'c'.repeat(64);
+      const lanAnn = lanQuick.getLanDirectInfo();
+      await requestJson(fsS.json.port, '/api/peer-share', {
+        method: 'POST',
+        body: {
+          active: true,
+          publicKeyHex: lanPeerKey,
+          pairCode: lanQuick.pairString,
+          shareLabel: 'SD Card',
+          accessMode: 'readonly',
+          hostName: 'PHONE-LAN',
+          lanDirect: lanAnn
+        }
+      });
+      const openLan = await requestJson(srvLanTest.port, '/api/clients/peer/open', {
+        method: 'POST',
+        token: srvLanTest.token,
+        body: { key: lanPeerKey }
+      });
+      const listOverLan = openLan.json && openLan.json.webUrl
+        ? await requestJson(srvLanTest.port, openLan.json.webUrl + 'api/list')
+        : { status: 0, json: {} };
+
+      const badPort = await airdrive.findFreeLoopbackPort();
+      const p2pPeerKey = 'd'.repeat(64);
+      await requestJson(fsS.json.port, '/api/peer-share', {
+        method: 'POST',
+        body: {
+          active: true,
+          publicKeyHex: p2pPeerKey,
+          pairCode: lanQuick.pairString,
+          shareLabel: 'RemotePhone',
+          accessMode: 'readonly',
+          hostName: 'PHONE-WAN',
+          lanDirect: { hosts: ['127.0.0.1'], port: badPort, token: 'a'.repeat(64), certSha256: 'b'.repeat(64) }
+        }
+      });
+      const openFallback = await requestJson(srvLanTest.port, '/api/clients/peer/open', {
+        method: 'POST',
+        token: srvLanTest.token,
+        body: { key: p2pPeerKey }
+      });
+      const listOverFallback = openFallback.json && openFallback.json.webUrl
+        ? await requestJson(srvLanTest.port, openFallback.json.webUrl + 'api/list')
+        : { status: 0, json: {} };
+
+      check('Phone->PC Air-Drive uses TLS LAN Direct without P2P when reachable and falls back to P2P cleanly',
+        openLan.status === 200 && openLan.json.transport === 'lan-direct' && lanDirect.isPrivateLanIp(openLan.json.lanHost, { allowLoopback: true }) &&
+        listOverLan.status === 200 && listOverLan.json.entries.some((e) => e.name === 'fast-lan.bin') &&
+        openFallback.status === 200 && openFallback.json.transport === 'p2p' && p2pFallbackCalls === 1 &&
+        listOverFallback.status === 200 && listOverFallback.json.entries.some((e) => e.name === 'fast-lan.bin'));
+    } finally {
+      bridge.client.startClient = savedStartClient;
+      await srvLanTest.close();
+      await lanQuick.close();
+    }
+
+    // 11c. PC -> Client Console SmartLoopbackRouter upgrades to LAN Direct and auto-falls back to P2P
+    const { createFileShareServer } = require('./lib/fileshare');
+    const pcSrcDir = path.join(tmpDir, 'pc-lan-src');
+    fs.mkdirSync(pcSrcDir, { recursive: true });
+    fs.writeFileSync(path.join(pcSrcDir, 'from-pc.txt'), 'pc-lan-direct-ok', 'utf8');
+    const backupP2pFs = await createFileShareServer({
+      port: 0,
+      shareDir: pcSrcDir,
+      inboxDir: pcSrcDir,
+      inboxEnabled: false,
+      accessMode: 'readonly'
+    });
+    const srvPcHost = await createServerConsole({
+      port: 0,
+      host: '127.0.0.1',
+      stateDir: path.join(tmpDir, 'srv-pc-host'),
+      autoStart: false,
+      allowLoopbackLanDirect: true
+    });
+    const cliSmart = await createClientConsole({
+      port: 0,
+      stateDir: path.join(tmpDir, 'cli-smart'),
+      allowLoopbackLanDirect: true
+    });
+    const savedStartClient2 = bridge.client.startClient;
+    let routeUpstreamPort = 0;
+    bridge.client.startClient = async (cfg) => {
+      const fwd = net2.createServer((sock) => {
+        const up = net2.connect(routeUpstreamPort, '127.0.0.1');
+        sock.pipe(up);
+        up.pipe(sock);
+        sock.on('error', () => up.destroy());
+        up.on('error', () => sock.destroy());
+      });
+      await new Promise((r) => fwd.listen(cfg.localPort, '127.0.0.1', r));
+      return {
+        muxActive: true,
+        activeConnections: 0,
+        async close() { await new Promise((r) => fwd.close(r)); }
+      };
+    };
+    try {
+      const fsPcStart = await requestJson(srvPcHost.port, '/api/fileshare/start', {
+        method: 'POST',
+        token: srvPcHost.token,
+        body: { shareDir: pcSrcDir, accessMode: 'readonly', port: 0 }
+      });
+      routeUpstreamPort = fsPcStart.json.port;
+      const freeCliPort = await airdrive.findFreeLoopbackPort();
+      const smartPair = encodeCompactPair({
+        masterSecret: SECRET,
+        password: 'smart-lan-password',
+        target: 'files',
+        localPort: freeCliPort,
+        targets: [{ name: 'files', localPort: freeCliPort }],
+        name: 'PC-LAN-HOST'
+      });
+      await requestJson(cliSmart.port, '/api/connect', {
+        method: 'POST',
+        token: cliSmart.token,
+        body: { input: smartPair }
+      });
+      let upgraded = false;
+      for (let i = 0; i < 20; i++) {
+        const st = await requestJson(cliSmart.port, '/api/status', { token: cliSmart.token });
+        if (st.json && Array.isArray(st.json.tunnels) && st.json.tunnels[0] && st.json.tunnels[0].transport === 'lan-direct') {
+          upgraded = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      const viaLan = await requestJson(freeCliPort, '/api/list');
+      // Now kill LAN server while switching backup P2P target -> SmartRouter should fall back transparently to P2P
+      routeUpstreamPort = backupP2pFs.port;
+      await requestJson(srvPcHost.port, '/api/fileshare/stop', {
+        method: 'POST',
+        token: srvPcHost.token,
+        body: {}
+      });
+      const viaFallback = await requestJson(freeCliPort, '/api/list');
+      const stAfterFallback = await requestJson(cliSmart.port, '/api/status', { token: cliSmart.token });
+
+      check('PC->Client SmartLoopbackRouter upgrades to LAN Direct and falls back transparently to P2P',
+        upgraded === true &&
+        viaLan.status === 200 && viaLan.json.entries.some((e) => e.name === 'from-pc.txt') &&
+        viaFallback.status === 200 && viaFallback.json.entries.some((e) => e.name === 'from-pc.txt') &&
+        stAfterFallback.status === 200 && stAfterFallback.json.tunnels[0].transport === 'p2p');
+    } finally {
+      bridge.client.startClient = savedStartClient2;
+      await cliSmart.close();
+      await srvPcHost.close();
+      await backupP2pFs.close();
+    }
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }

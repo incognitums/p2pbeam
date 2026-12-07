@@ -10,15 +10,32 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 
 const bridge = require('./lib/p2pgate-bridge');
+const { startQuickShare } = require('./lib/share');
 const {
   decodePair,
   decryptPairBundle,
   isEncryptedPairInput
 } = require('./lib/pairing');
 const { probeTcpPort } = require('./lib/targets');
+const {
+  findFreeLoopbackPort,
+  mountWebDav,
+  unmountWebDav,
+  unmountWebDavAsync,
+  canMountLocally,
+  getAirDriveCapabilities,
+  unlockWindowsWebClientLimit,
+  installWindowsRclone,
+  installTransientSocketGuards
+} = require('./lib/airdrive');
+const {
+  probeLanDirect,
+  createSmartLoopbackRouter
+} = require('./lib/lan-direct');
 const {
   createToken,
   readJsonBody,
@@ -131,7 +148,7 @@ async function createClientConsole(options = {}) {
   const lastPairPath = path.join(stateDir, 'client-pair.json');
   const htmlPath = path.join(__dirname, 'ui', 'client-console.html');
 
-  const publicKeyHex = await ensureClientKey(keyPath);
+  let publicKeyHex = await ensureClientKey(keyPath);
 
   let activeTunnels = [];
   let logs = [];
@@ -143,12 +160,190 @@ async function createClientConsole(options = {}) {
   let recoveryTimer = null;
   let recovering = false;
   let recoveryAttempts = 0;
+  let activeShare = null;
+  let shareLogs = [];
+  const enableLanDirect = options.enableLanDirect !== undefined ? Boolean(options.enableLanDirect) : true;
+  const allowLoopbackLanDirect = Boolean(options.allowLoopbackLanDirect);
+  let lanHostsHint = [];
+  let allowPcAirDrive = true;
+  let lastAnnouncedPeerShareActive = false;
+  let peerShareTimer = null;
+  let peerShareRetryTimer = null;
+  const airDriveMounts = new Map();
+
+  function unmountAllAirDrives() {
+    for (const h of airDriveMounts.values()) {
+      unmountWebDav(h);
+    }
+    airDriveMounts.clear();
+  }
+
+  async function remountActiveAirDrives() {
+    const remounted = [];
+    for (const [localPort, cur] of Array.from(airDriveMounts.entries())) {
+      const oldTarget = cur && cur.target;
+      await unmountWebDavAsync(cur);
+      airDriveMounts.delete(localPort);
+      const mRes = await mountWebDav({
+        localPort,
+        target: oldTarget || undefined,
+        openExplorer: false
+      });
+      if (mRes.ok) {
+        airDriveMounts.set(localPort, mRes);
+        remounted.push({ localPort, target: mRes.target, method: mRes.method });
+      }
+    }
+    return remounted;
+  }
+
+  function stopPeerShareTimers() {
+    if (peerShareRetryTimer) {
+      clearTimeout(peerShareRetryTimer);
+      peerShareRetryTimer = null;
+    }
+    if (peerShareTimer) {
+      clearInterval(peerShareTimer);
+      peerShareTimer = null;
+    }
+  }
+
+  function postPeerShareToConnectedHost(active, timeoutMs = 2000) {
+    return new Promise((resolve) => {
+      const filesTunnel = activeTunnels.find((t) => t.name === 'files') || activeTunnels[0];
+      if (!filesTunnel || !/^[0-9a-f]{64}$/i.test(publicKeyHex || '')) {
+        resolve(false);
+        return;
+      }
+      const payload = { active: Boolean(active), publicKeyHex };
+      if (active) {
+        if (!activeShare || !(activeShare.displayPair || activeShare.pairString)) {
+          resolve(false);
+          return;
+        }
+        payload.pairCode = activeShare.displayPair || activeShare.pairString;
+        payload.shareLabel = activeShare.shareLabel || path.basename(activeShare.shareDir || '') || 'p2pbeam';
+        payload.accessMode = activeShare.accessMode || 'readonly';
+        payload.hostName = activeShare.hostName || os.hostname();
+        if (enableLanDirect && typeof activeShare.getLanDirectInfo === 'function') {
+          const lanDirect = activeShare.getLanDirectInfo();
+          if (lanDirect) payload.lanDirect = lanDirect;
+        }
+      }
+      const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port: filesTunnel.p2pPort || filesTunnel.localPort,
+        path: '/api/peer-share',
+        method: 'POST',
+        timeout: timeoutMs,
+        headers: {
+          'content-type': 'application/json',
+          'content-length': raw.length,
+          connection: 'close'
+        }
+      }, (resp) => {
+        resp.resume();
+        const ok = resp.statusCode >= 200 && resp.statusCode < 300;
+        if (ok) lastAnnouncedPeerShareActive = Boolean(active);
+        resolve(ok);
+      });
+      req.on('error', () => resolve(false));
+      req.on('timeout', () => { req.destroy(); resolve(false); });
+      req.end(raw);
+    });
+  }
+
+  async function syncPeerShareNow({ forceOff = false } = {}) {
+    if (peerShareRetryTimer) {
+      clearTimeout(peerShareRetryTimer);
+      peerShareRetryTimer = null;
+    }
+    const shouldBeActive = !forceOff && Boolean(activeShare) && allowPcAirDrive && activeTunnels.length > 0;
+    if (!shouldBeActive) {
+      stopPeerShareTimers();
+      if (lastAnnouncedPeerShareActive && activeTunnels.length > 0) {
+        lastAnnouncedPeerShareActive = false;
+        await postPeerShareToConnectedHost(false, 1500);
+      }
+      return false;
+    }
+    if (!peerShareTimer) {
+      peerShareTimer = setInterval(() => {
+        if (activeShare && allowPcAirDrive && activeTunnels.length > 0) {
+          postPeerShareToConnectedHost(true, 2500).catch(() => {});
+        } else {
+          stopPeerShareTimers();
+        }
+      }, 20_000);
+      if (peerShareTimer.unref) peerShareTimer.unref();
+    }
+    const ok = await postPeerShareToConnectedHost(true, 3000);
+    if (!ok && activeShare && allowPcAirDrive && activeTunnels.length > 0) {
+      peerShareRetryTimer = setTimeout(() => {
+        peerShareRetryTimer = null;
+        if (activeShare && allowPcAirDrive && activeTunnels.length > 0) {
+          postPeerShareToConnectedHost(true, 3000).catch(() => {});
+        }
+      }, 2500);
+      if (peerShareRetryTimer.unref) peerShareRetryTimer.unref();
+    }
+    return ok;
+  }
 
   function pushLog(msg) {
     const line = `[${new Date().toISOString()}] ${msg}`;
     logs.push(line);
     if (logs.length > 150) logs.shift();
     appendLog(stateDir, 'client', msg);
+  }
+
+  function pushShareLog(msg) {
+    const line = `[${new Date().toISOString()}] ${msg}`;
+    shareLogs.push(line);
+    if (shareLogs.length > 80) shareLogs.shift();
+  }
+
+  function formatShareStatus() {
+    if (!activeShare) return null;
+    const stats = activeShare.getStats ? activeShare.getStats() : { transferCount: 0, recentTransfers: [] };
+    return {
+      shareDir: activeShare.shareDir,
+      accessMode: activeShare.accessMode,
+      shareGeneration: activeShare.shareGeneration || 1,
+      shareLabel: activeShare.shareLabel || path.basename(activeShare.shareDir || '') || 'p2pbeam',
+      webdavUrl: `http://127.0.0.1:${activeShare.clientPort || 18894}/dav/`,
+      hostName: activeShare.hostName,
+      fileSharePort: activeShare.fileSharePort,
+      clientPort: activeShare.clientPort,
+      startedAt: activeShare.startedAt,
+      ephemeral: Boolean(activeShare.ephemeral),
+      ttlMs: activeShare.ttlMs || null,
+      expiresAt: activeShare.expiresAt || null,
+      pairString: activeShare.pairString,
+      legacyPairString: activeShare.legacyPairString,
+      displayPair: activeShare.displayPair,
+      qrRows: activeShare.qrRows,
+      qrSize: activeShare.qrSize,
+      qrSvg: activeShare.qrSvg,
+      transferCount: stats.transferCount,
+      recentTransfers: stats.recentTransfers,
+      logs: shareLogs.slice(-30)
+    };
+  }
+
+  async function stopActiveShare() {
+    stopPeerShareTimers();
+    const cur = activeShare;
+    activeShare = null;
+    if (lastAnnouncedPeerShareActive && activeTunnels.length > 0) {
+      lastAnnouncedPeerShareActive = false;
+      await postPeerShareToConnectedHost(false, 1500);
+    }
+    if (!cur) return;
+    try { await cur.close('manual'); } catch {}
+    pushShareLog('[share] stopped');
+    pushLog('stopped local file share');
   }
 
   function stopRecoveryMonitor() {
@@ -168,7 +363,8 @@ async function createClientConsole(options = {}) {
         if (t.session && t.session.muxActive === true) {
           t.everMuxActive = true;
         }
-        const up = await probeTcpPort(t.localPort, 600);
+        const probePort = t.p2pPort || t.localPort;
+        const up = await probeTcpPort(probePort, 600);
         if (!up) {
           deadListener = true;
           break;
@@ -183,7 +379,7 @@ async function createClientConsole(options = {}) {
           t.probingDrop = true;
           t.everMuxActive = false;
           pushLog(`mux carrier closed on ${t.name}; probing tunnel status`);
-          probeLocalHealth(t.localPort, 20000).finally(() => {
+          probeLocalHealth(probePort, 20000).finally(() => {
             t.probingDrop = false;
           });
         }
@@ -216,12 +412,27 @@ async function createClientConsole(options = {}) {
   }
 
   async function disconnectAll(clearSpec = true) {
+    stopPeerShareTimers();
+    if (lastAnnouncedPeerShareActive && activeTunnels.length > 0) {
+      lastAnnouncedPeerShareActive = false;
+      await postPeerShareToConnectedHost(false, 1200);
+    }
+    lastAnnouncedPeerShareActive = false;
+    unmountAllAirDrives();
     stopRecoveryMonitor();
     authError = null;
     if (clearSpec) lastSpec = null;
     const list = activeTunnels;
     activeTunnels = [];
     for (const t of list) {
+      t.closed = true;
+      if (t.lanRetryTimer) {
+        clearTimeout(t.lanRetryTimer);
+        t.lanRetryTimer = null;
+      }
+      if (t.router) {
+        try { await t.router.close(); } catch {}
+      }
       try { await t.session.close(); } catch {}
     }
     state = 'idle';
@@ -241,11 +452,55 @@ async function createClientConsole(options = {}) {
     const started = [];
 
     try {
+      const fetchP2pHealth = (p2pPort) => new Promise((resolve) => {
+        const req = http.get(
+          { hostname: '127.0.0.1', port: p2pPort, path: '/health', timeout: 2500, headers: { connection: 'close' } },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              if (res.statusCode !== 200) { resolve(null); return; }
+              try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve(null); }
+            });
+            res.on('error', () => resolve(null));
+          }
+        );
+        req.on('error', () => resolve(null));
+        req.on('timeout', () => { req.destroy(); resolve(null); });
+      });
+
+      const tryUpgradeTunnelLanDirect = async (tunnelEntry, allowRetry = true) => {
+        if (!enableLanDirect || !tunnelEntry || tunnelEntry.closed || !tunnelEntry.router) return false;
+        const health = await fetchP2pHealth(tunnelEntry.p2pPort);
+        if (tunnelEntry.closed) return false;
+        if (health && health.lanDirect) {
+          const probe = await probeLanDirect(health.lanDirect, {
+            timeoutMs: 1500,
+            allowLoopback: allowLoopbackLanDirect
+          });
+          if (probe.ok && !tunnelEntry.closed) {
+            tunnelEntry.router.setLanDirect(probe);
+            tunnelEntry.transport = 'lan-direct';
+            tunnelEntry.lanHost = probe.host;
+            pushLog(`upgraded ${tunnelEntry.name} to LAN Direct (${probe.host}:${probe.port}, ${probe.rttMs}ms)`);
+            return true;
+          }
+        } else if (allowRetry && !tunnelEntry.closed) {
+          tunnelEntry.lanRetryTimer = setTimeout(() => {
+            tunnelEntry.lanRetryTimer = null;
+            tryUpgradeTunnelLanDirect(tunnelEntry, false).catch(() => {});
+          }, 1500);
+          if (tunnelEntry.lanRetryTimer.unref) tunnelEntry.lanRetryTimer.unref();
+        }
+        return false;
+      };
+
       for (const target of pair.targets) {
+        const p2pPort = await findFreeLoopbackPort();
         const cfg = bridge.quickstart.createClientPasswordConfig({
           masterSecret: pair.masterSecret,
           clientKeyPath: keyPath,
-          localPort: target.localPort
+          localPort: p2pPort
         });
         cfg.target = target.name;
 
@@ -273,19 +528,49 @@ async function createClientConsole(options = {}) {
           }
         });
 
-        started.push({
+        let tunnelEntry = null;
+        let router;
+        try {
+          router = await createSmartLoopbackRouter({
+            p2pPort,
+            localPort: target.localPort,
+            onFallback: () => {
+              if (tunnelEntry) {
+                tunnelEntry.transport = 'p2p';
+                tunnelEntry.lanHost = null;
+              }
+              pushLog(`LAN Direct dropped on ${target.name}; fell back to P2P`);
+            }
+          });
+        } catch (routerErr) {
+          try { await session.close(); } catch {}
+          throw routerErr;
+        }
+
+        tunnelEntry = {
           name: target.name,
           localPort: target.localPort,
+          p2pPort,
+          router,
+          transport: 'p2p',
+          lanHost: null,
+          closed: false,
+          lanRetryTimer: null,
           url: `http://127.0.0.1:${target.localPort}`,
           session,
           everMuxActive: false,
           probingDrop: false
-        });
+        };
+        started.push(tunnelEntry);
       }
 
       activeTunnels = started;
       state = 'connected';
       startRecoveryMonitor();
+      for (const t of activeTunnels) {
+        tryUpgradeTunnelLanDirect(t, true).catch(() => {});
+      }
+      syncPeerShareNow().catch(() => {});
       writeJsonPrivate(lastPairPath, {
         name: pair.name || null,
         targets: pair.targets,
@@ -293,6 +578,11 @@ async function createClientConsole(options = {}) {
       });
     } catch (err) {
       for (const t of started) {
+        t.closed = true;
+        if (t.lanRetryTimer) clearTimeout(t.lanRetryTimer);
+        if (t.router) {
+          try { await t.router.close(); } catch {}
+        }
         try { await t.session.close(); } catch {}
       }
       activeTunnels = [];
@@ -363,14 +653,22 @@ async function createClientConsole(options = {}) {
 
     try {
       if (req.method === 'GET' && pathname === '/api/status') {
-        const tunnels = await Promise.all(activeTunnels.map(async (t) => ({
-          name: t.name,
-          localPort: t.localPort,
-          url: t.url,
-          muxActive: t.session.muxActive,
-          activeConnections: t.session.activeConnections,
-          listening: await probeTcpPort(t.localPort)
-        })));
+        const tunnels = await Promise.all(activeTunnels.map(async (t) => {
+          const m = airDriveMounts.get(t.localPort);
+          return {
+            name: t.name,
+            localPort: t.localPort,
+            url: t.url,
+            transport: t.transport || 'p2p',
+            lanHost: t.lanHost || null,
+            muxActive: t.session.muxActive,
+            activeConnections: t.session.activeConnections,
+            listening: await probeTcpPort(t.localPort),
+            mount: m
+              ? { mounted: true, target: m.target, method: m.method }
+              : { mounted: false, target: null, method: null }
+          };
+        }));
 
         sendJson(res, 200, {
           ok: true,
@@ -379,8 +677,20 @@ async function createClientConsole(options = {}) {
           publicKeyHex,
           lastError,
           authError,
+          canMount: canMountLocally(),
+          airDrive: canMountLocally() ? await getAirDriveCapabilities() : null,
+          allowPcAirDrive,
           tunnels,
           lastSaved: readJson(lastPairPath, null),
+          shareActive: Boolean(activeShare),
+          shareSummary: activeShare ? {
+            shareDir: activeShare.shareDir,
+            accessMode: activeShare.accessMode,
+            hostName: activeShare.hostName,
+            displayPair: activeShare.displayPair,
+            expiresAt: activeShare.expiresAt || null,
+            transferCount: activeShare.getStats ? activeShare.getStats().transferCount : 0
+          } : null,
           logs
         });
         return;
@@ -449,6 +759,237 @@ async function createClientConsole(options = {}) {
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/share/status') {
+        sendJson(res, 200, { ok: true, active: Boolean(activeShare), allowPcAirDrive, share: formatShareStatus() });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/share/pc-airdrive') {
+        const body = await readJsonBody(req);
+        allowPcAirDrive = body.allow !== false;
+        await syncPeerShareNow({ forceOff: !allowPcAirDrive });
+        sendJson(res, 200, { ok: true, allowPcAirDrive });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/share/update') {
+        const body = await readJsonBody(req);
+        if (!activeShare) {
+          sendJson(res, 409, { ok: false, error: 'NO_ACTIVE_SHARE' });
+          return;
+        }
+        if (body.allowPcAirDrive !== undefined) {
+          allowPcAirDrive = Boolean(body.allowPcAirDrive);
+        }
+        if (Array.isArray(body.lanHosts)) {
+          lanHostsHint = body.lanHosts;
+          if (activeShare.setLanHosts) activeShare.setLanHosts(lanHostsHint);
+        }
+        activeShare.reconfigure({
+          dir: body.dir !== undefined ? String(body.dir).trim() : undefined,
+          accessMode: body.accessMode !== undefined ? String(body.accessMode).trim() : undefined
+        });
+        if (body.ttl !== undefined && activeShare.resetTtl) {
+          activeShare.resetTtl(body.ttl);
+        }
+        syncPeerShareNow().catch(() => {});
+        sendJson(res, 200, { ok: true, active: true, hotSwapped: true, allowPcAirDrive, share: formatShareStatus() });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/share/start') {
+        const body = await readJsonBody(req);
+        const dir = String(body.dir || '').trim();
+        if (!dir) {
+          sendJson(res, 400, { ok: false, error: 'dir is required' });
+          return;
+        }
+        if (body.allowPcAirDrive !== undefined) {
+          allowPcAirDrive = Boolean(body.allowPcAirDrive);
+        }
+        if (Array.isArray(body.lanHosts)) {
+          lanHostsHint = body.lanHosts;
+          if (activeShare && activeShare.setLanHosts) activeShare.setLanHosts(lanHostsHint);
+        }
+        if (activeShare && body.reuseTunnel === true && body.rotate !== true) {
+          activeShare.reconfigure({ dir, accessMode: body.accessMode || activeShare.accessMode });
+          syncPeerShareNow().catch(() => {});
+          sendJson(res, 200, { ok: true, active: true, hotSwapped: true, allowPcAirDrive, share: formatShareStatus() });
+          return;
+        }
+        await stopActiveShare();
+        shareLogs = [];
+        const freshCode = body.freshCode !== false;
+        const phoneShareStateDir = path.join(stateDir, 'phone-share-state');
+        if (body.rotate === true) {
+          try { fs.rmSync(phoneShareStateDir, { recursive: true, force: true }); } catch {}
+        }
+        let startedRef = null;
+        startedRef = await startQuickShare({
+          dir,
+          accessMode: body.accessMode || 'readonly',
+          hostName: (body.hostName && String(body.hostName).trim()) || os.hostname(),
+          ephemeral: freshCode,
+          stateDir: freshCode ? undefined : phoneShareStateDir,
+          persist: !freshCode,
+          compact: true,
+          tempBaseDir: path.join(stateDir, 'tmp'),
+          ttl: body.ttl || undefined,
+          maxFileMb: body.maxFileMb,
+          dailyQuotaMb: body.dailyQuotaMb,
+          startGate: body.startGate !== false,
+          lanHosts: lanHostsHint,
+          enableLanDirect,
+          allowLoopbackLanDirect,
+          onLog: (scope, msg) => {
+            pushShareLog(`[${scope}] ${msg}`);
+            pushLog(`[share:${scope}] ${msg}`);
+          },
+          onClose: (reason) => {
+            if (reason === 'ttl') {
+              pushLog('local file share auto-stopped (TTL expired)');
+              pushShareLog('[share] auto-stopped (timer expired)');
+            }
+            if (activeShare === startedRef) {
+              activeShare = null;
+              syncPeerShareNow({ forceOff: true }).catch(() => {});
+            }
+          }
+        });
+        activeShare = startedRef;
+        syncPeerShareNow().catch(() => {});
+        sendJson(res, 200, { ok: true, active: true, hotSwapped: false, allowPcAirDrive, share: formatShareStatus() });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/share/stop') {
+        await stopActiveShare();
+        sendJson(res, 200, { ok: true, active: false });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/identity/reset') {
+        const body = await readJsonBody(req);
+        await disconnectAll(true);
+        if (body.stopShare !== false) {
+          await stopActiveShare();
+        }
+        try { if (fs.existsSync(keyPath)) fs.unlinkSync(keyPath); } catch {}
+        try { if (fs.existsSync(lastPairPath)) fs.unlinkSync(lastPairPath); } catch {}
+        const gen = await bridge.keygen.generateClientKey(keyPath);
+        publicKeyHex = gen.publicKeyHex || gen.publicKey || '';
+        pushLog('reset client identity keypair -> ' + publicKeyHex.slice(0, 12));
+        sendJson(res, 200, { ok: true, publicKeyHex });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/airdrive/mount') {
+        const body = await readJsonBody(req);
+        const reqPort = body.localPort ? Number(body.localPort) : null;
+        const tunnel = reqPort
+          ? activeTunnels.find((t) => t.localPort === reqPort)
+          : activeTunnels[0];
+        if (!tunnel) {
+          sendJson(res, 409, { ok: false, error: 'NO_ACTIVE_TUNNEL' });
+          return;
+        }
+        const existing = airDriveMounts.get(tunnel.localPort);
+        if (existing && !body.dryRun) {
+          sendJson(res, 200, {
+            ok: true,
+            alreadyMounted: true,
+            localPort: tunnel.localPort,
+            target: existing.target,
+            method: existing.method,
+            davUrl: existing.davUrl
+          });
+          return;
+        }
+        const mRes = await mountWebDav({
+          localPort: tunnel.localPort,
+          target: body.target || undefined,
+          openExplorer: body.openExplorer !== false,
+          dryRun: Boolean(body.dryRun)
+        });
+        if (!mRes.ok) {
+          sendJson(res, 400, {
+            ok: false,
+            error: mRes.error || 'MOUNT_FAILED',
+            hint: mRes.hint || null,
+            davUrl: mRes.davUrl || `http://127.0.0.1:${tunnel.localPort}/dav/`
+          });
+          return;
+        }
+        if (!body.dryRun) {
+          airDriveMounts.set(tunnel.localPort, mRes);
+          pushLog(`Air-Drive mounted (${mRes.method}) on ${mRes.target} -> ${mRes.davUrl}`);
+        }
+        sendJson(res, 200, {
+          ok: true,
+          localPort: tunnel.localPort,
+          target: mRes.target,
+          method: mRes.method,
+          davUrl: mRes.davUrl,
+          dryRun: Boolean(body.dryRun)
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/airdrive/unmount') {
+        const body = await readJsonBody(req);
+        const reqPort = body.localPort ? Number(body.localPort) : null;
+        if (reqPort) {
+          const cur = airDriveMounts.get(reqPort);
+          if (cur) {
+            await unmountWebDavAsync(cur);
+            airDriveMounts.delete(reqPort);
+            pushLog(`Air-Drive unmounted on ${cur.target}`);
+          }
+        } else {
+          const entries = Array.from(airDriveMounts.values());
+          airDriveMounts.clear();
+          for (const cur of entries) {
+            await unmountWebDavAsync(cur);
+          }
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/airdrive/unlock-limit') {
+        const body = await readJsonBody(req);
+        const dryRun = Boolean(body.dryRun);
+        const r = await unlockWindowsWebClientLimit({ dryRun });
+        if (!r.ok) {
+          sendJson(res, (r.cancelled || process.platform !== 'win32') ? 400 : 500, r);
+          return;
+        }
+        const remounted = dryRun ? [] : await remountActiveAirDrives();
+        if (!dryRun) {
+          pushLog('Unlocked Windows WebClient limit to 4 GB');
+        }
+        sendJson(res, 200, { ...r, remounted });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/airdrive/install-rclone') {
+        const body = await readJsonBody(req);
+        const dryRun = Boolean(body.dryRun);
+        const r = await installWindowsRclone({ dryRun });
+        if (!r.ok) {
+          sendJson(res, process.platform !== 'win32' ? 400 : 500, r);
+          return;
+        }
+        const remounted = (!dryRun && r.status && r.status.rcloneReady)
+          ? await remountActiveAirDrives()
+          : [];
+        if (!dryRun) {
+          pushLog(`Installed managed rclone at ${r.rclonePath}`);
+        }
+        sendJson(res, 200, { ...r, remounted });
+        return;
+      }
+
       sendJson(res, 404, { ok: false, error: 'NOT_FOUND' });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err.message || String(err) });
@@ -466,8 +1007,10 @@ async function createClientConsole(options = {}) {
     pin,
     url: `http://127.0.0.1:${actualPort}/#t=${token}`,
     openUrl: `http://127.0.0.1:${actualPort}/open?code=${openCode}`,
-    publicKeyHex,
+    get publicKeyHex() { return publicKeyHex; },
     async close() {
+      stopPeerShareTimers();
+      await stopActiveShare();
       await disconnectAll();
       await new Promise((resolve) => server.close(resolve));
     }
@@ -475,6 +1018,7 @@ async function createClientConsole(options = {}) {
 }
 
 if (require.main === module) {
+  installTransientSocketGuards({ label: 'console-client' });
   const args = parseArgs(process.argv.slice(2));
   createClientConsole({
     port: args.port ? Number(args.port) : undefined,
