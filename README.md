@@ -31,11 +31,11 @@
 
 ---
 
-## Key Highlights (`v0.6.11` CLI / `v0.6.11-slim` Android)
+## Key Highlights (`v0.6.12` CLI / `v0.6.12-slim` Android)
 
 - **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** Connects across the internet via end-to-end encrypted `HyperDHT` E2EE, automatically upgrades same-LAN traffic to a direct **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + 256-bit token)** fast path, and falls back seamlessly to P2P when switching networks.
-- **Air-Drive (WebDAV `/dav/` & Windows Drive Selector `Auto` / `Z:`–`D:`):** Mount any PC or NAS folder on your phone or desktop, or mount your phone's storage in Windows Explorer with one click — featuring a **custom drive-letter selector (`Auto` + `Z:`–`D:` with busy-drive detection)**, **real RFC 4331 disk quota** (shows actual free/total GB in Windows Explorer instead of `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (auto-managed `rclone` + `WinFsp`, 4-stream chunked read bypassing the ~48 MB `0x800700DF` / 4 GB Windows WebClient limits), and **`🔓 Unlock 4 GB`**.
-- **Native Android App (`v0.6.11-slim`, ~18.7 MB, `arm64-v8a`):**
+- **Air-Drive (WebDAV `/dav/` & Windows Drive Selector `Auto` / `Z:`–`D:`):** Mount any PC or NAS folder on your phone or desktop, or mount your phone's storage in Windows Explorer with one click — featuring a **custom drive-letter selector (`Auto` + `Z:`–`D:` with immediate busy-drive detection)**, **real RFC 4331 disk quota** (shows actual free/total GB in Windows Explorer instead of `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (auto-managed `rclone` + `WinFsp`, 4-stream chunked read with timeout/retry/write-back resilience & clean exit unmount), **`🔓 Unlock 4 GB`**, persistent `SmartLoopbackRouter` (`localPort` preserved across Phone→PC LAN↔P2P failover and in-place LAN Direct hot-swap), and bounded-concurrency `PROPFIND` directory listing.
+- **Native Android App (`v0.6.12-slim`, ~17.8 MB, `arm64-v8a`):**
   - Distinct **Emerald-Green Download (`#16A34A`)** and **Sky-Blue Upload (`#0EA5E9`)** tray icons across List / Compact / Details views, Transfer Queue, In-App Previewer, and Web File Share.
   - Built-in file previewer (**zoomable images**, **text/code/log**, **PDF**, **Office** `.docx`/`.pptx`/`.xlsx`, and **HTTP Range audio/video streaming** over WebDAV).
   - 1-screen **Phone Air-Drive** host with **Internal Storage / SD Card / USB OTG** switcher, `Read-Only` / `+ Upload` / `Full` permissions, and **Biometric / Device Credential Security**.
@@ -56,7 +56,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### Android App (`v0.6.11-slim`)
+### Android App (`v0.6.12-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -68,7 +68,7 @@
 
 ### Prerequisites
 - **PC / Server:** `Node.js >= 20` (on Windows, install **WinFsp** if you want unlimited-size drive mounts via `rclone`)
-- **Android:** Download `p2pbeam-android-0.6.11-slim.apk` (`arm64-v8a`) from [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **Android:** Download `p2pbeam-android-0.6.12-slim.apk` (`arm64-v8a`) from [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### Installation (Windows / Linux / macOS / NAS / Termux)
 ```sh
@@ -162,13 +162,13 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.11-slim`)
+## 4. Android App (`v0.6.12-slim`)
 
 - **Color-Coded Transfer Actions:** Consistent **Green Download (`#16A34A` / `#10B981`)** and **Sky-Blue Upload (`#0EA5E9` / `#0284C7`)** tray icons across List / Compact / Details views, Bottom Sheet, Transfer Queue, Previewer (`Save`), and Web File Share.
-- **Clean 3-Tab Home UI:** Organized into **Connect** / **Share** / **Files** plus **⚙ Settings** (Device Public Key, Full Storage Access, custom Download folder, Preview Cache cleanup) and live **`· ⚡ LAN`** route badges.
+- **Clean 3-Tab Home UI:** Organized into **Connect** / **Share** / **Files** plus **⚙ Settings** (Device Public Key, Full Storage Access, custom Download folder, Preview Cache cleanup, Background & Battery setup) and live **`· ⚡ LAN`** route badges.
 - **1-Screen Phone Air-Drive & Storage Switcher:** Pick **📱 Internal Storage**, **💾 SD Card**, **📁 This Folder**, **📥 Downloads**, **📷 Camera**, or **📂 More…**, choose `Read-Only` / `+ Upload` / `Full`, and set an Auto-Stop timer (`15m / 30m / 1h / Manual`) with automatic **SD Card / USB OTG** detection, `SAF → Path` resolution, animated **`STARTING…`** loading indicator before **`LIVE`**, and real phone storage quota reporting over WebDAV.
 - **Mobile Security Suite:** Protect Start Share, privilege elevation, QR reveal (with Privacy Mask), folder changes, and Key Pair resets behind **BiometricPrompt / Device Credential**, plus **Lock App on Open**, **Fresh QR Code per session**, and **Auto-Stop Timer**.
-- **Live Client Bridge & Seamless Session Restore:** Toggle phone sharing inside an active session with Foreground Service + Heartbeat so the connected PC can open **Web View** or **Map Drive** immediately; reopening the app restores the active runtime session automatically, and reconnecting to the same host reuses the healthy tunnel without dropping mounted PC Air-Drives.
+- **Live Client Bridge, Keep-Alive & OEM Background Setup:** Holds `PARTIAL_WAKE_LOCK` and `WifiLock` continuously during active client sessions and shares so background peers stay connected, paired with an OEM-aware **Background & Wake-Up Setup** guide and warning banner (Xiaomi/HyperOS, Samsung, OPPO/Realme/OnePlus, Vivo/iQOO, Huawei/Honor); reopening the app restores active sessions automatically and reconnecting to the same host keeps mounted PC Air-Drives intact.
 - **In-App Previewer:** Tap any Remote or Local file to preview **Images** (pinch/double-tap zoom), **Text/Code/Log** (up to 512 KB), **PDF**, **Office** (`.docx`/`.pptx`/`.xlsx`), and **Video/Audio** (HTTP Range streaming over `/dav/`, 80 MiB LRU cache).
 
 Build instructions are in [android/README.md](android/README.md).

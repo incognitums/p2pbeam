@@ -31,11 +31,11 @@
 
 ---
 
-## จุดเด่นหลัก (`v0.6.11` CLI / `v0.6.11-slim` Android)
+## จุดเด่นหลัก (`v0.6.12` CLI / `v0.6.12-slim` Android)
 
 - **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย
-- **Air-Drive (WebDAV `/dav/` & ตัวเลือกอักษรไดรฟ์ Windows `Auto` / `Z:`–`D:`):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:` พร้อมตรวจไดรฟ์ที่ถูกใช้งานอยู่)**, **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331** (แสดงขนาด GB จริงแทน `1.00 PB`), ตัวช่วย **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp`, 4-stream chunked read) แก้ข้อจำกัดไฟล์ 48 MB (`0x800700DF`) / 4 GB ของ Windows WebClient และปุ่ม **`🔓 Unlock 4 GB`**
-- **Android App (`v0.6.11-slim`, ~18.7 MB, `arm64-v8a`):**
+- **Air-Drive (WebDAV `/dav/` & ตัวเลือกอักษรไดรฟ์ Windows `Auto` / `Z:`–`D:`):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:` พร้อมปฏิเสธไดรฟ์ที่ถูกใช้งานอยู่ทันที)**, **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331** (แสดงขนาด GB จริงแทน `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp`, 4-stream chunked read พร้อม timeout/retry/write-back resilience และ unmount อัตโนมัติเมื่อปิดโปรเซส), **`🔓 Unlock 4 GB`**, `SmartLoopbackRouter` ที่รักษา `localPort` เดิมข้ามการสลับ Phone→PC LAN↔P2P failover และการสับ LAN Direct แบบ in-place รวมถึง WebDAV `PROPFIND` แบบ bounded concurrency
+- **Android App (`v0.6.12-slim`, ~17.8 MB, `arm64-v8a`):**
   - ปุ่ม **Download สีเขียว (`#16A34A`)** และ **Upload สีฟ้า (`#0EA5E9`)** พร้อมไอคอนลูกศรเข้า-ออกถาดที่ชัดเจนเหมือนกันทั้งในแอปและหน้า Web View
   - พรีวิวไฟล์ในตัว (**รูปภาพ Zoom**, **Text/Code/Log**, **PDF**, **Office** `.docx`/`.pptx`/`.xlsx`, และสตรีม **วิดีโอ/เสียง** ผ่าน WebDAV Range)
   - แชร์ไฟล์จากมือถือเป็น **Phone Air-Drive** ในหน้าเดียว เลือก **Internal Storage / SD Card / USB OTG** หรือสิทธิ์ (`Read-Only` / `+ Upload` / `Full`) พร้อม **Biometric / Device Credential Security**
@@ -56,7 +56,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### แอป Android (`v0.6.11-slim`)
+### แอป Android (`v0.6.12-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -68,7 +68,7 @@
 
 ### สิ่งที่ต้องมี
 - **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
-- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.11-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.12-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### ติดตั้ง (PC / Linux / macOS / NAS / Termux)
 ```sh
@@ -162,13 +162,13 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.11-slim`)
+## 4. Android App (`v0.6.12-slim`)
 
 - **Distinct Color-Coded Icons:** แยก **Download (สีเขียว `#16A34A` / `#10B981`)** กับ **Upload (สีฟ้า `#0EA5E9` / `#0284C7`)** พร้อมไอคอนถาดลูกศรเหมือนกันทั้งหน้า List / Compact / Details, Bottom Sheet, Transfer Queue, ตัวพรีวิว (`Save`) และ Web File Share
-- **Clean 3-Tab Home UI:** แบ่งหน้าหลักเป็น **Connect** / **Share** / **Files** พร้อม **⚙ Settings** (ดู Device Public Key, ตั้งค่า Full Storage Access, โฟลเดอร์ดาวน์โหลด และล้าง Preview Cache) และป้าย **`· ⚡ LAN`** เมื่อเดินท่อผ่าน LAN Direct
+- **Clean 3-Tab Home UI:** แบ่งหน้าหลักเป็น **Connect** / **Share** / **Files** พร้อม **⚙ Settings** (ดู Device Public Key, ตั้งค่า Full Storage Access, โฟลเดอร์ดาวน์โหลด, ล้าง Preview Cache และตั้งค่า Background & Battery) และป้าย **`· ⚡ LAN`** เมื่อเดินท่อผ่าน LAN Direct
 - **1-Screen Phone Air-Drive & Internal/SD Card Switcher:** เลือกโฟลเดอร์ (`📱 Internal Storage` / `💾 SD Card` / `📁 This Folder` / `📥 Downloads` / `📷 Camera` / `📂 More…`), สิทธิ์ (`Read-Only` / `+ Upload` / `Full`) และเวลาหยุดอัตโนมัติ (`15m / 30m / 1h / Manual`) พร้อมตรวจจับ **SD Card / USB OTG**, แปลง `SAF → Path` อัตโนมัติ, ตัวหมุน animation **`STARTING…`** ระหว่างรอเปิดแชร์ก่อนขึ้น **`LIVE`**, และส่งข้อมูลพื้นที่ว่างจริงของมือถือผ่าน WebDAV
 - **Mobile Security Suite:** ยืนยันตัวตนด้วย **ลายนิ้วมือ / สแกนหน้า / รหัสปลดล็อกเครื่อง (`BiometricPrompt` + Device Credential)** ก่อน Start Share, ยกระดับสิทธิ์, เปิดดู QR (มี Privacy Mask), เปลี่ยนโฟลเดอร์ และ Reset Key Pair พร้อม **Lock App on Open**, **Fresh QR Code ทุกรอบ** และ **Auto-Stop Timer**
-- **Live Client Bridge & Seamless Session Restore:** เปิด/ปิดแชร์ไฟล์จากใน Session ได้ทันที พร้อม Foreground Service + Heartbeat และอนุญาตให้ PC ที่เชื่อมอยู่เปิด **Web View** หรือ **Map Drive** ของมือถือได้ เมื่อเปิดแอปขึ้นมาใหม่จะกู้คืน session ที่ยังทำงานอยู่ให้อัตโนมัติ และการกดเชื่อมต่อโฮสต์เดิมซ้ำจะใช้ tunnel เดิมต่อโดยไม่ทำให้ Air-Drive บน PC หลุด
+- **Live Client Bridge, Keep-Alive & OEM Background Setup:** ถือ `PARTIAL_WAKE_LOCK` และ `WifiLock` ต่อเนื่องตลอดระหว่างที่ session เชื่อมต่ออยู่หรือเปิด Phone Share เพื่อกันเครื่องหลุดเมื่อพับจอ/สลับแอป พร้อมแถบเตือนและหน้า **Background & Wake-Up Setup** แยกตามยี่ห้อ (Xiaomi/HyperOS, Samsung, OPPO/Realme/OnePlus, Vivo/iQOO, Huawei/Honor); เปิดแอปใหม่จะกู้คืน session อัตโนมัติและเชื่อมต่อโฮสต์เดิมต่อโดยไม่ทำให้ Air-Drive บน PC หลุด
 - **In-App Previewer:** แตะไฟล์ทั้ง Remote และ Local เพื่อพรีวิว **รูปภาพ** (Pinch/Double-tap Zoom), **Text/Code/Log** (สูงสุด 512 KB), **PDF**, **Office** (`.docx`/`.pptx`/`.xlsx`) และ **Video/Audio** (HTTP Range ผ่าน `/dav/`, LRU cache 80 MiB)
 
 วิธีบิลด์ APK เองดูได้ที่ [android/README.md](android/README.md)
