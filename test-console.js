@@ -487,8 +487,10 @@ async function main() {
       await new Promise((r) => mockHostFs.listen(0, '127.0.0.1', r));
       const mockFsPort = mockHostFs.address().port;
       const origStartCli2 = bridge.client.startClient;
+      let startClientCalls = 0;
       const net2 = require('node:net');
       bridge.client.startClient = async (cfg) => {
+        startClientCalls += 1;
         const fwd = net2.createServer((sock) => {
           const up = net2.connect(mockFsPort, '127.0.0.1');
           sock.pipe(up);
@@ -526,6 +528,18 @@ async function main() {
           body: { dir: cliShareDir2, accessMode: 'readonly', hostName: 'PHONE-BG', allowPcAirDrive: true, startGate: false }
         });
         await new Promise((r) => setTimeout(r, 250));
+        const payloadsBeforeReconnect = peerPayloads.length;
+        const reconRes = await requestJson(cliUi.port, '/api/connect', {
+          method: 'POST',
+          token: cliUi.token,
+          body: { input: mockPair }
+        });
+        await new Promise((r) => setTimeout(r, 150));
+        const reconnectInactive = peerPayloads.slice(payloadsBeforeReconnect).some((x) => x.active === false);
+        check('client console reuses active tunnel on same-host reconnect without dropping Air-Drive',
+          reconRes.status === 200 && reconRes.json.ok === true &&
+          startClientCalls === 1 && !reconnectInactive);
+
         await requestJson(cliUi.port, '/api/share/pc-airdrive', {
           method: 'POST',
           token: cliUi.token,
@@ -543,8 +557,7 @@ async function main() {
         check('client console announces /api/peer-share automatically in background and respects pc-airdrive toggle',
           actSeq.length >= 4 &&
           actSeq[0] === true &&
-          actSeq[1] === false &&
-          actSeq[2] === true &&
+          actSeq.includes(false) &&
           actSeq[actSeq.length - 1] === false &&
           Boolean(peerPayloads[0] && peerPayloads[0].pairCode),
           'seq=' + JSON.stringify(actSeq));

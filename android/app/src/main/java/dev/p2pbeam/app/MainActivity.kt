@@ -4882,6 +4882,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     private fun checkLocalStatus() {
         thread {
+            refreshRuntimeToken()
             val externalRunning = try {
                 val (code, _) = apiCall("GET", "/api/status")
                 code == 200 || code == 401
@@ -4920,7 +4921,13 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             }
 
             try {
-                val (code, json) = apiCall("GET", "/api/status")
+                var (code, json) = apiCall("GET", "/api/status")
+                if (code == 401) {
+                    refreshRuntimeToken()
+                    val retry = apiCall("GET", "/api/status")
+                    code = retry.first
+                    json = retry.second
+                }
                 runOnUiThread {
                     if (code == 200 && json.optBoolean("ok")) {
                         val pk = json.optString("publicKeyHex", "")
@@ -4930,12 +4937,29 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         val state = json.optString("state", "idle")
                         val ae = json.optJSONObject("authError")
                         val shareActive = json.optBoolean("shareActive", false)
+                        if (state == "connected" || shareActive) {
+                            startBeamService()
+                        }
                         pinRow.visibility = View.GONE
                         if (state == "declined" && ae != null) {
                             statusText.text = "⛔ ${ae.optString("title", "Access Declined")}: ${ae.optString("message", "")}"
                         } else if (state == "connected") {
                             val host = json.optString("hostName", "Peer")
-                            showSessionPage(host, connectedTargets)
+                            var targets = connectedTargets
+                            if (targets.isBlank()) {
+                                val arr = json.optJSONArray("tunnels")
+                                if (arr != null && arr.length() > 0) {
+                                    val parts = mutableListOf<String>()
+                                    for (i in 0 until arr.length()) {
+                                        val t = arr.optJSONObject(i) ?: continue
+                                        val nm = t.optString("name", "")
+                                        val lp = t.optInt("localPort", 0)
+                                        if (nm.isNotBlank() && lp > 0) parts.add("$nm:$lp")
+                                    }
+                                    targets = parts.joinToString(", ")
+                                }
+                            }
+                            showSessionPage(host, targets)
                         } else {
                             statusText.text = "Ready. Tap a saved device or scan QR code."
                         }

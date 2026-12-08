@@ -411,13 +411,14 @@ async function createClientConsole(options = {}) {
     if (recoveryTimer.unref) recoveryTimer.unref();
   }
 
-  async function disconnectAll(clearSpec = true) {
+  async function disconnectAll(clearSpec = true, opts = {}) {
     stopPeerShareTimers();
-    if (lastAnnouncedPeerShareActive && activeTunnels.length > 0) {
+    if (opts.announcePeerShareOff !== false && lastAnnouncedPeerShareActive && activeTunnels.length > 0) {
       lastAnnouncedPeerShareActive = false;
       await postPeerShareToConnectedHost(false, 1200);
+    } else if (opts.announcePeerShareOff !== false) {
+      lastAnnouncedPeerShareActive = false;
     }
-    lastAnnouncedPeerShareActive = false;
     unmountAllAirDrives();
     stopRecoveryMonitor();
     authError = null;
@@ -441,7 +442,27 @@ async function createClientConsole(options = {}) {
   }
 
   async function connectFromPair(pair, overridePassword, opts = {}) {
-    await disconnectAll(!opts.keepSpec);
+    const sameHost = Boolean(
+      lastSpec &&
+      lastSpec.pair &&
+      lastSpec.pair.masterSecret === pair.masterSecret
+    );
+    if (sameHost && state === 'connected' && activeTunnels.length > 0 && !opts.forceReconnect) {
+      let allHealthy = true;
+      for (const t of activeTunnels) {
+        if (!(await probeTcpPort(t.localPort, 600))) {
+          allHealthy = false;
+          break;
+        }
+      }
+      if (allHealthy) {
+        if (pair.name) hostName = pair.name;
+        if (activeShare) syncPeerShareNow().catch(() => {});
+        pushLog(`reused active tunnel for ${hostName || 'peer'}`);
+        return;
+      }
+    }
+    await disconnectAll(!opts.keepSpec, { announcePeerShareOff: !sameHost });
     state = 'connecting';
     lastError = null;
     authError = null;
