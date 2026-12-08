@@ -1,14 +1,17 @@
 package dev.p2pbeam.app
 
+import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -16,12 +19,14 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.WindowCompat
 import com.google.android.material.R as MaterialR
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -100,6 +105,39 @@ object FileViewUi {
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
+
+    fun configureDarkFullscreenDialog(dialog: Dialog, bgColor: Int) {
+        val win = dialog.window ?: return
+        win.setBackgroundDrawable(ColorDrawable(bgColor))
+        win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        @Suppress("DEPRECATION")
+        win.clearFlags(
+            WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION or
+                WindowManager.LayoutParams.FLAG_FULLSCREEN,
+        )
+        win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        win.statusBarColor = bgColor
+        win.navigationBarColor = bgColor
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = win.attributes
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            win.attributes = lp
+        }
+        WindowCompat.setDecorFitsSystemWindows(win, false)
+    }
+
+    fun finalizeDarkFullscreenDialog(dialog: Dialog) {
+        try {
+            val win = dialog.window ?: return
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            val decor = win.peekDecorView() ?: return
+            val ctrl = WindowCompat.getInsetsController(win, decor)
+            ctrl.isAppearanceLightStatusBars = false
+            ctrl.isAppearanceLightNavigationBars = false
+        } catch (_: Exception) {}
+    }
 
     fun rippleCard(
         fillHex: String,

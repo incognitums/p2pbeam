@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
+import android.media.session.MediaSession
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -25,14 +27,21 @@ class BeamService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "p2pbeam_channel"
+        private const val MEDIA_CHANNEL_ID = "p2pbeam_media_channel"
         private const val DONE_CHANNEL_ID = "p2pbeam_done_channel"
         private const val NOTIF_ID = 1001
+        private const val MEDIA_NOTIF_ID = 1002
         private const val DONE_NOTIF_BASE = 1010
         private const val ACTION_STOP = "dev.p2pbeam.app.STOP"
         private const val ACTION_STOP_SHARE = "dev.p2pbeam.app.STOP_SHARE"
         private const val ACTION_CANCEL_TRANSFER = "dev.p2pbeam.app.CANCEL_TRANSFER"
+        private const val ACTION_AUDIO_PREV = "dev.p2pbeam.app.AUDIO_PREV"
+        private const val ACTION_AUDIO_TOGGLE = "dev.p2pbeam.app.AUDIO_TOGGLE"
+        private const val ACTION_AUDIO_NEXT = "dev.p2pbeam.app.AUDIO_NEXT"
+        private const val ACTION_AUDIO_STOP = "dev.p2pbeam.app.AUDIO_STOP"
         private const val WAKELOCK_RENEW_MS = 45 * 60 * 1000L
         const val EXTRA_OPEN_QUEUE = "open_queue"
+        const val EXTRA_OPEN_AUDIO = "open_audio"
 
         @Volatile
         private var instance: BeamService? = null
@@ -47,7 +56,19 @@ class BeamService : Service() {
         private var wantSessionLocks = false
 
         @Volatile
+        private var wantAudioLocks = false
+
+        @Volatile
         private var activeSessionHost: String? = null
+
+        @Volatile
+        private var activeAudioTitle: String? = null
+
+        @Volatile
+        private var activeAudioSubtitle: String? = null
+
+        @Volatile
+        private var activeAudioPlaying = false
 
         @Volatile
         private var activeShareLabel: String? = null
@@ -61,7 +82,7 @@ class BeamService : Service() {
         private val doneSeq = AtomicInteger(0)
 
         private fun needsWakeLocks(): Boolean =
-            wantTransferLocks || wantShareLocks || wantSessionLocks
+            wantTransferLocks || wantShareLocks || wantSessionLocks || wantAudioLocks
 
         fun ensureRunning(context: Context) {
             if (instance != null) return
@@ -83,6 +104,31 @@ class BeamService : Service() {
             wantSessionLocks = connected
             activeSessionHost = if (connected && !hostName.isNullOrBlank()) hostName else null
             if (connected) {
+                ensureRunning(appContext)
+            }
+            instance?.let { svc ->
+                svc.applyTransferLockState(needsWakeLocks())
+                updateTransferNotification(
+                    appContext,
+                    TransferManager.getActiveJob(),
+                    TransferManager.getQueuedCount(),
+                )
+            }
+        }
+
+        fun setAudioState(
+            context: Context,
+            active: Boolean,
+            title: String? = null,
+            subtitle: String? = null,
+            isPlaying: Boolean = false,
+        ) {
+            val appContext = context.applicationContext
+            wantAudioLocks = active && !title.isNullOrBlank()
+            activeAudioTitle = if (wantAudioLocks) title else null
+            activeAudioSubtitle = if (wantAudioLocks) subtitle else null
+            activeAudioPlaying = wantAudioLocks && isPlaying
+            if (wantAudioLocks) {
                 ensureRunning(appContext)
             }
             instance?.let { svc ->
@@ -160,7 +206,28 @@ class BeamService : Service() {
             try {
                 val nm = appContext.getSystemService(NotificationManager::class.java)
                 nm?.notify(NOTIF_ID, notif)
+                syncSeparateMediaNotification(appContext, nm, activeJob)
             } catch (_: SecurityException) {}
+        }
+
+        private fun syncSeparateMediaNotification(
+            context: Context,
+            nm: NotificationManager?,
+            activeJob: TransferJob?,
+        ) {
+            if (nm == null) return
+            if (activeAudioTitle != null && (activeJob != null || activeShareLabel != null)) {
+                nm.notify(MEDIA_NOTIF_ID, buildMediaNotification(context))
+            } else {
+                nm.cancel(MEDIA_NOTIF_ID)
+            }
+        }
+
+        private fun cancelSeparateMediaNotification(context: Context) {
+            try {
+                context.applicationContext.getSystemService(NotificationManager::class.java)
+                    ?.cancel(MEDIA_NOTIF_ID)
+            } catch (_: Exception) {}
         }
 
         fun notifyTransferFinished(context: Context, job: TransferJob) {
@@ -210,28 +277,100 @@ class BeamService : Service() {
                     "p2pbeam Tunnel & Transfers",
                     NotificationManager.IMPORTANCE_LOW,
                 )
+                val media = NotificationChannel(
+                    MEDIA_CHANNEL_ID,
+                    "p2pbeam Audio Player",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setShowBadge(false)
+                }
                 val done = NotificationChannel(
                     DONE_CHANNEL_ID,
                     "p2pbeam Transfer Alerts",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 )
                 nm.createNotificationChannel(ongoing)
+                nm.createNotificationChannel(media)
                 nm.createNotificationChannel(done)
             }
         }
 
-        private fun tapMainIntent(context: Context, openQueue: Boolean): PendingIntent {
+        private fun tapMainIntent(
+            context: Context,
+            openQueue: Boolean,
+            openAudio: Boolean = false,
+        ): PendingIntent {
             val intent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_OPEN_QUEUE, openQueue)
+                if (openAudio) putExtra(EXTRA_OPEN_AUDIO, true)
             }
-            val reqCode = if (openQueue) 12 else 11
+            val reqCode = when {
+                openAudio -> 13
+                openQueue -> 12
+                else -> 11
+            }
             return PendingIntent.getActivity(
                 context,
                 reqCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+        }
+
+        private fun audioActionIntent(context: Context, reqCode: Int, action: String): PendingIntent {
+            return PendingIntent.getService(
+                context,
+                reqCode,
+                Intent(context, BeamService::class.java).setAction(action),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        private fun buildMediaNotification(context: Context): Notification {
+            val toggleIcon = if (activeAudioPlaying) {
+                android.R.drawable.ic_media_pause
+            } else {
+                android.R.drawable.ic_media_play
+            }
+            val toggleLabel = if (activeAudioPlaying) "Pause" else "Play"
+            val prevAction = Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_media_previous),
+                "Previous",
+                audioActionIntent(context, 3, ACTION_AUDIO_PREV),
+            ).build()
+            val toggleAction = Notification.Action.Builder(
+                Icon.createWithResource(context, toggleIcon),
+                toggleLabel,
+                audioActionIntent(context, 4, ACTION_AUDIO_TOGGLE),
+            ).build()
+            val nextAction = Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_media_next),
+                "Next",
+                audioActionIntent(context, 5, ACTION_AUDIO_NEXT),
+            ).build()
+
+            val style = Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2)
+            val tok: MediaSession.Token? = AudioPlayerManager.getMediaSessionToken()
+            if (tok != null) {
+                style.setMediaSession(tok)
+            }
+
+            return Notification.Builder(context, MEDIA_CHANNEL_ID)
+                .setContentTitle(activeAudioTitle ?: "p2pbeam Audio")
+                .setContentText(activeAudioSubtitle ?: "Audio player")
+                .setSmallIcon(toggleIcon)
+                .setOngoing(activeAudioPlaying)
+                .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setCategory(Notification.CATEGORY_TRANSPORT)
+                .setContentIntent(tapMainIntent(context, openQueue = false, openAudio = true))
+                .addAction(prevAction)
+                .addAction(toggleAction)
+                .addAction(nextAction)
+                .setStyle(style)
+                .build()
         }
 
         private fun buildOngoingNotification(
@@ -300,6 +439,8 @@ class BeamService : Service() {
                     .setProgress(0, 0, false)
                     .addAction(android.R.drawable.ic_media_pause, "Stop Share", stopShareIntent)
                     .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop All", stopIntent)
+            } else if (activeAudioTitle != null) {
+                return buildMediaNotification(context)
             } else {
                 val host = activeSessionHost
                 val idleText = when {
@@ -382,15 +523,28 @@ class BeamService : Service() {
             renewHandler.removeCallbacks(shareExpiryRunnable)
             wantShareLocks = false
             wantSessionLocks = false
+            wantAudioLocks = false
             activeSessionHost = null
+            activeAudioTitle = null
+            activeAudioSubtitle = null
+            activeAudioPlaying = false
             activeShareLabel = null
             activeShareExpiresAtMs = 0L
             activeShareTransfers = 0
             wantTransferLocks = false
+            AudioPlayerManager.stop(applicationContext)
+            cancelSeparateMediaNotification(applicationContext)
             stopLocalShareAsync(applicationContext)
             TransferManager.cancelAll(applicationContext)
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        when (intent?.action) {
+            ACTION_AUDIO_PREV -> AudioPlayerManager.previous(applicationContext)
+            ACTION_AUDIO_TOGGLE -> AudioPlayerManager.togglePlayPause(applicationContext)
+            ACTION_AUDIO_NEXT -> AudioPlayerManager.next(applicationContext)
+            ACTION_AUDIO_STOP -> AudioPlayerManager.stop(applicationContext)
         }
 
         if (intent?.action == ACTION_STOP_SHARE) {
@@ -401,12 +555,15 @@ class BeamService : Service() {
             activeShareTransfers = 0
             stopLocalShareAsync(applicationContext)
             applyTransferLockState(needsWakeLocks())
+            val activeJob = TransferManager.getActiveJob()
             val n = buildOngoingNotification(
                 applicationContext,
-                TransferManager.getActiveJob(),
+                activeJob,
                 TransferManager.getQueuedCount(),
             )
             startForeground(NOTIF_ID, n)
+            val nm = applicationContext.getSystemService(NotificationManager::class.java)
+            syncSeparateMediaNotification(applicationContext, nm, activeJob)
             return START_STICKY
         }
 
@@ -414,13 +571,16 @@ class BeamService : Service() {
             TransferManager.cancelActive(applicationContext)
         }
 
+        val activeJob = TransferManager.getActiveJob()
         val notif = buildOngoingNotification(
             applicationContext,
-            TransferManager.getActiveJob(),
+            activeJob,
             TransferManager.getQueuedCount(),
         )
         startForeground(NOTIF_ID, notif)
         instance = this
+        val nm = applicationContext.getSystemService(NotificationManager::class.java)
+        syncSeparateMediaNotification(applicationContext, nm, activeJob)
         scheduleShareExpiryCheck(wantShareLocks, activeShareExpiresAtMs)
         if (needsWakeLocks()) {
             applyTransferLockState(true)
@@ -437,6 +597,7 @@ class BeamService : Service() {
         }
         wifiLock?.let { if (it.isHeld) it.release() }
         wakeLock?.let { if (it.isHeld) it.release() }
+        cancelSeparateMediaNotification(applicationContext)
         super.onDestroy()
     }
 
@@ -444,12 +605,18 @@ class BeamService : Service() {
         renewHandler.removeCallbacks(shareExpiryRunnable)
         wantShareLocks = false
         wantSessionLocks = false
+        wantAudioLocks = false
         wantTransferLocks = false
         activeSessionHost = null
+        activeAudioTitle = null
+        activeAudioSubtitle = null
+        activeAudioPlaying = false
         activeShareLabel = null
         activeShareExpiresAtMs = 0L
         activeShareTransfers = 0
         applyTransferLockState(false)
+        AudioPlayerManager.stop(applicationContext)
+        cancelSeparateMediaNotification(applicationContext)
         stopLocalShareAsync(applicationContext)
         TransferManager.cancelAll(applicationContext)
         stopSelf()

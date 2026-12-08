@@ -168,6 +168,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private lateinit var btnConnectBgWarning: Button
     private lateinit var btnShareBgWarning: Button
     private lateinit var btnShareGrantAccess: Button
+    private lateinit var miniPlayerHolder: MiniPlayerHolder
+    private val audioPlayerListener = object : AudioPlayerListener {
+        override fun onAudioStateChanged(state: AudioPlayerState) {
+            if (::miniPlayerHolder.isInitialized) {
+                AudioPlayerUi.bindMiniPlayer(miniPlayerHolder, state)
+            }
+        }
+    }
     private lateinit var shareFolderText: TextView
     private lateinit var btnShareModeRo: TextView
     private lateinit var btnShareModeUp: TextView
@@ -330,6 +338,19 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        @Suppress("DEPRECATION")
+        window.apply {
+            clearFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            statusBarColor = Color.parseColor("#0F172A")
+            navigationBarColor = Color.parseColor("#090D16")
+        }
+        try {
+            val ctrl = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            ctrl.isAppearanceLightStatusBars = false
+            ctrl.isAppearanceLightNavigationBars = false
+        } catch (_: Exception) {}
 
         val prefs = getSharedPreferences("p2pbeam", MODE_PRIVATE)
         securityPrefs = ShareSecurityPrefs.load(this)
@@ -1395,7 +1416,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             setTextColor(Color.parseColor("#E8EEFC"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.START
+            isClickable = true
+            isFocusable = true
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = d(6) }
+            setOnClickListener { openBookmarksHistorySheet() }
         }
         btnViewMode = FileViewUi.pillButton(
             context = this,
@@ -1779,8 +1803,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         homeStageFrame.addView(sharePage)
         homeStageFrame.addView(sessionPage)
 
+        miniPlayerHolder = AudioPlayerUi.createMiniPlayer(this) { openFullAudioPlayer() }
         rootContainer.addView(homeHeader)
         rootContainer.addView(homeStageFrame)
+        rootContainer.addView(miniPlayerHolder.root)
         rootContainer.addView(bottomNavBar)
 
         appLockOverlay = LinearLayout(this).apply {
@@ -1913,6 +1939,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             lastBackgroundedAtMs = 0L
         }
         TransferManager.addListener(this)
+        AudioPlayerManager.addListener(audioPlayerListener)
+        if (::miniPlayerHolder.isInitialized) {
+            AudioPlayerUi.bindMiniPlayer(miniPlayerHolder, AudioPlayerManager.getState())
+        }
         val jobs = TransferManager.getJobsSnapshot()
         val active = TransferManager.getActiveJob()
         updateTransferUi(jobs, active)
@@ -1992,6 +2022,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             it.direction == TransferDirection.DOWNLOAD && it.state == TransferState.DONE
         }
         TransferManager.removeListener(this)
+        AudioPlayerManager.removeListener(audioPlayerListener)
         super.onStop()
     }
 
@@ -2020,6 +2051,12 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             intent.removeExtra(BeamService.EXTRA_OPEN_QUEUE)
             if (queueDialog?.isShowing != true) {
                 showTransferQueueDialog()
+            }
+        }
+        if (intent?.getBooleanExtra(BeamService.EXTRA_OPEN_AUDIO, false) == true) {
+            intent.removeExtra(BeamService.EXTRA_OPEN_AUDIO)
+            if (AudioPlayerManager.getState().currentTrack != null) {
+                openFullAudioPlayer()
             }
         }
     }
@@ -2543,6 +2580,113 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         refreshDestinationStrip()
     }
 
+    private fun currentFolderShortcut(): FolderShortcut? {
+        return if (activeTab == FileTab.REMOTE) {
+            if (!isConnectedSession) null else LibraryStore.makeRemoteShortcut(
+                connectedHost,
+                currentRemotePath,
+                formatRemoteBreadcrumb(currentRemotePath),
+            )
+        } else {
+            val loc = currentLocalLocation ?: return null
+            LibraryStore.makeLocalShortcut(loc)
+        }
+    }
+
+    private fun openFolderShortcut(shortcut: FolderShortcut) {
+        if (shortcut.isRemote) {
+            if (!isConnectedSession) {
+                Toast.makeText(this, "Connect to ${shortcut.hostName.ifBlank { "peer" }} first", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (shortcut.hostName.isNotBlank() && shortcut.hostName != connectedHost) {
+                Toast.makeText(this, "Connect to ${shortcut.hostName} first (active: $connectedHost)", Toast.LENGTH_SHORT).show()
+                return
+            }
+            activeTab = FileTab.REMOTE
+            applyTabVisibility()
+            openRemoteDirectory(shortcut.remotePath)
+        } else {
+            val loc = LibraryStore.toLocalLocation(shortcut)
+            if (loc == null) {
+                Toast.makeText(this, "Folder no longer exists: ${shortcut.displayPath}", Toast.LENGTH_SHORT).show()
+                return
+            }
+            safNavStack.clear()
+            currentLocalLocation = loc
+            if (searchInput.text.isNotEmpty()) searchInput.setText("")
+            if (activeTab != FileTab.LOCAL) {
+                switchTab(FileTab.LOCAL)
+            } else {
+                loadLocalList()
+            }
+        }
+    }
+
+    private fun openBookmarksHistorySheet() {
+        LibraryUi.showBookmarksHistorySheet(
+            activity = this,
+            currentShortcut = currentFolderShortcut(),
+            connectedHost = connectedHost,
+            isConnected = isConnectedSession,
+            onOpenShortcut = { sc -> openFolderShortcut(sc) },
+        )
+    }
+
+    private fun openMyPlaylistsSheet() {
+        LibraryUi.showMyPlaylistsSheet(
+            activity = this,
+            connectedHost = connectedHost,
+            isConnected = isConnectedSession,
+            fileShareUrl = fileShareUrl,
+            onPlayTracks = { tracks, idx ->
+                val wasMiniActive = AudioPlayerManager.getState().currentTrack != null
+                AudioPlayerManager.playPlaylist(applicationContext, tracks, idx)
+                if (!wasMiniActive) openFullAudioPlayer()
+            },
+        )
+    }
+
+    private fun collectCurrentFolderSavedTracks(): List<SavedTrackItem> {
+        return if (activeTab == FileTab.REMOTE) {
+            val folderLabel = "$connectedHost · ${formatRemoteBreadcrumb(currentRemotePath)}"
+            currentEntries
+                .filter { it.type != "dir" && FilePreviewUi.isAudioFile(it.name) }
+                .sortedWith(compareBy { it.name.lowercase(Locale.ROOT) })
+                .map { item ->
+                    val itemRel = joinRel(currentRemotePath, item.name)
+                    SavedTrackItem(
+                        id = "remote:$connectedHost:$itemRel",
+                        title = item.name,
+                        subtitle = folderLabel,
+                        isRemote = true,
+                        hostName = connectedHost,
+                        remoteRelPath = itemRel,
+                        fileSize = item.size,
+                    )
+                }
+        } else {
+            val loc = currentLocalLocation ?: return emptyList()
+            val folderLabel = "Local · ${loc.displayPath}"
+            currentLocalEntries
+                .filter { !it.isDir && FilePreviewUi.isAudioFile(it.name, it.mimeType) }
+                .sortedWith(compareBy { it.name.lowercase(Locale.ROOT) })
+                .mapNotNull { item ->
+                    val uri = resolveLocalMediaUri(item) ?: return@mapNotNull null
+                    val idKey = item.filePath ?: item.contentUri?.toString() ?: item.name
+                    SavedTrackItem(
+                        id = "local:$idKey",
+                        title = item.name,
+                        subtitle = folderLabel,
+                        isRemote = false,
+                        localUri = uri.toString(),
+                        localFilePath = item.filePath.orEmpty(),
+                        fileSize = item.size,
+                    )
+                }
+        }
+    }
+
     private fun showHeaderOverflowSheet() {
         val dest = LocalStorageManager.getActiveDestination(applicationContext)
         val actions = mutableListOf<SheetAction>()
@@ -2567,6 +2711,34 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     title = "Transfer & Diagnostic Logs",
                     subtitle = "View recent uploads, downloads and device log",
                     onClick = { showTransferLogs() },
+                ),
+            )
+        }
+        actions.add(
+            SheetAction(
+                icon = "⭐",
+                title = "Bookmarks & Recent Folders",
+                subtitle = "Pin favorite folders or jump back to recent paths",
+                onClick = { openBookmarksHistorySheet() },
+            ),
+        )
+        actions.add(
+            SheetAction(
+                icon = "🎵",
+                title = "My Playlists",
+                subtitle = "Play & manage your saved audio playlists",
+                onClick = { openMyPlaylistsSheet() },
+            ),
+        )
+        val folderAudioTracks = collectCurrentFolderSavedTracks()
+        if (folderAudioTracks.isNotEmpty()) {
+            val curName = currentFolderShortcut()?.label ?: "Current Folder"
+            actions.add(
+                SheetAction(
+                    icon = "➕",
+                    title = "Add Folder Audio to Playlist",
+                    subtitle = "${folderAudioTracks.size} audio file(s) in $curName",
+                    onClick = { LibraryUi.showAddToPlaylistSheet(this, folderAudioTracks, curName) },
                 ),
             )
         }
@@ -3311,6 +3483,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                                 stopSessionWatcher()
                                 stopShareWatcher()
                                 TransferManager.cancelAll(applicationContext)
+                                AudioPlayerManager.stopIfRemote(applicationContext)
                                 BeamService.setSessionState(applicationContext, false)
                                 BeamService.setShareState(applicationContext, false, null)
                                 updateHomeLivePill()
@@ -3390,6 +3563,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         currentAuthError = ae
         stopSessionWatcher()
         TransferManager.cancelAll(applicationContext)
+        AudioPlayerManager.stopIfRemote(applicationContext)
         BeamService.setSessionState(applicationContext, false)
         val title = ae.optString("title", "Access Declined")
         val message = ae.optString("message", "Server rejected this device.")
@@ -3520,8 +3694,6 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         btnQuickDisconnect.text = "Disconnect"
         btnQuickDisconnect.background = FileViewUi.ripplePill("#991B1B", FileViewUi.dp(this, 8).toFloat())
         activeTab = FileTab.REMOTE
-        currentLocalLocation = null
-        safNavStack.clear()
         updateAccessBadge("upload")
         applyTabVisibility()
         refreshDestinationStrip()
@@ -3550,8 +3722,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         btnQuickLogs.visibility = View.GONE
         btnQuickDisconnect.visibility = View.GONE
         if (::btnSessionShare.isInitialized) btnSessionShare.visibility = View.GONE
-        safNavStack.clear()
-        currentLocalLocation = LocalStorageManager.getActiveDestination(applicationContext)
+        ensureValidLocalLocation()
         activeTab = FileTab.LOCAL
         applyTabVisibility()
         refreshDestinationStrip()
@@ -3587,11 +3758,17 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 }
             }
         } else {
-            if (currentLocalLocation == null) {
-                safNavStack.clear()
-                currentLocalLocation = LocalStorageManager.getActiveDestination(applicationContext)
-            }
+            ensureValidLocalLocation()
             loadLocalList()
+        }
+    }
+
+    private fun ensureValidLocalLocation() {
+        val existing = currentLocalLocation
+        val stillValid = existing != null && (existing.fileDir == null || existing.fileDir.isDirectory)
+        if (!stillValid) {
+            safNavStack.clear()
+            currentLocalLocation = LocalStorageManager.getActiveDestination(applicationContext)
         }
     }
 
@@ -3671,6 +3848,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         btnUpDir.visibility = if (LocalStorageManager.canNavigateUp(loc, safNavStack.size)) View.VISIBLE else View.GONE
         applyTabVisibility()
         refreshDestinationStrip()
+        LibraryStore.recordHistory(applicationContext, LibraryStore.makeLocalShortcut(loc))
         sessionStatusText.text = "Loading ${loc.displayPath}..."
 
         thread {
@@ -3745,10 +3923,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 null
             }
 
+            val isMedia = !entry.isDir && !entry.isApk &&
+                FilePreviewUi.detectKind(entry.name, entry.mimeType) == PreviewKind.MEDIA
+
             val primaryPair: Pair<String?, String> = when {
                 entry.isDir -> null to "#24324D"
                 canQuickUpload -> "Upload" to "#0EA5E9"
                 entry.isApk -> "Install" to "#16A34A"
+                isMedia -> "▶ Play" to "#2563EB"
                 else -> "Open" to "#24324D"
             }
 
@@ -3760,7 +3942,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     detailButtons.add("Upload" to { uploadLocalEntryToRemote(entry) })
                 }
                 if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, entry.mimeType)) {
-                    detailButtons.add("👁️ Preview" to { openLocalPreview(entry) })
+                    detailButtons.add((if (isMedia) "▶ Play" else "👁️ Preview") to { openLocalPreview(entry) })
                 }
                 detailButtons.add(
                     if (entry.isApk) {
@@ -3802,6 +3984,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         when {
                             canQuickUpload -> uploadLocalEntryToRemote(entry)
                             entry.isApk -> installLocalApk(entry)
+                            isMedia -> openLocalPreview(entry)
                             else -> openLocalEntry(entry)
                         }
                     }
@@ -3828,6 +4011,26 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ),
             )
             val childLoc = LocalStorageManager.buildChildLocation(applicationContext, loc, entry)
+            if (childLoc != null) {
+                val bmSc = LibraryStore.makeLocalShortcut(childLoc, entry.name)
+                val isBm = LibraryStore.isBookmarked(applicationContext, bmSc.id)
+                actions.add(
+                    SheetAction(
+                        icon = if (isBm) "★" else "⭐",
+                        title = if (isBm) "Remove Bookmark" else "Bookmark Folder",
+                        subtitle = childLoc.displayPath,
+                        isSelected = isBm,
+                        onClick = {
+                            val added = LibraryStore.toggleBookmark(applicationContext, bmSc)
+                            Toast.makeText(
+                                this,
+                                if (added) "Bookmarked ${entry.name}" else "Removed bookmark",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    ),
+                )
+            }
             val activeDest = LocalStorageManager.getActiveDestination(applicationContext)
             if (childLoc != null && !LocalStorageManager.isSameLocation(childLoc, activeDest)) {
                 actions.add(
@@ -3863,16 +4066,54 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 )
             } else {
                 if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, entry.mimeType)) {
+                    val isAudio = FilePreviewUi.isAudioFile(entry.name, entry.mimeType)
+                    val isMedia = FilePreviewUi.detectKind(entry.name, entry.mimeType) == PreviewKind.MEDIA
                     actions.add(
                         SheetAction(
-                            icon = "👁️",
-                            title = "Preview",
-                            subtitle = "View inside p2pbeam",
+                            icon = when {
+                                isAudio -> "🎵"
+                                isMedia -> "🎬"
+                                else -> "👁️"
+                            },
+                            title = when {
+                                isAudio -> "Play Audio"
+                                isMedia -> "Play Video"
+                                else -> "Preview"
+                            },
+                            subtitle = when {
+                                isAudio -> "Play in p2pbeam background audio player"
+                                isMedia -> "Play inside p2pbeam video player"
+                                else -> "View inside p2pbeam"
+                            },
                             accentHex = "#0F172A",
                             strokeHex = "#38BDF8",
                             onClick = { openLocalPreview(entry) },
                         ),
                     )
+                    if (isAudio) {
+                        actions.add(
+                            SheetAction(
+                                icon = "➕",
+                                title = "Add to Playlist",
+                                subtitle = "Save ${entry.name} to a custom playlist",
+                                onClick = {
+                                    val uri = LocalStorageManager.getSharableUri(this, entry)
+                                    if (uri != null) {
+                                        val item = SavedTrackItem(
+                                            id = "local:${entry.filePath ?: entry.contentUri?.toString() ?: entry.name}",
+                                            title = entry.name,
+                                            subtitle = "Local · ${loc.displayPath}",
+                                            isRemote = false,
+                                            localUri = uri.toString(),
+                                            localFilePath = entry.filePath.orEmpty(),
+                                            fileSize = entry.size,
+                                        )
+                                        LibraryUi.showAddToPlaylistSheet(this, listOf(item), entry.name)
+                                    }
+                                },
+                            ),
+                        )
+                    }
                 }
                 actions.add(
                     SheetAction(
@@ -4435,6 +4676,16 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                             pathBreadcrumb.text = formatRemoteBreadcrumb(currentRemotePath)
                             updateAccessBadge(mode)
                             renderRemoteEntries()
+                            if (connectedHost.isNotBlank()) {
+                                LibraryStore.recordHistory(
+                                    applicationContext,
+                                    LibraryStore.makeRemoteShortcut(
+                                        connectedHost,
+                                        currentRemotePath,
+                                        formatRemoteBreadcrumb(currentRemotePath),
+                                    ),
+                                )
+                            }
                             if (TransferManager.getActiveCount() == 0) {
                                 sessionStatusText.text = "Ready (${parsed.size} items)"
                             }
@@ -4629,6 +4880,29 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     onClick = { openRemoteDirectory(rel) },
                 ),
             )
+            val remoteBmSc = LibraryStore.makeRemoteShortcut(
+                connectedHost,
+                rel,
+                formatRemoteBreadcrumb(rel),
+                entry.name,
+            )
+            val isRemoteBm = LibraryStore.isBookmarked(applicationContext, remoteBmSc.id)
+            actions.add(
+                SheetAction(
+                    icon = if (isRemoteBm) "★" else "⭐",
+                    title = if (isRemoteBm) "Remove Bookmark" else "Bookmark Folder",
+                    subtitle = "/$rel",
+                    isSelected = isRemoteBm,
+                    onClick = {
+                        val added = LibraryStore.toggleBookmark(applicationContext, remoteBmSc)
+                        Toast.makeText(
+                            this,
+                            if (added) "Bookmarked ${entry.name}" else "Removed bookmark",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                ),
+            )
             actions.add(
                 SheetAction(
                     icon = "🗜️",
@@ -4643,16 +4917,51 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             )
         } else {
             if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, "")) {
+                val isAudio = FilePreviewUi.isAudioFile(entry.name)
+                val isMedia = FilePreviewUi.detectKind(entry.name, "") == PreviewKind.MEDIA
                 actions.add(
                     SheetAction(
-                        icon = "👁️",
-                        title = "Preview",
-                        subtitle = "View before saving to device",
+                        icon = when {
+                            isAudio -> "🎵"
+                            isMedia -> "🎬"
+                            else -> "👁️"
+                        },
+                        title = when {
+                            isAudio -> "Play Audio"
+                            isMedia -> "Play Video"
+                            else -> "Preview"
+                        },
+                        subtitle = when {
+                            isAudio -> "Stream in background audio player"
+                            isMedia -> "Stream in p2pbeam video player"
+                            else -> "View before saving to device"
+                        },
                         accentHex = "#0F172A",
                         strokeHex = "#38BDF8",
                         onClick = { openRemotePreview(rel, entry) },
                     ),
                 )
+                if (isAudio) {
+                    actions.add(
+                        SheetAction(
+                            icon = "➕",
+                            title = "Add to Playlist",
+                            subtitle = "Save ${entry.name} to a custom playlist",
+                            onClick = {
+                                val item = SavedTrackItem(
+                                    id = "remote:$connectedHost:$rel",
+                                    title = entry.name,
+                                    subtitle = "$connectedHost · ${formatRemoteBreadcrumb(currentRemotePath)}",
+                                    isRemote = true,
+                                    hostName = connectedHost,
+                                    remoteRelPath = rel,
+                                    fileSize = entry.size,
+                                )
+                                LibraryUi.showAddToPlaylistSheet(this, listOf(item), entry.name)
+                            },
+                        ),
+                    )
+                }
             }
             val dlSubtitle = if (entry.isApk) {
                 "Queue download & prompt SHA-256 install check"
@@ -4710,7 +5019,82 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         )
     }
 
+    private fun openFullAudioPlayer() {
+        AudioPlayerUi.showFullPlayer(
+            activity = this,
+            onOpenMyPlaylists = { openMyPlaylistsSheet() },
+        ) { track ->
+            val dl = track.downloadUrl ?: return@showFullPlayer
+            queueDownload(dl)
+            Toast.makeText(this, "Queued ${track.title} for download", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun openRemotePreview(relPath: String, entry: RemoteEntry) {
+        if (FilePreviewUi.isAudioFile(entry.name)) {
+            val folderLabel = "$connectedHost · ${formatRemoteBreadcrumb(currentRemotePath)}"
+            val tracks = currentEntries
+                .filter { it.type != "dir" && FilePreviewUi.isAudioFile(it.name) }
+                .sortedWith(compareBy { it.name.lowercase(Locale.ROOT) })
+                .map { item ->
+                    val itemRel = joinRel(currentRemotePath, item.name)
+                    val dlUrl = "$fileShareUrl/api/download?path=" + Uri.encode(itemRel)
+                    val segs = itemRel.split('/').filter { it.isNotEmpty() }.joinToString("/") { Uri.encode(it) }
+                    AudioTrack(
+                        id = "remote:$connectedHost:$itemRel",
+                        title = item.name,
+                        subtitle = folderLabel,
+                        uri = Uri.parse("$fileShareUrl/dav/$segs"),
+                        fallbackUri = Uri.parse(dlUrl),
+                        isRemote = true,
+                        fileSize = item.size,
+                        downloadUrl = dlUrl,
+                        hostName = connectedHost,
+                        remoteRelPath = itemRel,
+                    )
+                }
+            if (tracks.isNotEmpty()) {
+                val startIdx = tracks.indexOfFirst { it.title == entry.name }.coerceAtLeast(0)
+                val wasMiniActive = AudioPlayerManager.getState().currentTrack != null
+                AudioPlayerManager.playPlaylist(applicationContext, tracks, startIdx)
+                if (!wasMiniActive) openFullAudioPlayer()
+                return
+            }
+        }
+        if (FilePreviewUi.isVideoFile(entry.name)) {
+            val folderLabel = "$connectedHost · ${formatRemoteBreadcrumb(currentRemotePath)}"
+            val videos = currentEntries
+                .filter { it.type != "dir" && FilePreviewUi.isVideoFile(it.name) }
+                .sortedWith(compareBy { it.name.lowercase(Locale.ROOT) })
+                .map { item ->
+                    val itemRel = joinRel(currentRemotePath, item.name)
+                    val dlUrl = "$fileShareUrl/api/download?path=" + Uri.encode(itemRel)
+                    val segs = itemRel.split('/').filter { it.isNotEmpty() }.joinToString("/") { Uri.encode(it) }
+                    VideoItem(
+                        id = "remote:$connectedHost:$itemRel",
+                        title = item.name,
+                        subtitle = folderLabel,
+                        uri = Uri.parse("$fileShareUrl/dav/$segs"),
+                        fallbackUri = Uri.parse(dlUrl),
+                        isRemote = true,
+                        fileSize = item.size,
+                        downloadUrl = dlUrl,
+                    )
+                }
+            if (videos.isNotEmpty()) {
+                val startIdx = videos.indexOfFirst { it.title == entry.name }.coerceAtLeast(0)
+                try {
+                    VideoPlayerUi.showPlayer(this, videos, startIdx) { item ->
+                        val dl = item.downloadUrl ?: return@showPlayer
+                        queueDownload(dl)
+                        Toast.makeText(this, "Queued ${item.title} for download", Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Video error: ${e.javaClass.simpleName}: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+                return
+            }
+        }
         val downloadUrl = "$fileShareUrl/api/download?path=" + Uri.encode(relPath)
         val davSegs = relPath.split('/').filter { it.isNotEmpty() }.joinToString("/") { Uri.encode(it) }
         val streamUrl = "$fileShareUrl/dav/$davSegs"
@@ -4735,7 +5119,74 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         )
     }
 
+    private fun resolveLocalMediaUri(entry: LocalEntry): Uri? {
+        val path = entry.filePath?.takeIf { it.isNotBlank() }
+        if (path != null) {
+            val f = File(path)
+            if (f.isFile) return Uri.fromFile(f)
+        }
+        return try {
+            LocalStorageManager.getSharableUri(this, entry)
+        } catch (_: Exception) {
+            entry.contentUri
+        }
+    }
+
     private fun openLocalPreview(entry: LocalEntry) {
+        if (FilePreviewUi.isAudioFile(entry.name, entry.mimeType)) {
+            val folderLabel = "Local · ${currentLocalLocation?.displayPath ?: "Device"}"
+            val tracks = currentLocalEntries
+                .filter { !it.isDir && FilePreviewUi.isAudioFile(it.name, it.mimeType) }
+                .sortedWith(compareBy { it.name.lowercase(Locale.ROOT) })
+                .mapNotNull { item ->
+                    val uri = resolveLocalMediaUri(item) ?: return@mapNotNull null
+                    val idKey = item.filePath ?: item.contentUri?.toString() ?: item.name
+                    AudioTrack(
+                        id = "local:$idKey",
+                        title = item.name,
+                        subtitle = folderLabel,
+                        uri = uri,
+                        isRemote = false,
+                        fileSize = item.size,
+                        localFilePath = item.filePath.orEmpty(),
+                    )
+                }
+            if (tracks.isNotEmpty()) {
+                val startIdx = tracks.indexOfFirst { it.title == entry.name }.coerceAtLeast(0)
+                val wasMiniActive = AudioPlayerManager.getState().currentTrack != null
+                AudioPlayerManager.playPlaylist(applicationContext, tracks, startIdx)
+                if (!wasMiniActive) openFullAudioPlayer()
+                return
+            }
+        }
+        if (FilePreviewUi.isVideoFile(entry.name, entry.mimeType)) {
+            val folderLabel = "Local · ${currentLocalLocation?.displayPath ?: "Device"}"
+            val videos = currentLocalEntries
+                .filter { !it.isDir && FilePreviewUi.isVideoFile(it.name, it.mimeType) }
+                .sortedWith(compareBy { it.name.lowercase(Locale.ROOT) })
+                .mapNotNull { item ->
+                    val uri = resolveLocalMediaUri(item) ?: return@mapNotNull null
+                    val idKey = item.filePath ?: item.contentUri?.toString() ?: item.name
+                    VideoItem(
+                        id = "local:$idKey",
+                        title = item.name,
+                        subtitle = folderLabel,
+                        uri = uri,
+                        isRemote = false,
+                        fileSize = item.size,
+                        openExternalAction = { openLocalEntry(item) },
+                    )
+                }
+            if (videos.isNotEmpty()) {
+                val startIdx = videos.indexOfFirst { it.title == entry.name }.coerceAtLeast(0)
+                try {
+                    VideoPlayerUi.showPlayer(this, videos, startIdx)
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Video error: ${e.javaClass.simpleName}: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+                return
+            }
+        }
         FilePreviewUi.openPreview(
             context = this,
             source = PreviewSource.Local(entry = entry),
@@ -6223,6 +6674,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         lastShareLabel = ""
         stopSessionWatcher()
         TransferManager.cancelAll(applicationContext)
+        AudioPlayerManager.stopIfRemote(applicationContext)
         BeamService.setSessionState(applicationContext, false)
         sessionStatusText.text = "Disconnecting..."
         thread {

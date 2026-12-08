@@ -1,9 +1,11 @@
 package dev.p2pbeam.app
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -16,6 +18,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -40,6 +43,8 @@ import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -203,11 +208,7 @@ object FilePreviewUi {
         var videoViewRef: VideoView? = null
         var resolvedCachedFile: File? = null
 
-        val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        dialog.window?.apply {
-            statusBarColor = Color.parseColor("#090D16")
-            navigationBarColor = Color.parseColor("#090D16")
-        }
+        val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar)
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -413,6 +414,7 @@ object FilePreviewUi {
 
         dialog.setOnDismissListener {
             cancelled.set(true)
+            (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             try {
                 videoViewRef?.stopPlayback()
             } catch (_: Exception) {
@@ -430,8 +432,16 @@ object FilePreviewUi {
             executor.shutdown()
         }
 
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+            insets
+        }
         dialog.setContentView(root)
+        FileViewUi.configureDarkFullscreenDialog(dialog, Color.parseColor("#090D16"))
         dialog.show()
+        FileViewUi.finalizeDarkFullscreenDialog(dialog)
+        ViewCompat.requestApplyInsets(root)
 
         when (kind) {
             PreviewKind.UNSUPPORTED -> {
@@ -725,6 +735,7 @@ object FilePreviewUi {
         showError: (String) -> Unit,
         onVideoViewCreated: (VideoView) -> Unit,
     ) {
+        AudioPlayerManager.pause(context)
         val audioOnly = isAudioOnly(source.displayName, source.mimeType)
         loadingTv.text = if (audioOnly) "Buffering audio..." else "Buffering video stream..."
 
@@ -796,9 +807,78 @@ object FilePreviewUi {
         mediaController.setAnchorView(container)
         videoView.setMediaController(mediaController)
 
-        videoView.setOnPreparedListener {
+        var preparedMp: MediaPlayer? = null
+        var videoSpeed = 1.0f
+
+        if (!audioOnly) {
+            val videoBar = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(context, 8), dp(context, 8), dp(context, 8), dp(context, 8))
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END,
+                )
+            }
+            fun vChip(label: String, onClick: (TextView) -> Unit): TextView {
+                val tv = pillActionView(context, label, "#B31E293B", "#F8FAFC").apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { leftMargin = dp(context, 6) }
+                }
+                tv.setOnClickListener { onClick(tv) }
+                return tv
+            }
+            videoBar.addView(vChip("-10s") {
+                try { videoView.seekTo((videoView.currentPosition - 10_000).coerceAtLeast(0)) } catch (_: Exception) {}
+            })
+            videoBar.addView(vChip("+10s") {
+                try {
+                    val dur = videoView.duration
+                    val nextPos = videoView.currentPosition + 10_000
+                    videoView.seekTo(if (dur > 0) nextPos.coerceAtMost(dur) else nextPos)
+                } catch (_: Exception) {}
+            })
+            val speedSteps = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+            videoBar.addView(vChip("1x") { tv ->
+                val idx = speedSteps.indexOfFirst { kotlin.math.abs(it - videoSpeed) < 0.05f }
+                videoSpeed = speedSteps[(idx + 1) % speedSteps.size]
+                tv.text = if (kotlin.math.abs(videoSpeed - videoSpeed.toInt()) < 0.05f) {
+                    "${videoSpeed.toInt()}x"
+                } else {
+                    String.format(Locale.US, "%.2gx", videoSpeed)
+                }
+                try {
+                    val mp = preparedMp
+                    if (mp != null) mp.playbackParams = mp.playbackParams.setSpeed(videoSpeed)
+                } catch (_: Exception) {}
+            })
+            val act = context as? Activity
+            if (act != null) {
+                var isLandscape = act.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                val initLabel = if (isLandscape) "⛶ Portrait" else "⛶ Landscape"
+                videoBar.addView(vChip(initLabel) { tv ->
+                    isLandscape = !isLandscape
+                    act.requestedOrientation = if (isLandscape) {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                    tv.text = if (isLandscape) "⛶ Portrait" else "⛶ Landscape"
+                })
+            }
+            container.addView(videoBar)
+        }
+
+        videoView.setOnPreparedListener { mp ->
+            preparedMp = mp
             progress.visibility = View.GONE
             videoView.start()
+            if (kotlin.math.abs(videoSpeed - 1.0f) > 0.05f) {
+                try { mp.playbackParams = mp.playbackParams.setSpeed(videoSpeed) } catch (_: Exception) {}
+            }
             try {
                 mediaController.show(2500)
             } catch (_: Exception) {
@@ -1426,6 +1506,11 @@ object FilePreviewUi {
             }
         }
     }
+
+    fun isAudioFile(name: String, mime: String = ""): Boolean = isAudioOnly(name, mime)
+
+    fun isVideoFile(name: String, mime: String = ""): Boolean =
+        !isAudioOnly(name, mime) && detectKind(name, mime) == PreviewKind.MEDIA
 
     private fun isAudioOnly(name: String, mime: String): Boolean {
         val ext = extensionOf(name)
