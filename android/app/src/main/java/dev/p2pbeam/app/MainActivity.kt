@@ -165,6 +165,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private var connectedPairInput: String = ""
     private var currentAuthError: JSONObject? = null
     private lateinit var shareStatusPill: TextView
+    private lateinit var btnConnectBgWarning: Button
+    private lateinit var btnShareBgWarning: Button
     private lateinit var btnShareGrantAccess: Button
     private lateinit var shareFolderText: TextView
     private lateinit var btnShareModeRo: TextView
@@ -586,6 +588,20 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             ).apply { bottomMargin = cd(10) }
             setOnClickListener { requestAllFilesPermission() }
         }
+        btnShareBgWarning = Button(this).apply {
+            text = "🔋 Keep p2pbeam Alive in Background — Tap to configure"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#FDE68A"))
+            background = FileViewUi.ripplePill("#78350F", cd(10).toFloat())
+            setPadding(cd(12), cd(8), cd(12), cd(8))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = cd(10) }
+            setOnClickListener { BackgroundSetupUi.showBackgroundSetupSheet(this@MainActivity) { suppressNextAppLock = true } }
+        }
 
         val shareFolderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -975,6 +991,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         shareCard.addView(shareHdrRow)
         shareCard.addView(shareDesc)
         shareCard.addView(btnShareGrantAccess)
+        shareCard.addView(btnShareBgWarning)
         shareCard.addView(shareFolderRow)
         shareCard.addView(shareModeRow)
         shareCard.addView(shareTtlRow)
@@ -1002,8 +1019,24 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             setPadding(0, hd(18), 0, hd(6))
         }
 
+        btnConnectBgWarning = Button(this).apply {
+            text = "🔋 Keep p2pbeam Alive in Background — Tap to configure"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#FDE68A"))
+            background = FileViewUi.ripplePill("#78350F", hd(10).toFloat())
+            setPadding(hd(12), hd(9), hd(12), hd(9))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = hd(12) }
+            setOnClickListener { BackgroundSetupUi.showBackgroundSetupSheet(this@MainActivity) { suppressNextAppLock = true } }
+        }
+
         connectCol.addView(statusText)
         connectCol.addView(pinRow)
+        connectCol.addView(btnConnectBgWarning)
         connectCol.addView(scanCard)
         connectCol.addView(myDevicesCard)
         connectCol.addView(connectSpacer)
@@ -1850,6 +1883,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         updateBottomNavUi()
         updateHomeLivePill()
         updateShareCardUi()
+        updateBackgroundWarningUi()
         renderSavedPeers()
         checkLocalStatus()
 
@@ -1923,6 +1957,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         if (::shareFolderText.isInitialized) {
             updateShareCardUi()
         }
+        updateBackgroundWarningUi()
         if (isSharingActive) {
             startShareWatcher()
             refreshShareStatus(silent = true)
@@ -2751,6 +2786,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         sharePage.visibility = if (tab == HomeTab.SHARE) View.VISIBLE else View.GONE
         updateBottomNavUi()
         updateHomeLivePill()
+        updateBackgroundWarningUi()
         if (tab == HomeTab.CONNECT) {
             renderSavedPeers()
         } else if (tab == HomeTab.SHARE) {
@@ -2925,14 +2961,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 onClick = { showDestinationSettingsDialog() },
             ),
             SheetAction(
-                icon = if (isBatteryOptIgnored()) "✅" else "🔋",
+                icon = if (!BackgroundSetupUi.needsAttention(this)) "✅" else "🔋",
                 title = "Background & Battery",
-                subtitle = if (isBatteryOptIgnored()) {
-                    "Unrestricted ✓ (Background Air-Drive stays connected)"
+                subtitle = if (!BackgroundSetupUi.needsAttention(this)) {
+                    "Unrestricted ✓ · Tap for ${BackgroundSetupUi.detectOemProfile().label} autostart & wake-up guide"
                 } else {
-                    "Battery Optimized — tap to allow uninterrupted background Air-Drive"
+                    "Setup needed — tap to allow uninterrupted background Air-Drive"
                 },
-                onClick = { requestIgnoreBatteryOptimizations() },
+                onClick = { BackgroundSetupUi.showBackgroundSetupSheet(this) { suppressNextAppLock = true } },
             ),
             SheetAction(
                 icon = "🧹",
@@ -3275,6 +3311,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                                 stopSessionWatcher()
                                 stopShareWatcher()
                                 TransferManager.cancelAll(applicationContext)
+                                BeamService.setSessionState(applicationContext, false)
                                 BeamService.setShareState(applicationContext, false, null)
                                 updateHomeLivePill()
                                 updateBottomNavUi()
@@ -3298,34 +3335,22 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             .show()
     }
 
-    private fun isBatteryOptIgnored(): Boolean {
-        return try {
-            val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
-            pm.isIgnoringBatteryOptimizations(packageName)
-        } catch (_: Exception) {
-            true
+    private fun updateBackgroundWarningUi() {
+        val batOk = BackgroundSetupUi.isBatteryOptIgnored(this)
+        val notifOk = BackgroundSetupUi.areNotificationsEnabled(this)
+        val needsSetup = !batOk || !notifOk
+        val msg = if (!batOk) {
+            "🔋 Keep p2pbeam Alive in Background — Tap to configure"
+        } else {
+            "🔔 Allow Notifications so background tunnel stays alive"
         }
-    }
-
-    private fun requestIgnoreBatteryOptimizations() {
-        try {
-            val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
-            if (pm.isIgnoringBatteryOptimizations(packageName)) {
-                Toast.makeText(this, "Unrestricted background running is already enabled", Toast.LENGTH_SHORT).show()
-                return
-            }
-            val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:$packageName")
-            }
-            suppressNextAppLock = true
-            startActivity(i)
-        } catch (_: Exception) {
-            try {
-                suppressNextAppLock = true
-                startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            } catch (_: Exception) {
-                Toast.makeText(this, "Open Android Battery settings for p2pbeam -> Unrestricted", Toast.LENGTH_LONG).show()
-            }
+        if (::btnConnectBgWarning.isInitialized) {
+            btnConnectBgWarning.text = msg
+            btnConnectBgWarning.visibility = if (needsSetup) View.VISIBLE else View.GONE
+        }
+        if (::btnShareBgWarning.isInitialized) {
+            btnShareBgWarning.text = msg
+            btnShareBgWarning.visibility = if (needsSetup) View.VISIBLE else View.GONE
         }
     }
 
@@ -3365,6 +3390,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         currentAuthError = ae
         stopSessionWatcher()
         TransferManager.cancelAll(applicationContext)
+        BeamService.setSessionState(applicationContext, false)
         val title = ae.optString("title", "Access Declined")
         val message = ae.optString("message", "Server rejected this device.")
         val code = ae.optString("code", "REVOKED")
@@ -3472,6 +3498,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     private fun showSessionPage(host: String, targetsSummary: String) {
         isConnectedSession = true
+        BeamService.setSessionState(applicationContext, true, host)
         isLanDirectSession = false
         currentAuthError = null
         lastShareGeneration = -1
@@ -4942,6 +4969,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         }
                         pinRow.visibility = View.GONE
                         if (state == "declined" && ae != null) {
+                            BeamService.setSessionState(applicationContext, false)
                             statusText.text = "⛔ ${ae.optString("title", "Access Declined")}: ${ae.optString("message", "")}"
                         } else if (state == "connected") {
                             val host = json.optString("hostName", "Peer")
@@ -4961,6 +4989,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                             }
                             showSessionPage(host, targets)
                         } else {
+                            BeamService.setSessionState(applicationContext, false)
                             statusText.text = "Ready. Tap a saved device or scan QR code."
                         }
                         if (shareActive) {
@@ -5136,6 +5165,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         if (!::shareFolderText.isInitialized) return
         val d = { v: Int -> FileViewUi.dp(this, v) }
         btnShareGrantAccess.visibility = if (LocalStorageManager.hasAllFilesPermission(this)) View.GONE else View.VISIBLE
+        updateBackgroundWarningUi()
         shareFolderText.text = formatShareShortLabel(selectedShareDir)
 
         fun styleModeChip(tv: TextView, active: Boolean) {
@@ -6193,6 +6223,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         lastShareLabel = ""
         stopSessionWatcher()
         TransferManager.cancelAll(applicationContext)
+        BeamService.setSessionState(applicationContext, false)
         sessionStatusText.text = "Disconnecting..."
         thread {
             try {

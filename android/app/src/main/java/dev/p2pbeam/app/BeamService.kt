@@ -44,6 +44,12 @@ class BeamService : Service() {
         private var wantShareLocks = false
 
         @Volatile
+        private var wantSessionLocks = false
+
+        @Volatile
+        private var activeSessionHost: String? = null
+
+        @Volatile
         private var activeShareLabel: String? = null
 
         @Volatile
@@ -53,6 +59,9 @@ class BeamService : Service() {
         private var activeShareTransfers: Int = 0
 
         private val doneSeq = AtomicInteger(0)
+
+        private fun needsWakeLocks(): Boolean =
+            wantTransferLocks || wantShareLocks || wantSessionLocks
 
         fun ensureRunning(context: Context) {
             if (instance != null) return
@@ -66,7 +75,24 @@ class BeamService : Service() {
             if (active) {
                 ensureRunning(context)
             }
-            instance?.applyTransferLockState(wantTransferLocks || wantShareLocks)
+            instance?.applyTransferLockState(needsWakeLocks())
+        }
+
+        fun setSessionState(context: Context, connected: Boolean, hostName: String? = null) {
+            val appContext = context.applicationContext
+            wantSessionLocks = connected
+            activeSessionHost = if (connected && !hostName.isNullOrBlank()) hostName else null
+            if (connected) {
+                ensureRunning(appContext)
+            }
+            instance?.let { svc ->
+                svc.applyTransferLockState(needsWakeLocks())
+                updateTransferNotification(
+                    appContext,
+                    TransferManager.getActiveJob(),
+                    TransferManager.getQueuedCount(),
+                )
+            }
         }
 
         fun setShareState(
@@ -86,7 +112,7 @@ class BeamService : Service() {
             }
             instance?.let { svc ->
                 svc.scheduleShareExpiryCheck(active, activeShareExpiresAtMs)
-                svc.applyTransferLockState(wantTransferLocks || wantShareLocks)
+                svc.applyTransferLockState(needsWakeLocks())
                 updateTransferNotification(
                     appContext,
                     TransferManager.getActiveJob(),
@@ -275,10 +301,11 @@ class BeamService : Service() {
                     .addAction(android.R.drawable.ic_media_pause, "Stop Share", stopShareIntent)
                     .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop All", stopIntent)
             } else {
-                val idleText = if (queuedCount > 0) {
-                    "$queuedCount transfer(s) waiting in queue"
-                } else {
-                    "Loopback P2P tunnel & file share running"
+                val host = activeSessionHost
+                val idleText = when {
+                    queuedCount > 0 -> "$queuedCount transfer(s) waiting in queue"
+                    host != null -> "Connected to $host · Background keep-alive"
+                    else -> "Loopback P2P tunnel & file share running"
                 }
                 builder
                     .setContentTitle("p2pbeam active")
@@ -296,7 +323,7 @@ class BeamService : Service() {
     private val renewHandler = Handler(Looper.getMainLooper())
     private val wakeRenewRunnable = object : Runnable {
         override fun run() {
-            if (wantTransferLocks || wantShareLocks) {
+            if (needsWakeLocks()) {
                 try { wakeLock?.acquire(2 * 60 * 60 * 1000L) } catch (_: Exception) {}
                 renewHandler.postDelayed(this, WAKELOCK_RENEW_MS)
             }
@@ -308,7 +335,7 @@ class BeamService : Service() {
             activeShareLabel = null
             activeShareExpiresAtMs = 0L
             activeShareTransfers = 0
-            applyTransferLockState(wantTransferLocks)
+            applyTransferLockState(needsWakeLocks())
             updateTransferNotification(
                 applicationContext,
                 TransferManager.getActiveJob(),
@@ -332,7 +359,6 @@ class BeamService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "p2pbeam:tunnel").apply {
             setReferenceCounted(false)
-            acquire(60 * 60 * 1000L)
         }
 
         val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -346,7 +372,7 @@ class BeamService : Service() {
             setReferenceCounted(false)
         }
 
-        if (wantTransferLocks || wantShareLocks) {
+        if (needsWakeLocks()) {
             applyTransferLockState(true)
         }
     }
@@ -355,6 +381,8 @@ class BeamService : Service() {
         if (intent?.action == ACTION_STOP) {
             renewHandler.removeCallbacks(shareExpiryRunnable)
             wantShareLocks = false
+            wantSessionLocks = false
+            activeSessionHost = null
             activeShareLabel = null
             activeShareExpiresAtMs = 0L
             activeShareTransfers = 0
@@ -372,7 +400,7 @@ class BeamService : Service() {
             activeShareExpiresAtMs = 0L
             activeShareTransfers = 0
             stopLocalShareAsync(applicationContext)
-            applyTransferLockState(wantTransferLocks)
+            applyTransferLockState(needsWakeLocks())
             val n = buildOngoingNotification(
                 applicationContext,
                 TransferManager.getActiveJob(),
@@ -394,7 +422,7 @@ class BeamService : Service() {
         startForeground(NOTIF_ID, notif)
         instance = this
         scheduleShareExpiryCheck(wantShareLocks, activeShareExpiresAtMs)
-        if (wantTransferLocks || wantShareLocks) {
+        if (needsWakeLocks()) {
             applyTransferLockState(true)
         }
         NodeRuntimeBridge.ensureStarted(applicationContext)
@@ -415,7 +443,9 @@ class BeamService : Service() {
     override fun onTimeout(startId: Int) {
         renewHandler.removeCallbacks(shareExpiryRunnable)
         wantShareLocks = false
+        wantSessionLocks = false
         wantTransferLocks = false
+        activeSessionHost = null
         activeShareLabel = null
         activeShareExpiresAtMs = 0L
         activeShareTransfers = 0
