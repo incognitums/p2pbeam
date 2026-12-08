@@ -477,7 +477,7 @@ async function createServerConsole(options = {}) {
       mounted: Boolean(active && active.mount),
       mountTarget: active && active.mount ? active.mount.target : null,
       mountMethod: active && active.mount ? active.mount.method : null,
-      mountCmd: `p2pbeam mount ${ps.pairCode} Z:`
+      mountCmd: `p2pbeam mount ${ps.pairCode}`
     };
   }
 

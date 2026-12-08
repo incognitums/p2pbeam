@@ -560,7 +560,7 @@ async function cmdTray(args) {
     'v1.0',
     'powershell.exe'
   );
-  const psArgs = ['-NoProfile', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-File', trayScript];
+  const psArgs = ['-NoProfile', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-WindowStyle', 'Hidden', '-File', trayScript];
   if (args['dry-run']) {
     step(`would start Windows Tray: ${powershell} ${psArgs.join(' ')}`);
     return 0;
@@ -569,12 +569,19 @@ async function cmdTray(args) {
     warn('Windows Tray is only supported on Windows. Use "p2pbeam console --open" or "p2pbeam share <dir>" instead.');
     return 1;
   }
-  const child = spawn(powershell, psArgs, {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true
-  });
-  child.unref();
+  const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  const psArgList = psArgs.map(psQuote).join(',');
+  const launchCmd = `Start-Process -FilePath ${psQuote(powershell)} -ArgumentList @(${psArgList}) -WindowStyle Hidden`;
+  const res = spawnSync(
+    powershell,
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', launchCmd],
+    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 10000 }
+  );
+  if (res.status !== 0) {
+    const detail = String((res.stderr || res.stdout || '')).trim() || (res.error && res.error.message) || 'unknown error';
+    fail(`Failed to start Windows Tray: ${detail}`);
+    return 1;
+  }
   step(`Started p2pbeam Windows Tray (${trayScript})`);
   return 0;
 }

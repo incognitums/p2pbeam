@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.net.ConnectivityManager
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -28,6 +29,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AlphaAnimation
+import android.view.animation.Animation
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -168,6 +171,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private lateinit var btnShareModeUp: TextView
     private lateinit var btnShareModeFull: TextView
     private lateinit var btnStartPhoneShare: Button
+    private lateinit var shareStartingRow: LinearLayout
+    private lateinit var shareStartingText: TextView
+    private lateinit var btnLocalShare: TextView
+    private lateinit var sessionShareLoadingBar: LinearLayout
+    private lateinit var sessionShareLoadingText: TextView
     private lateinit var shareActiveBox: LinearLayout
     private lateinit var shareQrLockedCover: LinearLayout
     private lateinit var shareQrCard: LinearLayout
@@ -188,6 +196,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private var allowPcAirDrive: Boolean = true
     private var ignorePcAirDriveCheckChange: Boolean = false
     private var isSharingActive: Boolean = false
+    private var isStartingShare: Boolean = false
+    private var shareStartingLabel: String = "Starting P2P Share…"
     private var shareQrRevealed: Boolean = false
     private var activeShareExpiresAtMs: Long = 0L
     private var isAppLocked: Boolean = false
@@ -937,6 +947,31 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         shareActiveBox.addView(sharePcHintTv)
         shareActiveBox.addView(shareBtnRow)
 
+        shareStartingRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = cardBg("#132033", "#38BDF8")
+            setPadding(cd(12), cd(10), cd(12), cd(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = cd(8) }
+        }
+        val shareSpinner = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+            layoutParams = LinearLayout.LayoutParams(cd(18), cd(18)).apply { marginEnd = cd(10) }
+        }
+        shareStartingText = TextView(this).apply {
+            text = "Starting P2P Share…"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#BAE6FD"))
+        }
+        shareStartingRow.addView(shareSpinner)
+        shareStartingRow.addView(shareStartingText)
+
         shareCard.addView(shareHdrRow)
         shareCard.addView(shareDesc)
         shareCard.addView(btnShareGrantAccess)
@@ -945,6 +980,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         shareCard.addView(shareTtlRow)
         shareCard.addView(chkAllowPcAirDrive)
         shareCard.addView(btnStartPhoneShare)
+        shareCard.addView(shareStartingRow)
         shareCard.addView(shareActiveBox)
 
         (myDevicesCard.layoutParams as? LinearLayout.LayoutParams)?.apply {
@@ -1550,7 +1586,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         ) { showDestinationSettingsDialog() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = d(8) }
         }
-        val btnLocalShare = FileViewUi.pillButton(
+        btnLocalShare = FileViewUi.pillButton(
             context = this,
             text = "📡 Share",
             bgHex = "#10B981",
@@ -1617,12 +1653,34 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         sessionBottom.addView(sessionStatusText)
         sessionBottom.addView(sessionFooter)
 
+        sessionShareLoadingBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#132033"))
+            setPadding(d(12), d(6), d(12), d(6))
+        }
+        val sessionShareSpinner = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+            layoutParams = LinearLayout.LayoutParams(d(16), d(16)).apply { marginEnd = d(8) }
+        }
+        sessionShareLoadingText = TextView(this).apply {
+            text = "Starting Phone Air-Drive…"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#BAE6FD"))
+        }
+        sessionShareLoadingBar.addView(sessionShareSpinner)
+        sessionShareLoadingBar.addView(sessionShareLoadingText)
+
         sessionPage.addView(headerCard)
         sessionPage.addView(toolbar)
         sessionPage.addView(fileScroll)
         sessionPage.addView(bottomActionBar)
         sessionPage.addView(localActionBar)
         sessionPage.addView(transferBar)
+        sessionPage.addView(sessionShareLoadingBar)
         sessionPage.addView(sessionBottom)
 
         // === BOTTOM NAVIGATION BAR ===
@@ -1903,6 +1961,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     override fun onDestroy() {
+        if (::homeLivePill.isInitialized) setPulseAnim(homeLivePill, false)
+        if (::shareStatusPill.isInitialized) setPulseAnim(shareStatusPill, false)
+        if (::btnSessionShare.isInitialized) setPulseAnim(btnSessionShare, false)
+        if (::btnLocalShare.isInitialized) setPulseAnim(btnLocalShare, false)
         shareDialog?.dismiss()
         shareDialog = null
         queueDialog?.dismiss()
@@ -2708,15 +2770,72 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         styleItem(navConnectIcon, navConnectLabel, activeHomeTab == HomeTab.CONNECT)
         styleItem(navShareIcon, navShareLabel, activeHomeTab == HomeTab.SHARE)
         styleItem(navFilesIcon, navFilesLabel, activeHomeTab == HomeTab.FILES)
-        navShareLabel.text = if (isSharingActive) "Share ●" else "Share"
-        if (isSharingActive && activeHomeTab != HomeTab.SHARE) {
+        navShareLabel.text = when {
+            isStartingShare -> "Share …"
+            isSharingActive -> "Share ●"
+            else -> "Share"
+        }
+        if (isStartingShare && activeHomeTab != HomeTab.SHARE) {
+            navShareLabel.setTextColor(Color.parseColor("#FDE68A"))
+        } else if (isSharingActive && activeHomeTab != HomeTab.SHARE) {
             navShareLabel.setTextColor(Color.parseColor("#4ADE80"))
         }
     }
 
+    private fun setPulseAnim(view: View, active: Boolean) {
+        if (active) {
+            if (view.animation == null) {
+                view.startAnimation(AlphaAnimation(1.0f, 0.45f).apply {
+                    duration = 650L
+                    repeatMode = Animation.REVERSE
+                    repeatCount = Animation.INFINITE
+                })
+            }
+        } else {
+            view.clearAnimation()
+            view.alpha = 1f
+        }
+    }
+
+    private fun setShareBusy(busy: Boolean, label: String = "Starting P2P Share…") {
+        isStartingShare = busy
+        shareStartingLabel = label
+        if (::sessionShareLoadingBar.isInitialized) {
+            sessionShareLoadingBar.visibility = if (busy) View.VISIBLE else View.GONE
+            if (busy && ::sessionShareLoadingText.isInitialized) {
+                sessionShareLoadingText.text = label
+            }
+        }
+        if (busy && ::sessionStatusText.isInitialized) {
+            sessionStatusText.text = label
+        }
+        updateHomeLivePill()
+        updateBottomNavUi()
+        updateShareCardUi()
+    }
+
     private fun updateHomeLivePill() {
         if (!::homeLivePill.isInitialized) return
-        homeLivePill.visibility = if (isSharingActive) View.VISIBLE else View.GONE
+        when {
+            isStartingShare && !isSharingActive -> {
+                homeLivePill.visibility = View.VISIBLE
+                homeLivePill.text = "◌ STARTING…"
+                homeLivePill.setTextColor(Color.parseColor("#FDE68A"))
+                homeLivePill.background = cardBg("#3A260C", "#92400E")
+                setPulseAnim(homeLivePill, true)
+            }
+            isSharingActive -> {
+                homeLivePill.visibility = View.VISIBLE
+                homeLivePill.text = "● LIVE"
+                homeLivePill.setTextColor(Color.parseColor("#4ADE80"))
+                homeLivePill.background = cardBg("#0F291E", "#166534")
+                setPulseAnim(homeLivePill, false)
+            }
+            else -> {
+                setPulseAnim(homeLivePill, false)
+                homeLivePill.visibility = View.GONE
+            }
+        }
     }
 
     private fun showPasteCodeDialog() {
@@ -5023,7 +5142,23 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             chkAllowPcAirDrive.isChecked = allowPcAirDrive
             ignorePcAirDriveCheckChange = false
         }
-        if (isSharingActive) {
+        if (::shareStartingRow.isInitialized) {
+            shareStartingRow.visibility = if (isStartingShare) View.VISIBLE else View.GONE
+            if (isStartingShare && ::shareStartingText.isInitialized) {
+                shareStartingText.text = shareStartingLabel
+            }
+        }
+        if (isStartingShare) {
+            shareStatusPill.text = if (isSharingActive) "UPDATING…" else "STARTING…"
+            shareStatusPill.setTextColor(Color.parseColor("#FDE68A"))
+            shareStatusPill.background = pillBg("#3A260C")
+            setPulseAnim(shareStatusPill, true)
+            shareActiveBox.visibility = if (isSharingActive) View.VISIBLE else View.GONE
+            btnStartPhoneShare.visibility = View.VISIBLE
+            btnStartPhoneShare.isEnabled = false
+            btnStartPhoneShare.text = "⏳ $shareStartingLabel"
+        } else if (isSharingActive) {
+            setPulseAnim(shareStatusPill, false)
             val rem = AuthGuardUi.formatRemainingTime(activeShareExpiresAtMs)
             shareStatusPill.text = if (rem.isNotBlank()) {
                 "LIVE • ${activeShareMode.uppercase(Locale.US)} • $rem"
@@ -5052,13 +5187,16 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             shareStatsText.text = baseStat
             val configDiffers = activeShareDir != selectedShareDir || activeShareMode != selectedShareMode
             btnStartPhoneShare.visibility = if (configDiffers) View.VISIBLE else View.GONE
+            btnStartPhoneShare.isEnabled = true
             btnStartPhoneShare.text = "↻ Update Active Share"
         } else {
+            setPulseAnim(shareStatusPill, false)
             shareStatusPill.text = "OFF"
             shareStatusPill.setTextColor(Color.parseColor("#94A3B8"))
             shareStatusPill.background = pillBg("#1E293B")
             shareActiveBox.visibility = View.GONE
             btnStartPhoneShare.visibility = View.VISIBLE
+            btnStartPhoneShare.isEnabled = true
             btnStartPhoneShare.text = "📡 Start Sharing (Show QR)"
         }
     }
@@ -5290,12 +5428,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 .show()
             return
         }
+        if (isStartingShare) return
         selectedShareDir = dirFile.absolutePath
         selectedShareMode = accessMode
         getSharedPreferences("p2pbeam", MODE_PRIVATE).edit()
             .putString("share_dir", selectedShareDir)
             .putString("share_mode", selectedShareMode)
             .apply()
+        setShareBusy(true, "Updating Active Share…")
         thread {
             try {
                 refreshRuntimeToken()
@@ -5316,6 +5456,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 }
                 runOnUiThread {
                     if (code == 409) {
+                        isStartingShare = false
                         startPhoneShare(dirFile.absolutePath, accessMode, openQrDialog = openQrDialog)
                     } else if (code == 200 && json.optBoolean("ok") && json.optBoolean("active")) {
                         applyShareObject(json.optJSONObject("share"))
@@ -5326,9 +5467,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                             activeShareExpiresAtMs,
                             activeShareTransferCount,
                         )
-                        updateHomeLivePill()
-                        updateBottomNavUi()
-                        updateShareCardUi()
+                        setShareBusy(false)
                         Toast.makeText(
                             this,
                             "Updated folder (same QR — peer can tap Refresh)",
@@ -5336,6 +5475,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         ).show()
                         if (openQrDialog) showFullscreenQrDialog()
                     } else {
+                        setShareBusy(false)
                         Toast.makeText(
                             this,
                             "Update failed: ${json.optString("error", "HTTP $code")}",
@@ -5345,6 +5485,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    setShareBusy(false)
                     Toast.makeText(this, "Update error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -5352,6 +5493,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     private fun startPhoneShare(dirPath: String, accessMode: String, openQrDialog: Boolean = false, rotate: Boolean = false) {
+        if (isStartingShare) return
         val targetDir = dirPath.trim().ifBlank { resolveDefaultShareDir() }
         val dirFile = File(targetDir)
         if (!dirFile.exists() && targetDir == LocalStorageManager.defaultAllFilesDir().absolutePath) {
@@ -5380,8 +5522,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             .apply()
 
         startBeamService()
-        btnStartPhoneShare.isEnabled = false
-        btnStartPhoneShare.text = "Starting P2P Share…"
+        setShareBusy(
+            true,
+            if (isConnectedSession) "Starting Phone Air-Drive…" else "Starting P2P Share…",
+        )
 
         thread {
             try {
@@ -5410,7 +5554,6 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     json = retry.second
                 }
                 runOnUiThread {
-                    btnStartPhoneShare.isEnabled = true
                     if (code == 200 && json.optBoolean("ok") && json.optBoolean("active")) {
                         val sh = json.optJSONObject("share")
                         shareQrRevealed = true
@@ -5423,20 +5566,17 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                             activeShareTransferCount,
                         )
                         startShareWatcher()
-                        updateHomeLivePill()
-                        updateBottomNavUi()
-                        updateShareCardUi()
+                        setShareBusy(false)
                         if (openQrDialog) showFullscreenQrDialog()
                     } else {
-                        updateShareCardUi()
+                        setShareBusy(false)
                         val err = json.optString("error", "HTTP $code")
                         Toast.makeText(this, "Share start failed: $err", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    btnStartPhoneShare.isEnabled = true
-                    updateShareCardUi()
+                    setShareBusy(false)
                     Toast.makeText(this, "Share error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -5474,21 +5614,62 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     private fun updateSessionShareButton() {
+        val rad = FileViewUi.dp(this, 11).toFloat()
+        if (::btnLocalShare.isInitialized) {
+            val localRad = FileViewUi.dp(this, 12).toFloat()
+            when {
+                isStartingShare -> {
+                    btnLocalShare.isEnabled = false
+                    btnLocalShare.text = "⏳ Starting…"
+                    btnLocalShare.setTextColor(Color.parseColor("#FDE68A"))
+                    btnLocalShare.background = FileViewUi.ripplePill("#3A260C", localRad)
+                    setPulseAnim(btnLocalShare, true)
+                }
+                isSharingActive -> {
+                    setPulseAnim(btnLocalShare, false)
+                    btnLocalShare.isEnabled = true
+                    btnLocalShare.text = "📡 LIVE"
+                    btnLocalShare.setTextColor(Color.parseColor("#86EFAC"))
+                    btnLocalShare.background = FileViewUi.ripplePill("#166534", localRad)
+                }
+                else -> {
+                    setPulseAnim(btnLocalShare, false)
+                    btnLocalShare.isEnabled = true
+                    btnLocalShare.text = "📡 Share"
+                    btnLocalShare.setTextColor(Color.parseColor("#042F2E"))
+                    btnLocalShare.background = FileViewUi.ripplePill("#10B981", localRad)
+                }
+            }
+        }
         if (!::btnSessionShare.isInitialized) return
-        if (!isConnectedSession) {
+        if (!isConnectedSession && !isStartingShare) {
+            setPulseAnim(btnSessionShare, false)
             btnSessionShare.visibility = View.GONE
             return
         }
         btnSessionShare.visibility = View.VISIBLE
-        val rad = FileViewUi.dp(this, 11).toFloat()
-        if (isSharingActive) {
-            btnSessionShare.text = "📡 LIVE"
-            btnSessionShare.setTextColor(Color.parseColor("#86EFAC"))
-            btnSessionShare.background = FileViewUi.ripplePill("#166534", rad)
-        } else {
-            btnSessionShare.text = "📡"
-            btnSessionShare.setTextColor(Color.parseColor("#CBD5E1"))
-            btnSessionShare.background = FileViewUi.ripplePill("#1E293B", rad)
+        when {
+            isStartingShare -> {
+                btnSessionShare.isEnabled = false
+                btnSessionShare.text = "⏳ Starting…"
+                btnSessionShare.setTextColor(Color.parseColor("#FDE68A"))
+                btnSessionShare.background = FileViewUi.ripplePill("#3A260C", rad)
+                setPulseAnim(btnSessionShare, true)
+            }
+            isSharingActive -> {
+                setPulseAnim(btnSessionShare, false)
+                btnSessionShare.isEnabled = true
+                btnSessionShare.text = "📡 LIVE"
+                btnSessionShare.setTextColor(Color.parseColor("#86EFAC"))
+                btnSessionShare.background = FileViewUi.ripplePill("#166534", rad)
+            }
+            else -> {
+                setPulseAnim(btnSessionShare, false)
+                btnSessionShare.isEnabled = true
+                btnSessionShare.text = "📡"
+                btnSessionShare.setTextColor(Color.parseColor("#CBD5E1"))
+                btnSessionShare.background = FileViewUi.ripplePill("#1E293B", rad)
+            }
         }
     }
 

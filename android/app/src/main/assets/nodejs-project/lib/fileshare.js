@@ -635,7 +635,7 @@ async function createFileShareServer(options = {}) {
       }
 
       if (req.method === 'PROPFIND' && p === '/') {
-        await handleWebDavPropfindRoot(req, res, { shareLabel, inboxEnabled });
+        await handleWebDavPropfindRoot(req, res, { shareLabel, inboxEnabled, shareReal });
         return;
       }
 

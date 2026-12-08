@@ -356,6 +356,7 @@ let editingClientKey = null;
 let editingGuestKey = null;
 let policyDirty = false;
 const mountingPeers = new Set();
+const selectedPeerDrives = new Map();
 let airDriveCapBusy = false;
 
 function el(id) { return document.getElementById(id); }
@@ -692,13 +693,48 @@ async function refreshClients() {
       const normPeerKey = String(peerKey || '').toLowerCase();
       const mBtn = row.querySelector('.lc-mount');
       if (mBtn) {
+        const driveLetters = airDrive.capabilities && Array.isArray(airDrive.capabilities.driveLetters)
+          ? airDrive.capabilities.driveLetters
+          : null;
+        if (driveLetters && driveLetters.length > 0) {
+          const sel = document.createElement('select');
+          sel.className = 'lc-drive-select';
+          sel.setAttribute('aria-label', 'Drive letter');
+          sel.style.cssText = 'width:auto;padding:.28rem .45rem;font-size:.8rem';
+          const autoOpt = document.createElement('option');
+          autoOpt.value = '';
+          autoOpt.textContent = 'Auto';
+          sel.appendChild(autoOpt);
+          const prevChoice = selectedPeerDrives.get(normPeerKey) || '';
+          let validChoice = '';
+          for (const item of driveLetters) {
+            const opt = document.createElement('option');
+            opt.value = item.letter;
+            opt.textContent = item.free ? item.letter : (item.letter + ' (in use)');
+            opt.disabled = !item.free;
+            if (item.free && prevChoice === item.letter) validChoice = item.letter;
+            sel.appendChild(opt);
+          }
+          sel.value = validChoice;
+          if (!validChoice) selectedPeerDrives.delete(normPeerKey);
+          sel.addEventListener('change', () => {
+            if (sel.value) selectedPeerDrives.set(normPeerKey, sel.value);
+            else selectedPeerDrives.delete(normPeerKey);
+          });
+          mBtn.parentNode.insertBefore(sel, mBtn);
+        }
         mBtn.addEventListener('click', async () => {
           mountingPeers.add(normPeerKey);
           mBtn.disabled = true;
           mBtn.textContent = 'Mounting…';
           el('clients-msg').textContent = `Mapping Air-Drive for ${ps.shareLabel || 'peer'}…`;
+          const chosenDrive = selectedPeerDrives.get(normPeerKey) || '';
           try {
-            const r = await api('POST', '/api/clients/peer/mount', { key: peerKey, openExplorer: true });
+            const r = await api('POST', '/api/clients/peer/mount', {
+              key: peerKey,
+              target: chosenDrive || undefined,
+              openExplorer: true
+            });
             const tInfo = r.transport === 'lan-direct' ? ` · ⚡ LAN Direct (${r.lanHost})` : ' · 🌐 P2P';
             el('clients-msg').textContent = `Mounted Air-Drive (${r.method}${tInfo}) at ${r.target}`;
           } catch (e) {
@@ -729,7 +765,11 @@ async function refreshClients() {
       }
       const cBtn = row.querySelector('.lc-copymount');
       if (cBtn && ps.mountCmd) {
-        cBtn.addEventListener('click', () => copyText(ps.mountCmd, el('clients-msg'), 'Air-Drive CLI command'));
+        cBtn.addEventListener('click', () => {
+          const chosenDrive = selectedPeerDrives.get(normPeerKey) || '';
+          const cmd = chosenDrive ? `${ps.mountCmd} ${chosenDrive}` : ps.mountCmd;
+          copyText(cmd, el('clients-msg'), 'Air-Drive CLI command');
+        });
       }
     }
 

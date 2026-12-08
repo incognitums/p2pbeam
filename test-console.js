@@ -869,6 +869,18 @@ async function main() {
         token: srvAir.token,
         body: { key: phoneKey, target: 'Z:', dryRun: true }
       });
+      const mountDryCustom = await requestJson(srvAir.port, '/api/clients/peer/mount', {
+        method: 'POST',
+        token: srvAir.token,
+        body: { key: phoneKey, target: 'M:', dryRun: true }
+      });
+      const mountDryBad = process.platform === 'win32'
+        ? await requestJson(srvAir.port, '/api/clients/peer/mount', {
+            method: 'POST',
+            token: srvAir.token,
+            body: { key: phoneKey, target: 'BAD!', dryRun: true }
+          })
+        : { status: 400, json: { ok: false } };
       const closePeer = await requestJson(srvAir.port, '/api/clients/peer/close', {
         method: 'POST',
         token: srvAir.token,
@@ -878,15 +890,19 @@ async function main() {
         ? await requestJson(srvAir.port, openPeer.json.webUrl)
         : { status: 0 };
 
+      const peerEntry = clsSnap.json && Array.isArray(clsSnap.json.peerShares)
+        ? clsSnap.json.peerShares.find((p) => p.key === phoneKey)
+        : null;
       check('server console opt-in peer Air-Drive opens Web View proxy, dry-run mounts, and closes cleanly',
         fsStartRes.status === 200 && annRes2.status === 200 &&
-        clsSnap.status === 200 && Array.isArray(clsSnap.json.peerShares) &&
-        clsSnap.json.peerShares.some((p) => p.key === phoneKey && p.shareLabel === 'Downloads/p2pbeam') &&
+        clsSnap.status === 200 && Boolean(peerEntry) && peerEntry.shareLabel === 'Downloads/p2pbeam' &&
+        typeof peerEntry.mountCmd === 'string' && !peerEntry.mountCmd.endsWith(' Z:') &&
         openPeer.status === 200 && /^\/peer-view\/[0-9a-f]{24}\/$/.test(openPeer.json.webUrl) &&
         pvHtml.status === 200 && String(pvHtml.raw || '').includes('Shared Files') &&
         pvList.status === 200 && pvList.json && Array.isArray(pvList.json.entries) &&
         pvList.json.entries.some((e) => e.name === 'phone-note.txt') &&
         mountDry.status === 200 && mountDry.json.dryRun === true && mountDry.json.target &&
+        (process.platform !== 'win32' || (mountDryCustom.status === 200 && mountDryCustom.json.target === 'M:' && mountDryBad.status === 400)) &&
         closePeer.status === 200 && pvAfterClose.status === 404);
     } finally {
       bridge.client.startClient = origStartClient;
@@ -915,6 +931,18 @@ async function main() {
         typeof airdrive.installTransientSocketGuards === 'function' &&
         pingWhileRunning.status === 200 && pingWhileRunning.json && pingWhileRunning.json.pong === true &&
         cmdRes.status === 0 && !cmdRes.timedOut && cmdRes.stdout === 'async-ok');
+
+      const winLetters = airdrive.listWindowsDriveLetters('win32');
+      const linuxLetters = airdrive.listWindowsDriveLetters('linux');
+      const customMount = await airdrive.mountWebDav({ localPort: 18899, target: 'M:', dryRun: true, platform: 'win32' });
+      const badMount = await airdrive.mountWebDav({ localPort: 18899, target: 'BAD!', dryRun: true, platform: 'win32' });
+      check('airdrive lists Windows drive letters and validates custom drive targets in dryRun',
+        Array.isArray(winLetters) && winLetters.length === 23 &&
+        winLetters[0].letter === 'Z:' && winLetters[winLetters.length - 1].letter === 'D:' &&
+        winLetters.every((d) => typeof d.free === 'boolean') &&
+        linuxLetters === null &&
+        customMount.ok === true && customMount.target === 'M:' &&
+        badMount.ok === false);
     } finally {
       await new Promise((r) => loopSrv.close(r));
     }

@@ -229,8 +229,19 @@ async function main() {
         propSlash0.buf.toString('utf8').includes('<D:collection/>') &&
         propSlash1.status === 207 && propSlash1.buf.toString('utf8').includes('/dav/'));
       const optDav = await req(dav.port, '/dav/', { method: 'OPTIONS' });
+      const propDav0 = await req(dav.port, '/dav/', { method: 'PROPFIND', headers: { Depth: '0' } });
+      const propDav0Text = propDav0.buf.toString('utf8');
       const propRoot = await req(dav.port, '/dav/', { method: 'PROPFIND', headers: { Depth: '1' } });
       const propText = propRoot.buf.toString('utf8');
+      const slashQuotaAvail = propSlash0.buf.toString('utf8').match(/<D:quota-available-bytes>(\d+)<\/D:quota-available-bytes>/);
+      const slashQuotaUsed = propSlash0.buf.toString('utf8').match(/<D:quota-used-bytes>(\d+)<\/D:quota-used-bytes>/);
+      const davQuotaAvail = propDav0Text.match(/<D:quota-available-bytes>(\d+)<\/D:quota-available-bytes>/);
+      const davQuotaUsed = propDav0Text.match(/<D:quota-used-bytes>(\d+)<\/D:quota-used-bytes>/);
+      check('WebDAV PROPFIND / and /dav/ return RFC 4331 disk quota properties',
+        propDav0.status === 207 &&
+        Boolean(slashQuotaAvail && slashQuotaUsed && davQuotaAvail && davQuotaUsed) &&
+        Number(davQuotaAvail[1]) + Number(davQuotaUsed[1]) > 0 &&
+        Number(slashQuotaAvail[1]) + Number(slashQuotaUsed[1]) > 0);
       const davGet = await req(dav.port, '/dav/sample.bin');
       const davRange = await req(dav.port, '/dav/sample.bin', { headers: { Range: 'bytes=0-9' } });
       const davHead = await req(dav.port, '/dav/sample.bin', { method: 'HEAD' });
