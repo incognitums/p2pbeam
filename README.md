@@ -31,11 +31,11 @@
 
 ---
 
-## Key Highlights (`v0.6.10` CLI / `v0.6.9-slim` Android)
+## Key Highlights (`v0.6.11` CLI / `v0.6.11-slim` Android)
 
-- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** Connects across the internet via end-to-end encrypted `HyperDHT`, automatically upgrades same-LAN traffic to a direct **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + 256-bit token)** fast path, and falls back seamlessly to P2P when switching networks.
-- **Air-Drive (WebDAV `/dav/` & Windows `Z:` Drive):** Mount any PC or NAS folder on your phone or desktop, or mount your phone's storage as Windows Explorer `Z:` in one click — complete with **`🚀 Enable Unlimited (rclone)`** (auto-managed `rclone` + `WinFsp`, 4-stream chunked read bypassing the ~48 MB `0x800700DF` / 4 GB Windows WebClient limits) and **`🔓 Unlock 4 GB`**.
-- **Native Android App (`v0.6.9-slim`, ~18.5 MB, `arm64-v8a`):**
+- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** Connects across the internet via end-to-end encrypted `HyperDHT` E2EE, automatically upgrades same-LAN traffic to a direct **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + 256-bit token)** fast path, and falls back seamlessly to P2P when switching networks.
+- **Air-Drive (WebDAV `/dav/` & Windows Drive Selector `Auto` / `Z:`–`D:`):** Mount any PC or NAS folder on your phone or desktop, or mount your phone's storage in Windows Explorer with one click — featuring a **custom drive-letter selector (`Auto` + `Z:`–`D:` with busy-drive detection)**, **real RFC 4331 disk quota** (shows actual free/total GB in Windows Explorer instead of `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (auto-managed `rclone` + `WinFsp`, 4-stream chunked read bypassing the ~48 MB `0x800700DF` / 4 GB Windows WebClient limits), and **`🔓 Unlock 4 GB`**.
+- **Native Android App (`v0.6.11-slim`, ~18.7 MB, `arm64-v8a`):**
   - Distinct **Emerald-Green Download (`#16A34A`)** and **Sky-Blue Upload (`#0EA5E9`)** tray icons across List / Compact / Details views, Transfer Queue, In-App Previewer, and Web File Share.
   - Built-in file previewer (**zoomable images**, **text/code/log**, **PDF**, **Office** `.docx`/`.pptx`/`.xlsx`, and **HTTP Range audio/video streaming** over WebDAV).
   - 1-screen **Phone Air-Drive** host with **Internal Storage / SD Card / USB OTG** switcher, `Read-Only` / `+ Upload` / `Full` permissions, and **Biometric / Device Credential Security**.
@@ -56,7 +56,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### Android App (`v0.6.9-slim`)
+### Android App (`v0.6.11-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -67,8 +67,8 @@
 ## Quick Start
 
 ### Prerequisites
-- **PC / Server:** `Node.js >= 20` (on Windows, install **WinFsp** if you want unlimited-size `Z:` drive mounts via `rclone`)
-- **Android:** Download `p2pbeam-0.6.9-slim.apk` (`arm64-v8a`) from [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **PC / Server:** `Node.js >= 20` (on Windows, install **WinFsp** if you want unlimited-size drive mounts via `rclone`)
+- **Android:** Download `p2pbeam-android-0.6.11-slim.apk` (`arm64-v8a`) from [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### Installation (Windows / Linux / macOS / NAS / Termux)
 ```sh
@@ -87,7 +87,7 @@ git clone https://github.com/incognitums/p2pbeam.git && cd p2pbeam && npm instal
 1. **PC (Server Console):** Run `p2pbeam tray` (or `start-tray.cmd` / `p2pbeam console --port 18889 --open`) and click **Start Tunnel** (`File Share` and the `B2.` QR start automatically).
 2. **Android:** Open **p2pbeam** on the **Connect** tab → tap **Scan QR** and scan the code on your PC.
 3. **Transfer files:** Tap the green Download button to pull files from PC, tap any file to preview, or switch to the **Local** tab and tap the blue Upload button to beam files back.
-4. **Phone → PC Air-Drive (`Z:`):** On the mobile **Share** tab, toggle **"Allow connected PC to Web View / Map Drive"** and tap **Start Share**. On your PC under **Clients & Security → Live Connected Clients**, click **🌐 Web View** or **💿 Map Drive (`Z:`)**.
+4. **Phone → PC Air-Drive:** On the mobile **Share** tab, toggle **"Allow connected PC to Web View / Map Drive"** and tap **Start Share**. On your PC under **Clients & Security → Live Connected Clients**, pick a drive letter (`Auto` or `Z:`–`D:`) and click **🌐 Web View** or **💿 Map Drive**.
 
 ---
 
@@ -114,7 +114,7 @@ p2pbeam share /path/to/folder --beam1 --no-color
 Manage shared folders, Pairing / QR codes, trusted devices (`trusted_devices`), and live **Revoke / Unblock** controls in real time:
 
 ```sh
-# Windows: launch the p2pbeam System Tray app
+# Windows: launch the p2pbeam System Tray app (reliable hidden STA PowerShell launcher)
 p2pbeam tray
 
 # All platforms: launch the Server Console Web UI from the terminal
@@ -125,7 +125,7 @@ p2pbeam console --port 18889 [--open]
 - Starting the **P2P Tunnel (`p2pgate`)** automatically launches **File Share** and **Encrypted LAN Direct**.
 - Generate **Pairing & QR** credentials (`B2.` / `BEAM1.` / encrypted `.p2pbeam` bundle).
 - Enforce device access policies (`Password + Trusted` or `Approved-Only`), **Revoke** / **Unblock**, **Reset Master Key**, and inspect **Live Logs**.
-- Access **Live Connected Clients** sharing back from Android (**🌐 Web View** or **💿 Map Drive (`Z:`)** with Windows Air-Drive unlock controls).
+- Access **Live Connected Clients** sharing back from Android (**🌐 Web View** or **💿 Map Drive** with the `Auto` / `Z:`–`D:` drive-letter selector, real disk quota display, and Windows Air-Drive unlock controls).
 - For Headless / LAN / Docker / Synology NAS deployments, see [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md).
 
 ---
@@ -136,7 +136,7 @@ p2pbeam console --port 18889 [--open]
 ```sh
 p2pbeam client-ui --port 18888 [--open]
 ```
-Paste `B2.` / `BEAM1.` / `BEAM1E.`, upload a `.p2pbeam` bundle, or tap **Scan QR**, then launch **🌐 Web View** (`http://127.0.0.1:18894/`) or **💿 Map Drive** (`Z:` / `/mnt/phone`) right from the Client Console.
+Paste `B2.` / `BEAM1.` / `BEAM1E.`, upload a `.p2pbeam` bundle, or tap **Scan QR**, then launch **🌐 Web View** (`http://127.0.0.1:18894/`) or pick a drive letter (`Auto` / `Z:`–`D:` on Windows) and click **💿 Map Drive** right from the Client Console.
 
 ### One-Command CLI Pairing & Air-Drive (`mount`)
 ```sh
@@ -144,8 +144,9 @@ Paste `B2.` / `BEAM1.` / `BEAM1E.`, upload a `.p2pbeam` bundle, or tap **Scan QR
 p2pbeam pair <B2.xxx|BEAM1.xxx> [--port 18894]
 p2pbeam pair --from-file p2pbeam-pair.p2pbeam --passphrase <pw>
 
-# Air-Drive: mount the remote shared folder on Windows (Z:) or Linux (/mnt/phone)
-p2pbeam mount <B2.xxx|BEAM1.xxx> Z:
+# Air-Drive: auto-pick free Windows drive (or specify e.g. M:) / Linux mount point
+p2pbeam mount <B2.xxx|BEAM1.xxx>
+p2pbeam mount <B2.xxx|BEAM1.xxx> M:
 p2pbeam mount <B2.xxx|BEAM1.xxx> ~/phone-drive
 
 # Render terminal QR / run diagnostics / print version
@@ -161,13 +162,13 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.9-slim`)
+## 4. Android App (`v0.6.11-slim`)
 
 - **Color-Coded Transfer Actions:** Consistent **Green Download (`#16A34A` / `#10B981`)** and **Sky-Blue Upload (`#0EA5E9` / `#0284C7`)** tray icons across List / Compact / Details views, Bottom Sheet, Transfer Queue, Previewer (`Save`), and Web File Share.
 - **Clean 3-Tab Home UI:** Organized into **Connect** / **Share** / **Files** plus **⚙ Settings** (Device Public Key, Full Storage Access, custom Download folder, Preview Cache cleanup) and live **`· ⚡ LAN`** route badges.
-- **1-Screen Phone Air-Drive & Storage Switcher:** Pick **📱 Internal Storage**, **💾 SD Card**, **📁 This Folder**, **📥 Downloads**, **📷 Camera**, or **📂 More…**, choose `Read-Only` / `+ Upload` / `Full`, and set an Auto-Stop timer (`15m / 30m / 1h / Manual`) with automatic **SD Card / USB OTG** detection and `SAF → Path` resolution.
+- **1-Screen Phone Air-Drive & Storage Switcher:** Pick **📱 Internal Storage**, **💾 SD Card**, **📁 This Folder**, **📥 Downloads**, **📷 Camera**, or **📂 More…**, choose `Read-Only` / `+ Upload` / `Full`, and set an Auto-Stop timer (`15m / 30m / 1h / Manual`) with automatic **SD Card / USB OTG** detection, `SAF → Path` resolution, animated **`STARTING…`** loading indicator before **`LIVE`**, and real phone storage quota reporting over WebDAV.
 - **Mobile Security Suite:** Protect Start Share, privilege elevation, QR reveal (with Privacy Mask), folder changes, and Key Pair resets behind **BiometricPrompt / Device Credential**, plus **Lock App on Open**, **Fresh QR Code per session**, and **Auto-Stop Timer**.
-- **Live Client Bridge & In-Session Share:** Toggle phone sharing inside an active session with Foreground Service + Heartbeat so the connected PC can open **Web View** or **Map Drive (`Z:`)** immediately.
+- **Live Client Bridge & Seamless Session Restore:** Toggle phone sharing inside an active session with Foreground Service + Heartbeat so the connected PC can open **Web View** or **Map Drive** immediately; reopening the app restores the active runtime session automatically, and reconnecting to the same host reuses the healthy tunnel without dropping mounted PC Air-Drives.
 - **In-App Previewer:** Tap any Remote or Local file to preview **Images** (pinch/double-tap zoom), **Text/Code/Log** (up to 512 KB), **PDF**, **Office** (`.docx`/`.pptx`/`.xlsx`), and **Video/Audio** (HTTP Range streaming over `/dav/`, 80 MiB LRU cache).
 
 Build instructions are in [android/README.md](android/README.md).

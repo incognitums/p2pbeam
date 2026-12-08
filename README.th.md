@@ -31,11 +31,11 @@
 
 ---
 
-## จุดเด่นหลัก (`v0.6.10` CLI / `v0.6.9-slim` Android)
+## จุดเด่นหลัก (`v0.6.11` CLI / `v0.6.11-slim` Android)
 
 - **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย
-- **Air-Drive (WebDAV `/dav/` & ไดรฟ์ `Z:` บน Windows):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer (`Z:`) ได้ในคลิกเดียว พร้อมตัวช่วย **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp`, 4-stream chunked read) แก้ข้อจำกัดไฟล์ 48 MB (`0x800700DF`) / 4 GB ของ Windows WebClient และปุ่ม **`🔓 Unlock 4 GB`**
-- **Android App (`v0.6.9-slim`, ~18.5 MB, `arm64-v8a`):**
+- **Air-Drive (WebDAV `/dav/` & ตัวเลือกอักษรไดรฟ์ Windows `Auto` / `Z:`–`D:`):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:` พร้อมตรวจไดรฟ์ที่ถูกใช้งานอยู่)**, **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331** (แสดงขนาด GB จริงแทน `1.00 PB`), ตัวช่วย **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp`, 4-stream chunked read) แก้ข้อจำกัดไฟล์ 48 MB (`0x800700DF`) / 4 GB ของ Windows WebClient และปุ่ม **`🔓 Unlock 4 GB`**
+- **Android App (`v0.6.11-slim`, ~18.7 MB, `arm64-v8a`):**
   - ปุ่ม **Download สีเขียว (`#16A34A`)** และ **Upload สีฟ้า (`#0EA5E9`)** พร้อมไอคอนลูกศรเข้า-ออกถาดที่ชัดเจนเหมือนกันทั้งในแอปและหน้า Web View
   - พรีวิวไฟล์ในตัว (**รูปภาพ Zoom**, **Text/Code/Log**, **PDF**, **Office** `.docx`/`.pptx`/`.xlsx`, และสตรีม **วิดีโอ/เสียง** ผ่าน WebDAV Range)
   - แชร์ไฟล์จากมือถือเป็น **Phone Air-Drive** ในหน้าเดียว เลือก **Internal Storage / SD Card / USB OTG** หรือสิทธิ์ (`Read-Only` / `+ Upload` / `Full`) พร้อม **Biometric / Device Credential Security**
@@ -56,7 +56,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### แอป Android (`v0.6.9-slim`)
+### แอป Android (`v0.6.11-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -67,8 +67,8 @@
 ## เริ่มต้นใช้งานอย่างรวดเร็ว (Quick Start)
 
 ### สิ่งที่ต้องมี
-- **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ `Z:` ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
-- **Android:** ดาวน์โหลด `p2pbeam-0.6.9-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
+- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.11-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### ติดตั้ง (PC / Linux / macOS / NAS / Termux)
 ```sh
@@ -87,7 +87,7 @@ git clone https://github.com/incognitums/p2pbeam.git && cd p2pbeam && npm instal
 1. **ฝั่ง PC (Server Console):** รัน `p2pbeam tray` (หรือ `start-tray.cmd` / `p2pbeam console --port 18889 --open`) แล้วกด **Start Tunnel** (`File Share` และ `B2.` QR จะทำงานให้อัตโนมัติ)
 2. **ฝั่งมือถือ:** เปิดแอป **p2pbeam** ที่แท็บ **Connect** → กด **Scan QR** สแกนโค้ดจากหน้าจอ PC
 3. **รับ-ส่งไฟล์:** แตะปุ่มสีเขียวเพื่อดาวน์โหลดไฟล์จาก PC, แตะไฟล์เพื่อพรีวิว หรือสลับแท็บ **Local** เพื่อกดปุ่มสีฟ้าอัปโหลดไฟล์กลับเข้า PC
-4. **Phone → PC Air-Drive (`Z:`):** ที่แท็บ **Share** บนมือถือ เปิดสวิตช์ **"Allow connected PC to Web View / Map Drive"** แล้วกด **Start Share** จากนั้นฝั่ง PC ในหน้า **Clients & Security → Live Connected Clients** สามารถกดเปิด **🌐 Web View** หรือ **💿 Map Drive (`Z:`)** ได้ทันที
+4. **Phone → PC Air-Drive:** ที่แท็บ **Share** บนมือถือ เปิดสวิตช์ **"Allow connected PC to Web View / Map Drive"** แล้วกด **Start Share** จากนั้นฝั่ง PC ในหน้า **Clients & Security → Live Connected Clients** เลือกอักษรไดรฟ์ (`Auto` หรือ `Z:`–`D:`) แล้วกดเปิด **🌐 Web View** หรือ **💿 Map Drive** ได้ทันที
 
 ---
 
@@ -114,7 +114,7 @@ p2pbeam share /path/to/folder --beam1 --no-color
 จัดการโฟลเดอร์แชร์, รหัส Pairing / QR, อุปกรณ์ที่เชื่อถือ (`trusted_devices`), และการ **Revoke / Unblock** แบบเรียลไทม์:
 
 ```sh
-# Windows: เปิดไอคอน System Tray เพื่อควบคุม Server Console
+# Windows: เปิดไอคอน System Tray เพื่อควบคุม Server Console (รันแบบซ่อนหน้าต่าง STA อัตโนมัติ)
 p2pbeam tray
 
 # ทุกแพลตฟอร์ม: เปิด Console Web UI ตรงจากเทอร์มินัล
@@ -125,7 +125,7 @@ p2pbeam console --port 18889 [--open]
 - เมื่อกด **Start** ที่ P2P Tunnel (`p2pgate`) ระบบจะ **Auto-start File Share** และเปิด **Encrypted LAN Direct** ให้พร้อมใช้งานทันที
 - สร้างรหัส **Pairing & QR** (`B2.` / `BEAM1.` / ไฟล์เข้ารหัส `.p2pbeam`)
 - จัดการสิทธิ์อุปกรณ์ (`Password + Trusted` หรือ `Approved-Only`, **Revoke** / **Unblock**), **Reset Master Key**, และดู **Live Logs**
-- ควบคุม **Live Connected Clients** ที่เปิดแชร์กลับ (เปิด **🌐 Web View** หรือแมพไดรฟ์ **💿 Map Drive (`Z:`)** พร้อมแถบปลดลิมิต Air-Drive บน Windows)
+- ควบคุม **Live Connected Clients** ที่เปิดแชร์กลับ (เปิด **🌐 Web View** หรือแมพไดรฟ์ **💿 Map Drive** พร้อมตัวเลือก `Auto` / `Z:`–`D:`, แสดงพื้นที่ดิสก์จริง และแถบปลดลิมิต Air-Drive บน Windows)
 - สำหรับรันแบบ Headless / LAN / Docker / Synology NAS ดูขั้นตอนใน [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
 
 ---
@@ -136,7 +136,7 @@ p2pbeam console --port 18889 [--open]
 ```sh
 p2pbeam client-ui --port 18888 [--open]
 ```
-วางรหัส `B2.` / `BEAM1.` / `BEAM1E.`, อัปโหลดไฟล์ `.p2pbeam`, หรือกด **Scan QR** แล้วเลือก **🌐 Web View** (`http://127.0.0.1:18894/`) หรือ **💿 Map Drive** (`Z:` / `/mnt/phone`) ได้ทันทีจากหน้าเว็บ Client Console
+วางรหัส `B2.` / `BEAM1.` / `BEAM1E.`, อัปโหลดไฟล์ `.p2pbeam`, หรือกด **Scan QR** แล้วเลือก **🌐 Web View** (`http://127.0.0.1:18894/`) หรือเลือกอักษรไดรฟ์ (`Auto` / `Z:`–`D:` บน Windows) แล้วกด **💿 Map Drive** ได้ทันทีจากหน้าเว็บ Client Console
 
 ### One-command CLI Pairing & Air-Drive (`mount`)
 ```sh
@@ -144,8 +144,9 @@ p2pbeam client-ui --port 18888 [--open]
 p2pbeam pair <B2.xxx|BEAM1.xxx> [--port 18894]
 p2pbeam pair --from-file p2pbeam-pair.p2pbeam --passphrase <pw>
 
-# Air-Drive: แมพเป็นไดรฟ์บน Windows (Z:) หรือจุดเชื่อมบน Linux (/mnt/phone)
-p2pbeam mount <B2.xxx|BEAM1.xxx> Z:
+# Air-Drive: เลือกอักษรไดรฟ์ว่างบน Windows อัตโนมัติ (หรือระบุเอง เช่น M:) / จุดเชื่อมบน Linux
+p2pbeam mount <B2.xxx|BEAM1.xxx>
+p2pbeam mount <B2.xxx|BEAM1.xxx> M:
 p2pbeam mount <B2.xxx|BEAM1.xxx> ~/phone-drive
 
 # แสดง QR ในเทอร์มินัล / ตรวจสุขภาพเครื่อง / เวอร์ชัน
@@ -161,13 +162,13 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.9-slim`)
+## 4. Android App (`v0.6.11-slim`)
 
 - **Distinct Color-Coded Icons:** แยก **Download (สีเขียว `#16A34A` / `#10B981`)** กับ **Upload (สีฟ้า `#0EA5E9` / `#0284C7`)** พร้อมไอคอนถาดลูกศรเหมือนกันทั้งหน้า List / Compact / Details, Bottom Sheet, Transfer Queue, ตัวพรีวิว (`Save`) และ Web File Share
 - **Clean 3-Tab Home UI:** แบ่งหน้าหลักเป็น **Connect** / **Share** / **Files** พร้อม **⚙ Settings** (ดู Device Public Key, ตั้งค่า Full Storage Access, โฟลเดอร์ดาวน์โหลด และล้าง Preview Cache) และป้าย **`· ⚡ LAN`** เมื่อเดินท่อผ่าน LAN Direct
-- **1-Screen Phone Air-Drive & Internal/SD Card Switcher:** เลือกโฟลเดอร์ (`📱 Internal Storage` / `💾 SD Card` / `📁 This Folder` / `📥 Downloads` / `📷 Camera` / `📂 More…`), สิทธิ์ (`Read-Only` / `+ Upload` / `Full`) และเวลาหยุดอัตโนมัติ (`15m / 30m / 1h / Manual`) พร้อมตรวจจับ **SD Card / USB OTG** และแปลง `SAF → Path` อัตโนมัติ
+- **1-Screen Phone Air-Drive & Internal/SD Card Switcher:** เลือกโฟลเดอร์ (`📱 Internal Storage` / `💾 SD Card` / `📁 This Folder` / `📥 Downloads` / `📷 Camera` / `📂 More…`), สิทธิ์ (`Read-Only` / `+ Upload` / `Full`) และเวลาหยุดอัตโนมัติ (`15m / 30m / 1h / Manual`) พร้อมตรวจจับ **SD Card / USB OTG**, แปลง `SAF → Path` อัตโนมัติ, ตัวหมุน animation **`STARTING…`** ระหว่างรอเปิดแชร์ก่อนขึ้น **`LIVE`**, และส่งข้อมูลพื้นที่ว่างจริงของมือถือผ่าน WebDAV
 - **Mobile Security Suite:** ยืนยันตัวตนด้วย **ลายนิ้วมือ / สแกนหน้า / รหัสปลดล็อกเครื่อง (`BiometricPrompt` + Device Credential)** ก่อน Start Share, ยกระดับสิทธิ์, เปิดดู QR (มี Privacy Mask), เปลี่ยนโฟลเดอร์ และ Reset Key Pair พร้อม **Lock App on Open**, **Fresh QR Code ทุกรอบ** และ **Auto-Stop Timer**
-- **Live Client Bridge & In-Session Share:** เปิด/ปิดแชร์ไฟล์จากใน Session ได้ทันที พร้อม Foreground Service + Heartbeat และอนุญาตให้ PC ที่เชื่อมอยู่เปิด **Web View** หรือ **Map Drive (`Z:`)** ของมือถือได้
+- **Live Client Bridge & Seamless Session Restore:** เปิด/ปิดแชร์ไฟล์จากใน Session ได้ทันที พร้อม Foreground Service + Heartbeat และอนุญาตให้ PC ที่เชื่อมอยู่เปิด **Web View** หรือ **Map Drive** ของมือถือได้ เมื่อเปิดแอปขึ้นมาใหม่จะกู้คืน session ที่ยังทำงานอยู่ให้อัตโนมัติ และการกดเชื่อมต่อโฮสต์เดิมซ้ำจะใช้ tunnel เดิมต่อโดยไม่ทำให้ Air-Drive บน PC หลุด
 - **In-App Previewer:** แตะไฟล์ทั้ง Remote และ Local เพื่อพรีวิว **รูปภาพ** (Pinch/Double-tap Zoom), **Text/Code/Log** (สูงสุด 512 KB), **PDF**, **Office** (`.docx`/`.pptx`/`.xlsx`) และ **Video/Audio** (HTTP Range ผ่าน `/dav/`, LRU cache 80 MiB)
 
 วิธีบิลด์ APK เองดูได้ที่ [android/README.md](android/README.md)
