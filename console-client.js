@@ -187,7 +187,14 @@ async function createClientConsole(options = {}) {
       const mRes = await mountWebDav({
         localPort,
         target: oldTarget || undefined,
-        openExplorer: false
+        openExplorer: false,
+        onExit: ({ child, target }) => {
+          const curEntry = airDriveMounts.get(localPort);
+          if (curEntry && curEntry.child === child) {
+            airDriveMounts.delete(localPort);
+            pushLog(`Air-Drive mount exited on ${target}`);
+          }
+        }
       });
       if (mRes.ok) {
         airDriveMounts.set(localPort, mRes);
@@ -930,7 +937,14 @@ async function createClientConsole(options = {}) {
           localPort: tunnel.localPort,
           target: body.target || undefined,
           openExplorer: body.openExplorer !== false,
-          dryRun: Boolean(body.dryRun)
+          dryRun: Boolean(body.dryRun),
+          onExit: ({ child, target }) => {
+            const curEntry = airDriveMounts.get(tunnel.localPort);
+            if (curEntry && curEntry.child === child) {
+              airDriveMounts.delete(tunnel.localPort);
+              pushLog(`Air-Drive mount exited unexpectedly on ${target}`);
+            }
+          }
         });
         if (!mRes.ok) {
           sendJson(res, 400, {

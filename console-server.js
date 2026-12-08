@@ -37,7 +37,7 @@ const {
 const {
   createLanDirectServer,
   probeLanDirect,
-  createLanDirectLocalBridge,
+  createSmartLoopbackRouter,
   sanitizeProxyResponseHeaders,
   sanitizeForwardPath
 } = require('./lib/lan-direct');
@@ -426,12 +426,19 @@ async function createServerConsole(options = {}) {
     const ps = peerSessions.get(key);
     if (!ps) return;
     peerSessions.delete(key);
+    ps.closed = true;
     if (ps.viewTicket) peerViewTickets.delete(ps.viewTicket);
     if (ps.mount) {
       await unmountWebDavAsync(ps.mount);
       ps.mount = null;
     }
-    if (ps.session) {
+    if (ps.router) {
+      try { await ps.router.close(); } catch {}
+    }
+    if (ps.p2pSession) {
+      try { await ps.p2pSession.close(); } catch {}
+    }
+    if (ps.session && ps.session !== ps.p2pSession && ps.session !== ps.router) {
       try { await ps.session.close(); } catch {}
     }
   }
@@ -515,7 +522,13 @@ async function createServerConsole(options = {}) {
       const mRes = await mountWebDav({
         localPort: ps.localPort,
         target: oldTarget,
-        openExplorer: false
+        openExplorer: false,
+        onExit: ({ child, target }) => {
+          if (ps.mount && ps.mount.child === child) {
+            ps.mount = null;
+            appendLog(stateDir, 'airdrive', `mount exited on ${target} for peer key=${key.slice(0, 12)}`);
+          }
+        }
       });
       if (mRes.ok) {
         ps.mount = mRes;
@@ -523,6 +536,25 @@ async function createServerConsole(options = {}) {
       }
     }
     return remounted;
+  }
+
+  async function tryHotSwapPeerLan(ps, lanAnn) {
+    if (!enableLanDirect || !ps || ps.closed || !ps.router || !lanAnn) return false;
+    const probe = await probeLanDirect(lanAnn, {
+      timeoutMs: 1500,
+      allowLoopback: allowLoopbackLanDirect
+    });
+    if (!probe.ok || ps.closed || peerSessions.get(ps.key) !== ps) return false;
+    ps.router.setLanDirect(probe);
+    ps.transport = 'lan-direct';
+    ps.lanHost = probe.host;
+    ps.lanToken = probe.token;
+    appendLog(
+      stateDir,
+      'airdrive',
+      `hot-swapped peer session key=${ps.key.slice(0, 12)} to LAN Direct host=${probe.host}`
+    );
+    return true;
   }
 
   async function ensurePeerSession(rawKey) {
@@ -539,15 +571,17 @@ async function createServerConsole(options = {}) {
     }
     const task = (async () => {
       const existing = peerSessions.get(key);
-      const tokenChanged = Boolean(
-        existing &&
-        existing.transport === 'lan-direct' &&
-        ann.lanDirect &&
-        existing.lanToken &&
-        ann.lanDirect.token !== existing.lanToken
-      );
-      if (existing && existing.pairCode === ann.pairCode && !tokenChanged) {
-        if (await probePeerHttpHealth(existing.localPort, 800)) {
+      if (existing && existing.pairCode === ann.pairCode) {
+        const tokenChanged = Boolean(
+          existing.transport === 'lan-direct' &&
+          ann.lanDirect &&
+          existing.lanToken &&
+          ann.lanDirect.token !== existing.lanToken
+        );
+        if (tokenChanged && existing.router) {
+          await tryHotSwapPeerLan(existing, ann.lanDirect);
+        }
+        if (await probePeerHttpHealth(existing.localPort, 3000)) {
           return existing;
         }
       }
@@ -555,93 +589,109 @@ async function createServerConsole(options = {}) {
         await closePeerSession(key);
       }
 
-      if (enableLanDirect && ann.lanDirect) {
-        const probe = await probeLanDirect(ann.lanDirect, {
-          timeoutMs: 1500,
-          allowLoopback: allowLoopbackLanDirect
-        });
-        if (probe.ok) {
-          const bridgeHandle = await createLanDirectLocalBridge({
-            host: probe.host,
-            port: probe.port,
-            token: probe.token,
-            certSha256: probe.certSha256
-          });
-          const viewTicket = crypto.randomBytes(12).toString('hex');
-          const entry = {
-            key,
-            pairCode: ann.pairCode,
-            lanToken: probe.token,
-            localPort: bridgeHandle.localPort,
-            session: bridgeHandle,
-            viewTicket,
-            mount: null,
-            transport: 'lan-direct',
-            lanHost: probe.host,
-            createdAt: Date.now()
-          };
-          peerSessions.set(key, entry);
-          peerViewTickets.set(viewTicket, key);
-          appendLog(
-            stateDir,
-            'airdrive',
-            `opened peer session key=${key.slice(0, 12)} port=${bridgeHandle.localPort} transport=lan-direct host=${probe.host}`
-          );
-          return entry;
-        }
-      }
-
-      const pair = decodePair(ann.pairCode);
-      const localPort = await findFreeLoopbackPort();
-      await ensureServerPeerClientKey();
-      const cfg = bridge.quickstart.createClientPasswordConfig({
-        masterSecret: pair.masterSecret,
-        clientKeyPath: peerClientKeyPath,
-        localPort
-      });
-      cfg.target = pair.target || 'files';
-
-      const session = await bridge.client.startClient(cfg, {
-        target: cfg.target,
-        credential: pair.password || undefined,
-        mux: true,
-        log: (line) => {
-          const text = String(line || '');
-          if (/^(AUTH |TUNNEL |ERROR |REJECT|DENIED|REVOKED|LOCKED)/i.test(text)) {
-            appendLog(stateDir, `peer:${key.slice(0, 8)}`, text);
-          }
-        }
-      });
-
-      let ready = false;
-      for (let i = 0; i < 12; i++) {
-        if (await probePeerHttpHealth(localPort, 4000)) {
-          ready = true;
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 300));
-      }
-      if (!ready) {
-        try { await session.close(); } catch {}
-        throw new Error('PEER_TUNNEL_TIMEOUT');
-      }
-
       const viewTicket = crypto.randomBytes(12).toString('hex');
       const entry = {
         key,
         pairCode: ann.pairCode,
         lanToken: null,
-        localPort,
-        session,
+        localPort: 0,
+        p2pPort: null,
+        p2pSession: null,
+        router: null,
+        session: null,
         viewTicket,
         mount: null,
         transport: 'p2p',
         lanHost: null,
+        closed: false,
         createdAt: Date.now()
       };
+
+      const ensurePeerP2pPort = async () => {
+        if (entry.closed) throw new Error('PEER_SESSION_CLOSED');
+        if (entry.p2pPort && entry.p2pSession) return entry.p2pPort;
+        const pair = decodePair(entry.pairCode);
+        const p2pPort = await findFreeLoopbackPort();
+        await ensureServerPeerClientKey();
+        const cfg = bridge.quickstart.createClientPasswordConfig({
+          masterSecret: pair.masterSecret,
+          clientKeyPath: peerClientKeyPath,
+          localPort: p2pPort
+        });
+        cfg.target = pair.target || 'files';
+
+        const p2pSess = await bridge.client.startClient(cfg, {
+          target: cfg.target,
+          credential: pair.password || undefined,
+          mux: true,
+          log: (line) => {
+            const text = String(line || '');
+            if (/^(AUTH |TUNNEL |ERROR |REJECT|DENIED|REVOKED|LOCKED)/i.test(text)) {
+              appendLog(stateDir, `peer:${key.slice(0, 8)}`, text);
+            }
+          }
+        });
+
+        let ready = false;
+        for (let i = 0; i < 12; i++) {
+          if (entry.closed) break;
+          if (await probePeerHttpHealth(p2pPort, 4000)) {
+            ready = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!ready || entry.closed) {
+          try { await p2pSess.close(); } catch {}
+          throw new Error(entry.closed ? 'PEER_SESSION_CLOSED' : 'PEER_TUNNEL_TIMEOUT');
+        }
+        entry.p2pSession = p2pSess;
+        entry.p2pPort = p2pPort;
+        return p2pPort;
+      };
+
+      const lanProbe = (enableLanDirect && ann.lanDirect)
+        ? await probeLanDirect(ann.lanDirect, {
+            timeoutMs: 1500,
+            allowLoopback: allowLoopbackLanDirect
+          })
+        : { ok: false };
+
+      let initialP2pPort = null;
+      if (!lanProbe.ok) {
+        initialP2pPort = await ensurePeerP2pPort();
+      }
+
+      const router = await createSmartLoopbackRouter({
+        p2pPort: initialP2pPort,
+        ensureP2pPort: ensurePeerP2pPort,
+        onFallback: () => {
+          entry.transport = 'p2p';
+          entry.lanHost = null;
+          entry.lanToken = null;
+          appendLog(stateDir, 'airdrive', `peer ${key.slice(0, 12)} LAN Direct dropped -> falling back to P2P`);
+        }
+      });
+
+      entry.router = router;
+      entry.session = router;
+      entry.localPort = router.localPort;
+      if (lanProbe.ok) {
+        router.setLanDirect(lanProbe);
+        entry.transport = 'lan-direct';
+        entry.lanHost = lanProbe.host;
+        entry.lanToken = lanProbe.token;
+      }
+
       peerSessions.set(key, entry);
       peerViewTickets.set(viewTicket, key);
-      appendLog(stateDir, 'airdrive', `opened peer session key=${key.slice(0, 12)} port=${localPort}`);
+      appendLog(
+        stateDir,
+        'airdrive',
+        entry.transport === 'lan-direct'
+          ? `opened peer session key=${key.slice(0, 12)} port=${entry.localPort} transport=lan-direct host=${entry.lanHost}`
+          : `opened peer session key=${key.slice(0, 12)} port=${entry.localPort}`
+      );
       return entry;
     })();
     peerConnectPromises.set(key, task);
@@ -761,8 +811,10 @@ async function createServerConsole(options = {}) {
           existingSession.lanToken &&
           ev.lanDirect.token !== existingSession.lanToken
         );
-        if (existingSession && (existingSession.pairCode !== ev.pairCode || lanTokenChanged)) {
+        if (existingSession && existingSession.pairCode !== ev.pairCode) {
           await closePeerSession(key);
+        } else if (existingSession && enableLanDirect && ev.lanDirect && (lanTokenChanged || existingSession.transport !== 'lan-direct')) {
+          tryHotSwapPeerLan(existingSession, ev.lanDirect).catch(() => {});
         }
         peerShares.set(key, {
           key,
@@ -1069,7 +1121,13 @@ async function createServerConsole(options = {}) {
           localPort: ps.localPort,
           target: body.target || undefined,
           openExplorer: body.openExplorer !== false,
-          dryRun: Boolean(body.dryRun)
+          dryRun: Boolean(body.dryRun),
+          onExit: ({ child, target }) => {
+            if (ps.mount && ps.mount.child === child) {
+              ps.mount = null;
+              appendLog(stateDir, 'airdrive', `mount exited unexpectedly on ${target} for peer key=${key.slice(0, 12)}`);
+            }
+          }
         });
         if (!mRes.ok) {
           sendJson(res, 400, {

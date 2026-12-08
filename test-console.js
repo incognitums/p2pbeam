@@ -949,13 +949,19 @@ async function main() {
       const linuxLetters = airdrive.listWindowsDriveLetters('linux');
       const customMount = await airdrive.mountWebDav({ localPort: 18899, target: 'M:', dryRun: true, platform: 'win32' });
       const badMount = await airdrive.mountWebDav({ localPort: 18899, target: 'BAD!', dryRun: true, platform: 'win32' });
+      let busyRejectOk = true;
+      if (process.platform === 'win32') {
+        const busyLetter = (winLetters.find((d) => !d.free) || { letter: 'C:' }).letter;
+        const busyMount = await airdrive.mountWebDav({ localPort: 18899, target: busyLetter, platform: 'win32' });
+        busyRejectOk = busyMount.ok === false && /already in use/i.test(busyMount.error || '');
+      }
       check('airdrive lists Windows drive letters and validates custom drive targets in dryRun',
         Array.isArray(winLetters) && winLetters.length === 23 &&
         winLetters[0].letter === 'Z:' && winLetters[winLetters.length - 1].letter === 'D:' &&
         winLetters.every((d) => typeof d.free === 'boolean') &&
         linuxLetters === null &&
         customMount.ok === true && customMount.target === 'M:' &&
-        badMount.ok === false);
+        badMount.ok === false && busyRejectOk);
     } finally {
       await new Promise((r) => loopSrv.close(r));
     }
@@ -1171,56 +1177,114 @@ async function main() {
         body: { shareDir: lanShareDir, accessMode: 'readonly', port: 0 }
       });
       const lanPeerKey = 'c'.repeat(64);
-      const lanAnn = lanQuick.getLanDirectInfo();
-      await requestJson(fsS.json.port, '/api/peer-share', {
-        method: 'POST',
-        body: {
-          active: true,
-          publicKeyHex: lanPeerKey,
-          pairCode: lanQuick.pairString,
-          shareLabel: 'SD Card',
-          accessMode: 'readonly',
-          hostName: 'PHONE-LAN',
-          lanDirect: lanAnn
-        }
+      const phoneLanSrv1 = await lanDirect.createLanDirectServer({
+        targetPort: lanQuick.fileSharePort,
+        bindHost: '127.0.0.1',
+        allowLoopback: true
       });
-      const openLan = await requestJson(srvLanTest.port, '/api/clients/peer/open', {
-        method: 'POST',
-        token: srvLanTest.token,
-        body: { key: lanPeerKey }
+      const phoneLanSrv2 = await lanDirect.createLanDirectServer({
+        targetPort: lanQuick.fileSharePort,
+        bindHost: '127.0.0.1',
+        allowLoopback: true
       });
-      const listOverLan = openLan.json && openLan.json.webUrl
-        ? await requestJson(srvLanTest.port, openLan.json.webUrl + 'api/list')
-        : { status: 0, json: {} };
+      try {
+        const lanAnn = phoneLanSrv1.getAnnouncement({ includeLoopback: true });
+        await requestJson(fsS.json.port, '/api/peer-share', {
+          method: 'POST',
+          body: {
+            active: true,
+            publicKeyHex: lanPeerKey,
+            pairCode: lanQuick.pairString,
+            shareLabel: 'SD Card',
+            accessMode: 'readonly',
+            hostName: 'PHONE-LAN',
+            lanDirect: lanAnn
+          }
+        });
+        const openLan = await requestJson(srvLanTest.port, '/api/clients/peer/open', {
+          method: 'POST',
+          token: srvLanTest.token,
+          body: { key: lanPeerKey }
+        });
+        const listOverLan = openLan.json && openLan.json.webUrl
+          ? await requestJson(srvLanTest.port, openLan.json.webUrl + 'api/list')
+          : { status: 0, json: {} };
 
-      const badPort = await airdrive.findFreeLoopbackPort();
-      const p2pPeerKey = 'd'.repeat(64);
-      await requestJson(fsS.json.port, '/api/peer-share', {
-        method: 'POST',
-        body: {
-          active: true,
-          publicKeyHex: p2pPeerKey,
-          pairCode: lanQuick.pairString,
-          shareLabel: 'RemotePhone',
-          accessMode: 'readonly',
-          hostName: 'PHONE-WAN',
-          lanDirect: { hosts: ['127.0.0.1'], port: badPort, token: 'a'.repeat(64), certSha256: 'b'.repeat(64) }
-        }
-      });
-      const openFallback = await requestJson(srvLanTest.port, '/api/clients/peer/open', {
-        method: 'POST',
-        token: srvLanTest.token,
-        body: { key: p2pPeerKey }
-      });
-      const listOverFallback = openFallback.json && openFallback.json.webUrl
-        ? await requestJson(srvLanTest.port, openFallback.json.webUrl + 'api/list')
-        : { status: 0, json: {} };
+        // Drop LAN Direct while mounted session stays open -> lazy P2P failover on same localPort
+        await phoneLanSrv1.close();
+        const listAfterLanDrop = openLan.json && openLan.json.webUrl
+          ? await requestJson(srvLanTest.port, openLan.json.webUrl + 'api/list')
+          : { status: 0, json: {} };
+        const clsAfterDrop = await requestJson(srvLanTest.port, '/api/clients', { token: srvLanTest.token });
+        const peerAfterDrop = clsAfterDrop.json && Array.isArray(clsAfterDrop.json.peerShares)
+          ? clsAfterDrop.json.peerShares.find((p) => p.key === lanPeerKey)
+          : null;
 
-      check('Phone->PC Air-Drive uses TLS LAN Direct without P2P when reachable and falls back to P2P cleanly',
-        openLan.status === 200 && openLan.json.transport === 'lan-direct' && lanDirect.isPrivateLanIp(openLan.json.lanHost, { allowLoopback: true }) &&
-        listOverLan.status === 200 && listOverLan.json.entries.some((e) => e.name === 'fast-lan.bin') &&
-        openFallback.status === 200 && openFallback.json.transport === 'p2p' && p2pFallbackCalls === 1 &&
-        listOverFallback.status === 200 && listOverFallback.json.entries.some((e) => e.name === 'fast-lan.bin'));
+        // Re-announce fresh LAN Direct server -> in-place hot-swap back to lan-direct on same localPort
+        await requestJson(fsS.json.port, '/api/peer-share', {
+          method: 'POST',
+          body: {
+            active: true,
+            publicKeyHex: lanPeerKey,
+            pairCode: lanQuick.pairString,
+            shareLabel: 'SD Card',
+            accessMode: 'readonly',
+            hostName: 'PHONE-LAN',
+            lanDirect: phoneLanSrv2.getAnnouncement({ includeLoopback: true })
+          }
+        });
+        let peerAfterHotSwap = null;
+        for (let i = 0; i < 20; i++) {
+          const clsSnap = await requestJson(srvLanTest.port, '/api/clients', { token: srvLanTest.token });
+          const p = clsSnap.json && Array.isArray(clsSnap.json.peerShares)
+            ? clsSnap.json.peerShares.find((x) => x.key === lanPeerKey)
+            : null;
+          if (p && p.transport === 'lan-direct') {
+            peerAfterHotSwap = p;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 75));
+        }
+        const listAfterHotSwap = openLan.json && openLan.json.webUrl
+          ? await requestJson(srvLanTest.port, openLan.json.webUrl + 'api/list')
+          : { status: 0, json: {} };
+
+        const badPort = await airdrive.findFreeLoopbackPort();
+        const p2pPeerKey = 'd'.repeat(64);
+        await requestJson(fsS.json.port, '/api/peer-share', {
+          method: 'POST',
+          body: {
+            active: true,
+            publicKeyHex: p2pPeerKey,
+            pairCode: lanQuick.pairString,
+            shareLabel: 'RemotePhone',
+            accessMode: 'readonly',
+            hostName: 'PHONE-WAN',
+            lanDirect: { hosts: ['127.0.0.1'], port: badPort, token: 'a'.repeat(64), certSha256: 'b'.repeat(64) }
+          }
+        });
+        const openFallback = await requestJson(srvLanTest.port, '/api/clients/peer/open', {
+          method: 'POST',
+          token: srvLanTest.token,
+          body: { key: p2pPeerKey }
+        });
+        const listOverFallback = openFallback.json && openFallback.json.webUrl
+          ? await requestJson(srvLanTest.port, openFallback.json.webUrl + 'api/list')
+          : { status: 0, json: {} };
+
+        check('Phone->PC Air-Drive uses TLS LAN Direct, fails over lazily to P2P, and hot-swaps back on same localPort',
+          openLan.status === 200 && openLan.json.transport === 'lan-direct' && lanDirect.isPrivateLanIp(openLan.json.lanHost, { allowLoopback: true }) &&
+          listOverLan.status === 200 && listOverLan.json.entries.some((e) => e.name === 'fast-lan.bin') &&
+          listAfterLanDrop.status === 200 && listAfterLanDrop.json.entries.some((e) => e.name === 'fast-lan.bin') &&
+          Boolean(peerAfterDrop) && peerAfterDrop.transport === 'p2p' && peerAfterDrop.localPort === openLan.json.localPort &&
+          Boolean(peerAfterHotSwap) && peerAfterHotSwap.transport === 'lan-direct' && peerAfterHotSwap.localPort === openLan.json.localPort &&
+          listAfterHotSwap.status === 200 && listAfterHotSwap.json.entries.some((e) => e.name === 'fast-lan.bin') &&
+          openFallback.status === 200 && openFallback.json.transport === 'p2p' && p2pFallbackCalls === 2 &&
+          listOverFallback.status === 200 && listOverFallback.json.entries.some((e) => e.name === 'fast-lan.bin'));
+      } finally {
+        await phoneLanSrv1.close().catch(() => {});
+        await phoneLanSrv2.close().catch(() => {});
+      }
     } finally {
       bridge.client.startClient = savedStartClient;
       await srvLanTest.close();

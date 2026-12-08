@@ -284,6 +284,18 @@ async function main() {
         mvDav.status === 201 && movedGet.status === 200 && movedGet.buf.toString('utf8') === 'air-drive-ok' &&
         delDirDav.status === 204 && delFileDav.status === 204 && !fs.existsSync(path.join(shareDir, 'dav-folder')) &&
         travDav.status === 403);
+
+      const batchDir = path.join(shareDir, 'batch-dir');
+      fs.mkdirSync(batchDir, { recursive: true });
+      for (let i = 0; i < 65; i++) {
+        fs.writeFileSync(path.join(batchDir, `item-${String(i).padStart(2, '0')}.txt`), String(i), 'utf8');
+      }
+      const batchProp = await req(dav.port, '/dav/batch-dir/', { method: 'PROPFIND', headers: { Depth: '1' } });
+      const batchXml = batchProp.buf.toString('utf8');
+      const allBatchPresent = Array.from({ length: 65 }, (_, i) => `item-${String(i).padStart(2, '0')}.txt`)
+        .every((name) => batchXml.includes(name));
+      check('WebDAV PROPFIND Depth=1 returns all 65 entries across bounded stat batches',
+        batchProp.status === 207 && allBatchPresent);
     } finally {
       await dav.close();
     }
