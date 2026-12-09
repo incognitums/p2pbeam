@@ -538,21 +538,38 @@ async function createServerConsole(options = {}) {
     return remounted;
   }
 
-  async function tryHotSwapPeerLan(ps, lanAnn) {
+  function hasLanEndpointChanged(ps, lanAnn) {
+    if (!ps || ps.transport !== 'lan-direct' || !lanAnn) return false;
+    if (ps.lanToken && lanAnn.token && lanAnn.token !== ps.lanToken) return true;
+    if (ps.lanPort && Number(lanAnn.port) > 0 && Number(lanAnn.port) !== ps.lanPort) return true;
+    if (ps.lanHost && Array.isArray(lanAnn.hosts) && lanAnn.hosts.length > 0 && !lanAnn.hosts.includes(ps.lanHost)) {
+      return true;
+    }
+    return false;
+  }
+
+  async function tryHotSwapPeerLan(ps, lanAnn, { clearOnFail = false } = {}) {
     if (!enableLanDirect || !ps || ps.closed || !ps.router || !lanAnn) return false;
     const probe = await probeLanDirect(lanAnn, {
       timeoutMs: 1500,
       allowLoopback: allowLoopbackLanDirect
     });
-    if (!probe.ok || ps.closed || peerSessions.get(ps.key) !== ps) return false;
+    if (!probe.ok) {
+      if (clearOnFail && !ps.closed && ps.transport === 'lan-direct' && ps.router) {
+        ps.router.clearLanDirect(new Error('LAN_ENDPOINT_UNREACHABLE'));
+      }
+      return false;
+    }
+    if (ps.closed || peerSessions.get(ps.key) !== ps) return false;
     ps.router.setLanDirect(probe);
     ps.transport = 'lan-direct';
     ps.lanHost = probe.host;
+    ps.lanPort = probe.port;
     ps.lanToken = probe.token;
     appendLog(
       stateDir,
       'airdrive',
-      `hot-swapped peer session key=${ps.key.slice(0, 12)} to LAN Direct host=${probe.host}`
+      `hot-swapped peer session key=${ps.key.slice(0, 12)} to LAN Direct host=${probe.host}:${probe.port}`
     );
     return true;
   }
@@ -572,14 +589,9 @@ async function createServerConsole(options = {}) {
     const task = (async () => {
       const existing = peerSessions.get(key);
       if (existing && existing.pairCode === ann.pairCode) {
-        const tokenChanged = Boolean(
-          existing.transport === 'lan-direct' &&
-          ann.lanDirect &&
-          existing.lanToken &&
-          ann.lanDirect.token !== existing.lanToken
-        );
-        if (tokenChanged && existing.router) {
-          await tryHotSwapPeerLan(existing, ann.lanDirect);
+        const lanChanged = hasLanEndpointChanged(existing, ann.lanDirect);
+        if (lanChanged && existing.router) {
+          await tryHotSwapPeerLan(existing, ann.lanDirect, { clearOnFail: true });
         }
         if (await probePeerHttpHealth(existing.localPort, 3000)) {
           return existing;
@@ -594,6 +606,7 @@ async function createServerConsole(options = {}) {
         key,
         pairCode: ann.pairCode,
         lanToken: null,
+        lanPort: null,
         localPort: 0,
         p2pPort: null,
         p2pSession: null,
@@ -605,6 +618,16 @@ async function createServerConsole(options = {}) {
         lanHost: null,
         closed: false,
         createdAt: Date.now()
+      };
+
+      const resetPeerP2pSession = () => {
+        const old = entry.p2pSession;
+        entry.p2pSession = null;
+        entry.p2pPort = null;
+        if (entry.router) entry.router.setP2pPort(null);
+        if (old) {
+          Promise.resolve().then(() => old.close()).catch(() => {});
+        }
       };
 
       const ensurePeerP2pPort = async () => {
@@ -668,8 +691,13 @@ async function createServerConsole(options = {}) {
         onFallback: () => {
           entry.transport = 'p2p';
           entry.lanHost = null;
+          entry.lanPort = null;
           entry.lanToken = null;
           appendLog(stateDir, 'airdrive', `peer ${key.slice(0, 12)} LAN Direct dropped -> falling back to P2P`);
+        },
+        onP2pError: (err) => {
+          resetPeerP2pSession();
+          appendLog(stateDir, 'airdrive', `peer ${key.slice(0, 12)} P2P upstream error (${(err && err.message) || err}) -> resetting P2P tunnel`);
         }
       });
 
@@ -680,6 +708,7 @@ async function createServerConsole(options = {}) {
         router.setLanDirect(lanProbe);
         entry.transport = 'lan-direct';
         entry.lanHost = lanProbe.host;
+        entry.lanPort = lanProbe.port;
         entry.lanToken = lanProbe.token;
       }
 
@@ -804,17 +833,13 @@ async function createServerConsole(options = {}) {
         }
         decodePair(ev.pairCode);
         const existingSession = peerSessions.get(key);
-        const lanTokenChanged = Boolean(
-          existingSession &&
-          existingSession.transport === 'lan-direct' &&
-          ev.lanDirect &&
-          existingSession.lanToken &&
-          ev.lanDirect.token !== existingSession.lanToken
-        );
+        const lanChanged = hasLanEndpointChanged(existingSession, ev.lanDirect);
         if (existingSession && existingSession.pairCode !== ev.pairCode) {
           await closePeerSession(key);
-        } else if (existingSession && enableLanDirect && ev.lanDirect && (lanTokenChanged || existingSession.transport !== 'lan-direct')) {
-          tryHotSwapPeerLan(existingSession, ev.lanDirect).catch(() => {});
+        } else if (existingSession && enableLanDirect && ev.lanDirect && (lanChanged || existingSession.transport !== 'lan-direct')) {
+          tryHotSwapPeerLan(existingSession, ev.lanDirect, { clearOnFail: lanChanged }).catch(() => {});
+        } else if (existingSession && existingSession.transport === 'lan-direct' && !ev.lanDirect && existingSession.router) {
+          existingSession.router.clearLanDirect(new Error('LAN_DIRECT_WITHDRAWN'));
         }
         peerShares.set(key, {
           key,

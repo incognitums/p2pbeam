@@ -34,6 +34,14 @@ data class SavedTrackItem(
     val fileSize: Long = 0L,
 )
 
+enum class PlaylistSortMode {
+    NAME_ASC,
+    NAME_DESC,
+    SIZE_DESC,
+    SIZE_ASC,
+    REVERSE,
+}
+
 data class CustomPlaylist(
     val id: String,
     val name: String,
@@ -334,6 +342,106 @@ object LibraryStore {
 
     fun deletePlaylist(context: Context, playlistId: String) {
         writePlaylists(context, listPlaylists(context).filterNot { it.id == playlistId })
+    }
+
+    fun naturalCompare(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        val lenA = a.length
+        val lenB = b.length
+        while (i < lenA && j < lenB) {
+            val ca = a[i]
+            val cb = b[j]
+            if (ca.isDigit() && cb.isDigit()) {
+                val startA = i
+                while (i < lenA && a[i].isDigit()) i++
+                val startB = j
+                while (j < lenB && b[j].isDigit()) j++
+                val numA = a.substring(startA, i).trimStart('0')
+                val numB = b.substring(startB, j).trimStart('0')
+                if (numA.length != numB.length) return numA.length.compareTo(numB.length)
+                val cmp = numA.compareTo(numB)
+                if (cmp != 0) return cmp
+                val rawLenCmp = (i - startA).compareTo(j - startB)
+                if (rawLenCmp != 0) return rawLenCmp
+            } else {
+                val cmp = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+                if (cmp != 0) return cmp
+                i++
+                j++
+            }
+        }
+        return lenA.compareTo(lenB)
+    }
+
+    private fun <T> sortTrackList(
+        tracks: List<T>,
+        mode: PlaylistSortMode,
+        titleOf: (T) -> String,
+        sizeOf: (T) -> Long,
+    ): List<T> {
+        return when (mode) {
+            PlaylistSortMode.NAME_ASC -> tracks.sortedWith { x, y -> naturalCompare(titleOf(x), titleOf(y)) }
+            PlaylistSortMode.NAME_DESC -> tracks.sortedWith { x, y -> naturalCompare(titleOf(y), titleOf(x)) }
+            PlaylistSortMode.SIZE_DESC -> tracks.sortedWith(
+                Comparator { x, y ->
+                    val s = sizeOf(y).compareTo(sizeOf(x))
+                    if (s != 0) s else naturalCompare(titleOf(x), titleOf(y))
+                },
+            )
+            PlaylistSortMode.SIZE_ASC -> tracks.sortedWith(
+                Comparator { x, y ->
+                    val s = sizeOf(x).compareTo(sizeOf(y))
+                    if (s != 0) s else naturalCompare(titleOf(x), titleOf(y))
+                },
+            )
+            PlaylistSortMode.REVERSE -> tracks.reversed()
+        }
+    }
+
+    fun sortSavedTracks(tracks: List<SavedTrackItem>, mode: PlaylistSortMode): List<SavedTrackItem> =
+        sortTrackList(tracks, mode, { it.title }, { it.fileSize })
+
+    fun sortAudioTracks(tracks: List<AudioTrack>, mode: PlaylistSortMode): List<AudioTrack> =
+        sortTrackList(tracks, mode, { it.title }, { it.fileSize })
+
+    fun replacePlaylistTracks(context: Context, playlistId: String, newTracks: List<SavedTrackItem>) {
+        val now = System.currentTimeMillis()
+        val deduped = newTracks.distinctBy { it.id }
+        val next = listPlaylists(context).map { pl ->
+            if (pl.id == playlistId) pl.copy(tracks = deduped, updatedAtMs = now) else pl
+        }
+        writePlaylists(context, next)
+    }
+
+    fun moveTrackInPlaylist(context: Context, playlistId: String, fromIndex: Int, toIndex: Int): Boolean {
+        var moved = false
+        val now = System.currentTimeMillis()
+        val next = listPlaylists(context).map { pl ->
+            if (pl.id == playlistId && fromIndex in pl.tracks.indices && toIndex in pl.tracks.indices && fromIndex != toIndex) {
+                val mutable = pl.tracks.toMutableList()
+                val item = mutable.removeAt(fromIndex)
+                mutable.add(toIndex, item)
+                moved = true
+                pl.copy(tracks = mutable, updatedAtMs = now)
+            } else {
+                pl
+            }
+        }
+        if (moved) writePlaylists(context, next)
+        return moved
+    }
+
+    fun sortPlaylist(context: Context, playlistId: String, mode: PlaylistSortMode) {
+        val now = System.currentTimeMillis()
+        val next = listPlaylists(context).map { pl ->
+            if (pl.id == playlistId) {
+                pl.copy(tracks = sortSavedTracks(pl.tracks, mode), updatedAtMs = now)
+            } else {
+                pl
+            }
+        }
+        writePlaylists(context, next)
     }
 
     private fun prefs(context: Context) =

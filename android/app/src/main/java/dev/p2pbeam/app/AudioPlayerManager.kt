@@ -40,6 +40,8 @@ data class AudioPlayerState(
     val shuffle: Boolean = false,
     val sleepEndsAtMs: Long = 0L,
     val error: String? = null,
+    val activePlaylistId: String? = null,
+    val activePlaylistName: String? = null,
 ) {
     val currentTrack: AudioTrack?
         get() = tracks.getOrNull(currentIndex)
@@ -163,14 +165,149 @@ object AudioPlayerManager {
         listeners.remove(listener)
     }
 
-    fun playPlaylist(context: Context, tracks: List<AudioTrack>, startIndex: Int) {
+    fun playPlaylist(
+        context: Context,
+        tracks: List<AudioTrack>,
+        startIndex: Int,
+        playlistId: String? = null,
+        playlistName: String? = null,
+    ) {
         if (tracks.isEmpty()) return
         val app = context.applicationContext
         appContext = app
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         persistCurrentPosition(state.positionMs, state.durationMs)
-        state = state.copy(tracks = tracks, currentIndex = safeIdx, error = null)
+        state = state.copy(
+            tracks = tracks,
+            currentIndex = safeIdx,
+            error = null,
+            activePlaylistId = playlistId,
+            activePlaylistName = playlistName,
+        )
         mainHandler.post { loadAndPlayTrack(app, tracks[safeIdx], autoPlay = true, useFallback = false) }
+    }
+
+    fun attachPlaylist(playlistId: String, playlistName: String) {
+        mainHandler.post {
+            state = state.copy(activePlaylistId = playlistId, activePlaylistName = playlistName)
+            notifyListeners()
+        }
+    }
+
+    fun moveTrack(context: Context, fromIndex: Int, toIndex: Int) {
+        val app = context.applicationContext
+        appContext = app
+        mainHandler.post {
+            val cur = state.tracks
+            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@post
+            val playingId = state.currentTrack?.id
+            val next = cur.toMutableList()
+            val item = next.removeAt(fromIndex)
+            next.add(toIndex, item)
+            val newIdx = if (playingId != null) {
+                next.indexOfFirst { it.id == playingId }.coerceAtLeast(0)
+            } else {
+                state.currentIndex.coerceIn(0, next.lastIndex)
+            }
+            state = state.copy(tracks = next, currentIndex = newIdx)
+            state.activePlaylistId?.let { plId -> syncOrderToSavedPlaylist(app, plId, next) }
+            notifyListeners()
+        }
+    }
+
+    fun reorderTracks(context: Context, newTracks: List<AudioTrack>) {
+        val app = context.applicationContext
+        appContext = app
+        mainHandler.post {
+            if (newTracks.isEmpty()) return@post
+            val playingId = state.currentTrack?.id
+            val newIdx = if (playingId != null) {
+                newTracks.indexOfFirst { it.id == playingId }.coerceAtLeast(0)
+            } else {
+                0
+            }
+            state = state.copy(tracks = newTracks, currentIndex = newIdx)
+            state.activePlaylistId?.let { plId -> syncOrderToSavedPlaylist(app, plId, newTracks) }
+            notifyListeners()
+        }
+    }
+
+    fun syncTracksFromPlaylist(resolvedTracks: List<AudioTrack>) {
+        mainHandler.post {
+            val app = appContext
+            val curTrack = state.currentTrack
+            if (resolvedTracks.isEmpty()) {
+                if (app != null) stopInternal(app)
+                return@post
+            }
+            val foundIdx = curTrack?.let { ct -> resolvedTracks.indexOfFirst { it.id == ct.id } } ?: -1
+            if (foundIdx >= 0) {
+                state = state.copy(tracks = resolvedTracks, currentIndex = foundIdx)
+                notifyListeners()
+            } else {
+                val wasPlaying = state.isPlaying
+                state = state.copy(tracks = resolvedTracks, currentIndex = 0, error = null)
+                if (app != null) {
+                    loadAndPlayTrack(app, resolvedTracks[0], autoPlay = wasPlaying, useFallback = false)
+                } else {
+                    notifyListeners()
+                }
+            }
+        }
+    }
+
+    fun removeTrackAt(context: Context, index: Int) {
+        val app = context.applicationContext
+        appContext = app
+        mainHandler.post {
+            val cur = state.tracks
+            if (index !in cur.indices) return@post
+            val removed = cur[index]
+            val next = cur.toMutableList().apply { removeAt(index) }
+            state.activePlaylistId?.let { plId ->
+                LibraryStore.removeTrackFromPlaylist(app, plId, removed.id)
+            }
+            if (next.isEmpty()) {
+                stopInternal(app)
+                return@post
+            }
+            val oldIdx = state.currentIndex
+            when {
+                index < oldIdx -> {
+                    state = state.copy(tracks = next, currentIndex = oldIdx - 1)
+                    notifyListeners()
+                }
+                index > oldIdx -> {
+                    state = state.copy(tracks = next)
+                    notifyListeners()
+                }
+                else -> {
+                    val wasPlaying = state.isPlaying
+                    val nextIdx = index.coerceAtMost(next.lastIndex)
+                    state = state.copy(tracks = next, currentIndex = nextIdx, error = null)
+                    loadAndPlayTrack(app, next[nextIdx], autoPlay = wasPlaying, useFallback = false)
+                }
+            }
+        }
+    }
+
+    private fun syncOrderToSavedPlaylist(
+        context: Context,
+        playlistId: String,
+        orderedAudio: List<AudioTrack>,
+    ) {
+        val pl = LibraryStore.findPlaylist(context, playlistId) ?: return
+        val byId = pl.tracks.associateBy { it.id }
+        val reordered = ArrayList<SavedTrackItem>(pl.tracks.size)
+        val seen = HashSet<String>()
+        for (t in orderedAudio) {
+            val item = byId[t.id] ?: LibraryStore.fromAudioTrack(t)
+            if (seen.add(item.id)) reordered.add(item)
+        }
+        for (item in pl.tracks) {
+            if (seen.add(item.id)) reordered.add(item)
+        }
+        LibraryStore.replacePlaylistTracks(context, playlistId, reordered)
     }
 
     fun playIndex(context: Context, index: Int) {

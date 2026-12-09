@@ -1,5 +1,6 @@
 package dev.p2pbeam.app
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
@@ -10,17 +11,20 @@ import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.google.android.material.bottomsheet.BottomSheetDialog
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import java.util.Locale
 import kotlin.math.abs
 
@@ -35,7 +39,22 @@ class MiniPlayerHolder(
 
 object AudioPlayerUi {
 
+    private var activeFullDialog: Dialog? = null
+
     private fun dp(context: Context, v: Int): Int = FileViewUi.dp(context, v)
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun protectSeekBarFromPager(seekBar: SeekBar) {
+        seekBar.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            false
+        }
+    }
 
     private fun formatSpeed(speed: Float): String {
         return if (abs(speed - speed.toInt()) < 0.05f) {
@@ -238,11 +257,16 @@ object AudioPlayerUi {
 
     fun showFullPlayer(
         activity: Activity,
+        startPage: Int = 0,
         onOpenMyPlaylists: (() -> Unit)? = null,
+        onBrowseAddToPlaylist: ((playlistId: String, onSynced: () -> Unit) -> Unit)? = null,
+        onSaveQueueAsPlaylist: ((tracks: List<AudioTrack>, onSaved: (CustomPlaylist) -> Unit) -> Unit)? = null,
         onSaveRemoteTrack: ((AudioTrack) -> Unit)? = null,
     ) {
+        runCatching { activeFullDialog?.dismiss() }
         val d = { v: Int -> dp(activity, v) }
         val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar)
+        activeFullDialog = dialog
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -256,7 +280,7 @@ object AudioPlayerUi {
         val topBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(d(16), d(12), d(16), d(8))
+            setPadding(d(16), d(10), d(16), d(8))
         }
         val btnMinimize = roundTextButton(
             context = activity,
@@ -268,41 +292,92 @@ object AudioPlayerUi {
             heightDp = 40,
             radiusDp = 12,
         ) { dialog.dismiss() }
+
+        val tabPlayer = FileViewUi.pillButton(
+            context = activity,
+            text = "🎵 Player",
+            bgHex = "#2563EB",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 9,
+            bold = true,
+        )
+        val tabPlaylist = FileViewUi.pillButton(
+            context = activity,
+            text = "☰ Playlist",
+            bgHex = "#090D16",
+            textColorHex = "#94A3B8",
+            textSizeSp = 12f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 9,
+            bold = false,
+        )
+        val tabGroup = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#11192B"))
+                setStroke(d(1), Color.parseColor("#1E293B"))
+                cornerRadius = d(12).toFloat()
+            }
+            setPadding(d(3), d(3), d(3), d(3))
+            addView(tabPlayer)
+            addView(tabPlaylist)
+        }
+        val centerTabsWrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(tabGroup)
+        }
+
+        val btnListsTop = roundTextButton(
+            context = activity,
+            text = "📂",
+            bgHex = "#162036",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 16f,
+            widthDp = 40,
+            heightDp = 40,
+            radiusDp = 12,
+        ) { onOpenMyPlaylists?.invoke() }.apply {
+            visibility = if (onOpenMyPlaylists != null) View.VISIBLE else View.INVISIBLE
+        }
+
+        topBar.addView(btnMinimize)
+        topBar.addView(centerTabsWrap)
+        topBar.addView(btnListsTop)
+        root.addView(topBar)
+
+        lateinit var viewPager: ViewPager2
+
+        // ---------------- Page 0: Player ----------------
+        val playerPage = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(d(22), d(6), d(22), d(24))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+
         val trackMetaBadge = TextView(activity).apply {
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val btnQueueTop = roundTextButton(
-            context = activity,
-            text = "☰",
-            bgHex = "#162036",
-            textColorHex = "#E2E8F0",
-            textSizeSp = 17f,
-            widthDp = 40,
-            heightDp = 40,
-            radiusDp = 12,
-        ) { showQueueSheet(activity, onOpenMyPlaylists) }
-
-        topBar.addView(btnMinimize)
-        topBar.addView(trackMetaBadge)
-        topBar.addView(btnQueueTop)
-        root.addView(topBar)
-
-        val body = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(d(22), d(12), d(22), d(24))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
+        playerPage.addView(trackMetaBadge)
 
-        body.addView(View(activity).apply {
+        playerPage.addView(View(activity).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.5f)
         })
 
@@ -317,9 +392,9 @@ object AudioPlayerUi {
             }
             layoutParams = LinearLayout.LayoutParams(d(216), d(216)).apply { bottomMargin = d(28) }
         }
-        body.addView(artBox)
+        playerPage.addView(artBox)
 
-        body.addView(View(activity).apply {
+        playerPage.addView(View(activity).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.5f)
         })
 
@@ -381,7 +456,7 @@ object AudioPlayerUi {
 
         infoRow.addView(infoCol)
         infoRow.addView(btnMore)
-        body.addView(infoRow)
+        playerPage.addView(infoRow)
 
         var isSeeking = false
         val seekBar = SeekBar(activity).apply {
@@ -395,14 +470,19 @@ object AudioPlayerUi {
             )
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {}
-                override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isSeeking = true
+                    viewPager.isUserInputEnabled = false
+                }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     isSeeking = false
+                    viewPager.isUserInputEnabled = true
                     if (sb != null) AudioPlayerManager.seekTo(sb.progress)
                 }
             })
         }
-        body.addView(seekBar)
+        protectSeekBarFromPager(seekBar)
+        playerPage.addView(seekBar)
 
         val timeRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -426,7 +506,7 @@ object AudioPlayerUi {
         }
         timeRow.addView(posTv)
         timeRow.addView(durTv)
-        body.addView(timeRow)
+        playerPage.addView(timeRow)
 
         val transportRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -497,8 +577,246 @@ object AudioPlayerUi {
         transportRow.addView(btnNext)
         transportRow.addView(spacer())
         transportRow.addView(btnRepeat)
-        body.addView(transportRow)
-        root.addView(body)
+        playerPage.addView(transportRow)
+
+        // ---------------- Page 1: Fullscreen Editable Playlist ----------------
+        val playlistPage = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(16), d(6), d(16), d(12))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        val playlistTitleTv = TextView(activity).apply {
+            text = "Now Playing Queue"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val playlistSubTv = TextView(activity).apply {
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(10) }
+        }
+        playlistPage.addView(playlistTitleTv)
+        playlistPage.addView(playlistSubTv)
+
+        val btnQueueAdd = FileViewUi.pillButton(
+            context = activity,
+            text = "+ Add",
+            bgHex = "#166534",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            val stNow = AudioPlayerManager.getState()
+            val plId = stNow.activePlaylistId ?: return@pillButton
+            onBrowseAddToPlaylist?.invoke(plId) {}
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        val btnQueueSave = FileViewUi.pillButton(
+            context = activity,
+            text = "💾 Save List",
+            bgHex = "#1E3A5F",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 12f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            val stNow = AudioPlayerManager.getState()
+            if (stNow.tracks.isEmpty()) return@pillButton
+            onSaveQueueAsPlaylist?.invoke(stNow.tracks) {}
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        val btnQueueSort = FileViewUi.pillButton(
+            context = activity,
+            text = "⇅ Sort",
+            bgHex = "#1E293B",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 12f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            val stNow = AudioPlayerManager.getState()
+            if (stNow.tracks.isEmpty()) return@pillButton
+            LibraryUi.showSortPickerSheet(activity) { mode ->
+                val cur = AudioPlayerManager.getState()
+                if (cur.tracks.isNotEmpty()) {
+                    AudioPlayerManager.reorderTracks(activity, LibraryStore.sortAudioTracks(cur.tracks, mode))
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        val btnQueueMyPlaylists = FileViewUi.pillButton(
+            context = activity,
+            text = "📂 Playlists",
+            bgHex = "#1E293B",
+            textColorHex = "#38BDF8",
+            textSizeSp = 12f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+        ) { onOpenMyPlaylists?.invoke() }.apply {
+            visibility = if (onOpenMyPlaylists != null) View.VISIBLE else View.GONE
+        }
+
+        val queueToolbarRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(btnQueueAdd)
+            addView(btnQueueSave)
+            addView(btnQueueSort)
+            addView(btnQueueMyPlaylists)
+        }
+        playlistPage.addView(
+            HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = d(10) }
+                addView(queueToolbarRow)
+            },
+        )
+
+        val trackList = DraggableTrackList(
+            activity = activity,
+            onTapIndex = { idx -> AudioPlayerManager.playIndex(activity, idx) },
+            onRemoveIndex = { idx -> AudioPlayerManager.removeTrackAt(activity, idx) },
+            onCommitOrder = { orderedIds ->
+                val curTracks = AudioPlayerManager.getState().tracks
+                val byId = curTracks.associateBy { it.id }
+                val reordered = orderedIds.mapNotNull { byId[it] }
+                if (reordered.isNotEmpty()) {
+                    AudioPlayerManager.reorderTracks(activity, reordered)
+                }
+            },
+            onDragStateChanged = { dragging ->
+                viewPager.isUserInputEnabled = !dragging
+            },
+        )
+        playlistPage.addView(
+            trackList.recyclerView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            ),
+        )
+
+        // ---------------- ViewPager2 Wiring ----------------
+        val pages = listOf<View>(playerPage, playlistPage)
+        viewPager = ViewPager2(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+            offscreenPageLimit = 1
+            adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                override fun getItemCount(): Int = pages.size
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                    val container = FrameLayout(parent.context).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                    return object : RecyclerView.ViewHolder(container) {}
+                }
+                override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                    val container = holder.itemView as FrameLayout
+                    val pageView = pages[position]
+                    (pageView.parent as? ViewGroup)?.removeView(pageView)
+                    container.removeAllViews()
+                    container.addView(
+                        pageView,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+            }
+        }
+        root.addView(viewPager)
+
+        fun updateTabPills(page: Int) {
+            val onPlayer = page == 0
+            tabPlayer.background = FileViewUi.ripplePill(if (onPlayer) "#2563EB" else "#11192B", d(9).toFloat())
+            tabPlayer.setTextColor(Color.parseColor(if (onPlayer) "#FFFFFF" else "#94A3B8"))
+            tabPlayer.setTypeface(null, if (onPlayer) Typeface.BOLD else Typeface.NORMAL)
+
+            tabPlaylist.background = FileViewUi.ripplePill(if (!onPlayer) "#2563EB" else "#11192B", d(9).toFloat())
+            tabPlaylist.setTextColor(Color.parseColor(if (!onPlayer) "#FFFFFF" else "#94A3B8"))
+            tabPlaylist.setTypeface(null, if (!onPlayer) Typeface.BOLD else Typeface.NORMAL)
+        }
+        tabPlayer.setOnClickListener { viewPager.setCurrentItem(0, true) }
+        tabPlaylist.setOnClickListener { viewPager.setCurrentItem(1, true) }
+
+        var hasScrolledPlaylistOnce = false
+        viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                updateTabPills(position)
+                if (position == 1 && !hasScrolledPlaylistOnce) {
+                    hasScrolledPlaylistOnce = true
+                    trackList.scrollToIndex(AudioPlayerManager.getState().currentIndex)
+                }
+            }
+        })
+
+        var lastQueueKey: List<Any?>? = null
+
+        fun renderPlaylistRows(state: AudioPlayerState, scrollToActiveIfFirst: Boolean) {
+            val rows = state.tracks.mapIndexed { idx, t ->
+                val isActive = idx == state.currentIndex
+                val sizeTag = if (t.fileSize > 0L) FilePreviewUi.formatBytes(t.fileSize) else ""
+                val metaText = when {
+                    isActive && state.isPlaying -> if (sizeTag.isNotEmpty()) "Now Playing · $sizeTag" else "Now Playing"
+                    isActive -> if (sizeTag.isNotEmpty()) "Paused · $sizeTag" else "Paused"
+                    else -> sizeTag
+                }
+                PlaylistRowItem(
+                    id = t.id,
+                    title = t.title,
+                    meta = metaText,
+                    isActive = isActive,
+                )
+            }
+            trackList.submit(rows)
+            if (scrollToActiveIfFirst && !hasScrolledPlaylistOnce && viewPager.currentItem == 1) {
+                hasScrolledPlaylistOnce = true
+                trackList.scrollToIndex(state.currentIndex)
+            }
+        }
 
         val listener = object : AudioPlayerListener {
             override fun onAudioStateChanged(state: AudioPlayerState) {
@@ -508,7 +826,8 @@ object AudioPlayerUi {
                     return
                 }
                 val kindTag = if (track.isRemote) "Remote" else "Local"
-                trackMetaBadge.text = "${state.currentIndex + 1} / ${state.tracks.size} · $kindTag"
+                trackMetaBadge.text = "${state.currentIndex + 1} / ${state.tracks.size} · $kindTag · Swipe ↔ Playlist"
+                tabPlaylist.text = "☰ Playlist (${state.tracks.size})"
                 titleTv.text = track.title
                 subtitleTv.text = track.subtitle
 
@@ -551,15 +870,41 @@ object AudioPlayerUi {
                     d(21).toFloat(),
                 )
                 btnRepeat.setTextColor(Color.parseColor(if (state.repeatOne) "#38BDF8" else "#64748B"))
+
+                val queueKey = listOf<Any?>(
+                    state.tracks.map { it.id },
+                    state.currentIndex,
+                    state.isPlaying,
+                    state.activePlaylistId,
+                    state.activePlaylistName,
+                )
+                if (queueKey != lastQueueKey) {
+                    val isFirst = (lastQueueKey == null)
+                    lastQueueKey = queueKey
+                    val isSaved = state.activePlaylistId != null
+                    playlistTitleTv.text = state.activePlaylistName ?: "Now Playing Queue"
+                    val dragHint = if (state.tracks.size > 1) " · Hold to drag" else ""
+                    playlistSubTv.text = "${state.tracks.size} track(s) · ${if (isSaved) "Saved Playlist" else "Folder Queue"}$dragHint"
+                    btnQueueAdd.visibility = if (isSaved && onBrowseAddToPlaylist != null) View.VISIBLE else View.GONE
+                    btnQueueSave.visibility = if (!isSaved && onSaveQueueAsPlaylist != null) View.VISIBLE else View.GONE
+                    renderPlaylistRows(state, scrollToActiveIfFirst = isFirst)
+                }
             }
         }
+
+        val initialPage = startPage.coerceIn(0, 1)
+        updateTabPills(initialPage)
+        viewPager.setCurrentItem(initialPage, false)
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
             insets
         }
-        dialog.setOnDismissListener { AudioPlayerManager.removeListener(listener) }
+        dialog.setOnDismissListener {
+            if (activeFullDialog === dialog) activeFullDialog = null
+            AudioPlayerManager.removeListener(listener)
+        }
         dialog.setContentView(root)
         FileViewUi.configureDarkFullscreenDialog(dialog, Color.parseColor("#090D16"))
         dialog.show()
@@ -713,178 +1058,5 @@ object AudioPlayerUi {
             subtitle = sub,
             actions = actions,
         )
-    }
-
-    private fun showQueueSheet(
-        activity: Activity,
-        onOpenMyPlaylists: (() -> Unit)? = null,
-    ) {
-        val st = AudioPlayerManager.getState()
-        if (st.tracks.isEmpty()) return
-        val d = { v: Int -> dp(activity, v) }
-        val dlg = BottomSheetDialog(activity)
-
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = FileViewUi.topRoundedBg("#0F172A", "#24324D", d(22).toFloat())
-            setPadding(d(16), d(10), d(16), d(16))
-        }
-        root.addView(View(activity).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#475569"))
-                cornerRadius = d(3).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(d(42), d(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = d(12)
-            }
-        })
-
-        val hdrRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(d(4), 0, d(4), d(12))
-        }
-        val hdrCol = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = d(10)
-            }
-        }
-        hdrCol.addView(TextView(activity).apply {
-            text = "Playlist (${st.tracks.size})"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#F1F5F9"))
-        })
-        val folderSub = st.currentTrack?.subtitle.orEmpty()
-        if (folderSub.isNotBlank()) {
-            hdrCol.addView(TextView(activity).apply {
-                text = folderSub
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-                setTextColor(Color.parseColor("#94A3B8"))
-            })
-        }
-        val btnClose = roundTextButton(
-            context = activity,
-            text = "✕",
-            bgHex = "#1E293B",
-            textColorHex = "#E2E8F0",
-            textSizeSp = 13f,
-            widthDp = 34,
-            heightDp = 34,
-            radiusDp = 17,
-        ) { dlg.dismiss() }
-        hdrRow.addView(hdrCol)
-        if (onOpenMyPlaylists != null) {
-            hdrRow.addView(
-                FileViewUi.pillButton(
-                    context = activity,
-                    text = "Playlists",
-                    bgHex = "#1E293B",
-                    textColorHex = "#38BDF8",
-                    textSizeSp = 12f,
-                    padHDp = 10,
-                    padVDp = 6,
-                    radiusDp = 14,
-                    bold = true,
-                ) {
-                    dlg.dismiss()
-                    onOpenMyPlaylists.invoke()
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { marginEnd = d(6) }
-                },
-            )
-        }
-        hdrRow.addView(btnClose)
-        root.addView(hdrRow)
-
-        val maxListH = (activity.resources.displayMetrics.heightPixels * 0.62f).toInt()
-        val scroll = ScrollView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxListH)
-        }
-        val listCol = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        var activeCardView: View? = null
-
-        st.tracks.forEachIndexed { idx, t ->
-            val isActive = idx == st.currentIndex
-            val card = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(d(10), d(10), d(12), d(10))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor(if (isActive) "#172554" else "#11192B"))
-                    setStroke(d(1), Color.parseColor(if (isActive) "#38BDF8" else "#1E293B"))
-                    cornerRadius = d(12).toFloat()
-                }
-                isClickable = true
-                isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = d(7) }
-                setOnClickListener {
-                    AudioPlayerManager.playIndex(activity, idx)
-                    dlg.dismiss()
-                }
-            }
-            if (isActive) activeCardView = card
-
-            val badge = TextView(activity).apply {
-                text = if (isActive) "▶" else String.format(Locale.US, "%02d", idx + 1)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isActive) 13f else 12f)
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (isActive) "#FFFFFF" else "#94A3B8"))
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor(if (isActive) "#2563EB" else "#1E293B"))
-                    cornerRadius = d(9).toFloat()
-                }
-                layoutParams = LinearLayout.LayoutParams(d(34), d(34)).apply { marginEnd = d(10) }
-            }
-            val textCol = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            textCol.addView(TextView(activity).apply {
-                text = t.title
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                if (isActive) setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (isActive) "#FFFFFF" else "#E2E8F0"))
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-            })
-            val sizeTag = if (t.fileSize > 0L) FilePreviewUi.formatBytes(t.fileSize) else ""
-            val metaText = when {
-                isActive && st.isPlaying -> if (sizeTag.isNotEmpty()) "Now Playing · $sizeTag" else "Now Playing"
-                isActive -> if (sizeTag.isNotEmpty()) "Paused · $sizeTag" else "Paused"
-                else -> sizeTag
-            }
-            if (metaText.isNotEmpty()) {
-                textCol.addView(TextView(activity).apply {
-                    text = metaText
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    setTextColor(Color.parseColor(if (isActive) "#38BDF8" else "#64748B"))
-                })
-            }
-            card.addView(badge)
-            card.addView(textCol)
-            listCol.addView(card)
-        }
-
-        scroll.addView(listCol)
-        root.addView(scroll)
-        dlg.setContentView(root)
-        dlg.show()
-        activeCardView?.let { target ->
-            scroll.post { scroll.scrollTo(0, (target.top - d(24)).coerceAtLeast(0)) }
-        }
     }
 }

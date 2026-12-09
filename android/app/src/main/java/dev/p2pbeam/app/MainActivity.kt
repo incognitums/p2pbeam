@@ -2630,6 +2630,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             connectedHost = connectedHost,
             isConnected = isConnectedSession,
             onOpenShortcut = { sc -> openFolderShortcut(sc) },
+            onOpenPlaylists = { openMyPlaylistsSheet() },
         )
     }
 
@@ -2639,12 +2640,78 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             connectedHost = connectedHost,
             isConnected = isConnectedSession,
             fileShareUrl = fileShareUrl,
-            onPlayTracks = { tracks, idx ->
-                val wasMiniActive = AudioPlayerManager.getState().currentTrack != null
-                AudioPlayerManager.playPlaylist(applicationContext, tracks, idx)
-                if (!wasMiniActive) openFullAudioPlayer()
+            onPlayTracks = { tracks, idx, plId, plName ->
+                AudioPlayerManager.playPlaylist(applicationContext, tracks, idx, plId, plName)
+                openFullAudioPlayer()
+            },
+            initialLocalLocation = currentLocalLocation,
+            initialRemotePath = currentRemotePath,
+            preferRemote = (activeTab == FileTab.REMOTE && isConnectedSession),
+        )
+    }
+
+    private fun prependAudioFolderBannerIfNeeded() {
+        val folderTracks = collectCurrentFolderSavedTracks()
+        if (folderTracks.isEmpty()) return
+        val d = { v: Int -> FileViewUi.dp(this, v) }
+        val curName = currentFolderShortcut()?.label ?: "Current Folder"
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg("#0C1B33", "#1E3A5F")
+            setPadding(d(12), d(8), d(10), d(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(8) }
+        }
+        banner.addView(TextView(this).apply {
+            text = "🎵 ${folderTracks.size} audio file(s)"
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = d(8)
+            }
+        })
+        banner.addView(
+            FileViewUi.pillButton(
+                context = this,
+                text = "+ Playlist",
+                bgHex = "#2563EB",
+                textColorHex = "#FFFFFF",
+                textSizeSp = 11.5f,
+                padHDp = 10,
+                padVDp = 6,
+                radiusDp = 9,
+                bold = true,
+            ) {
+                LibraryUi.showAddToPlaylistSheet(this, folderTracks, curName)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = d(6) }
             },
         )
+        banner.addView(
+            FileViewUi.pillButton(
+                context = this,
+                text = "Playlists",
+                bgHex = "#1E293B",
+                textColorHex = "#CBD5E1",
+                textSizeSp = 11.5f,
+                padHDp = 10,
+                padVDp = 6,
+                radiusDp = 9,
+                bold = true,
+            ) {
+                openMyPlaylistsSheet()
+            },
+        )
+        fileListContainer.addView(banner, 0)
     }
 
     private fun collectCurrentFolderSavedTracks(): List<SavedTrackItem> {
@@ -3996,6 +4063,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
         val emptyMsg = if (currentLocalEntries.isEmpty()) "Local folder is empty." else "No matching files."
         FileViewUi.renderFileItems(this, fileListContainer, displayItems, viewMode, emptyMsg)
+        prependAudioFolderBannerIfNeeded()
     }
 
     private fun showLocalEntryActions(entry: LocalEntry) {
@@ -4011,6 +4079,29 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ),
             )
             val childLoc = LocalStorageManager.buildChildLocation(applicationContext, loc, entry)
+            if (childLoc != null) {
+                actions.add(
+                    SheetAction(
+                        icon = "➕",
+                        title = "Add Folder to Playlist",
+                        subtitle = "Add audio files in ${entry.name} to a playlist",
+                        onClick = {
+                            Toast.makeText(this, "Scanning ${entry.name}...", Toast.LENGTH_SHORT).show()
+                            thread {
+                                val tracks = LibraryUi.collectLocalFolderAudioTracks(applicationContext, childLoc)
+                                runOnUiThread {
+                                    if (isFinishing || isDestroyed) return@runOnUiThread
+                                    if (tracks.isEmpty()) {
+                                        Toast.makeText(this, "No audio files found in ${entry.name}", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        LibraryUi.showAddToPlaylistSheet(this, tracks, entry.name)
+                                    }
+                                }
+                            }
+                        },
+                    ),
+                )
+            }
             if (childLoc != null) {
                 val bmSc = LibraryStore.makeLocalShortcut(childLoc, entry.name)
                 val isBm = LibraryStore.isBookmarked(applicationContext, bmSc.id)
@@ -4097,7 +4188,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                                 title = "Add to Playlist",
                                 subtitle = "Save ${entry.name} to a custom playlist",
                                 onClick = {
-                                    val uri = LocalStorageManager.getSharableUri(this, entry)
+                                    val uri = resolveLocalMediaUri(entry)
                                     if (uri != null) {
                                         val item = SavedTrackItem(
                                             id = "local:${entry.filePath ?: entry.contentUri?.toString() ?: entry.name}",
@@ -4864,6 +4955,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
         val emptyMsg = if (currentEntries.isEmpty()) "Folder is empty." else "No matching files."
         FileViewUi.renderFileItems(this, fileListContainer, displayItems, viewMode, emptyMsg)
+        prependAudioFolderBannerIfNeeded()
     }
 
     private fun showEntryActions(entry: RemoteEntry) {
@@ -4878,6 +4970,29 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     title = "Open Folder",
                     subtitle = "Browse remote folder /$rel",
                     onClick = { openRemoteDirectory(rel) },
+                ),
+            )
+            actions.add(
+                SheetAction(
+                    icon = "➕",
+                    title = "Add Folder to Playlist",
+                    subtitle = "Add audio files in ${entry.name} to a playlist",
+                    onClick = {
+                        Toast.makeText(this, "Scanning ${entry.name}...", Toast.LENGTH_SHORT).show()
+                        thread {
+                            val tracks = runCatching {
+                                LibraryUi.collectRemoteFolderAudioTracks(fileShareUrl, connectedHost, rel)
+                            }.getOrElse { emptyList() }
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                if (tracks.isEmpty()) {
+                                    Toast.makeText(this, "No audio files found in ${entry.name}", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    LibraryUi.showAddToPlaylistSheet(this, tracks, entry.name)
+                                }
+                            }
+                        }
+                    },
                 ),
             )
             val remoteBmSc = LibraryStore.makeRemoteShortcut(
@@ -5019,10 +5134,47 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         )
     }
 
-    private fun openFullAudioPlayer() {
+    private fun openFullAudioPlayer(startPage: Int = 0) {
         AudioPlayerUi.showFullPlayer(
             activity = this,
+            startPage = startPage,
             onOpenMyPlaylists = { openMyPlaylistsSheet() },
+            onBrowseAddToPlaylist = { plId, onSynced ->
+                LibraryUi.showBrowseAudioToAddSheet(
+                    activity = this,
+                    playlistId = plId,
+                    connectedHost = connectedHost,
+                    isConnected = isConnectedSession,
+                    fileShareUrl = fileShareUrl,
+                    initialLocalLocation = currentLocalLocation,
+                    initialRemotePath = currentRemotePath,
+                    preferRemote = (activeTab == FileTab.REMOTE && isConnectedSession),
+                ) {
+                    val updated = LibraryStore.findPlaylist(this, plId)
+                    if (updated != null) {
+                        val (resolved, _) = LibraryStore.resolvePlayableTracks(
+                            updated.tracks,
+                            connectedHost,
+                            isConnectedSession,
+                            fileShareUrl,
+                        )
+                        AudioPlayerManager.syncTracksFromPlaylist(resolved)
+                    }
+                    onSynced()
+                }
+            },
+            onSaveQueueAsPlaylist = { tracks, onSaved ->
+                LibraryUi.promptTextDialog(this, "Save as Playlist", "", "Playlist name") { name ->
+                    val created = LibraryStore.createPlaylist(
+                        this,
+                        name,
+                        tracks.map { LibraryStore.fromAudioTrack(it) },
+                    )
+                    AudioPlayerManager.attachPlaylist(created.id, created.name)
+                    Toast.makeText(this, "Saved ${created.name}", Toast.LENGTH_SHORT).show()
+                    onSaved(created)
+                }
+            },
         ) { track ->
             val dl = track.downloadUrl ?: return@showFullPlayer
             queueDownload(dl)

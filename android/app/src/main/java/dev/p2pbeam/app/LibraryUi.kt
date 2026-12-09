@@ -1,27 +1,474 @@
 package dev.p2pbeam.app
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.NestedScrollView
+import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+internal data class PlaylistRowItem(
+    val id: String,
+    val title: String,
+    val meta: String,
+    val isActive: Boolean = false,
+)
+
+internal class DraggableTrackList(
+    private val activity: Activity,
+    private val onTapIndex: (Int) -> Unit,
+    private val onRemoveIndex: (Int) -> Unit,
+    private val onCommitOrder: (List<String>) -> Unit,
+    private val onDragStateChanged: ((Boolean) -> Unit)? = null,
+) {
+    private val items = mutableListOf<PlaylistRowItem>()
+    private var isDragging = false
+    private var dragMoved = false
+
+    private fun dp(v: Int): Int = FileViewUi.dp(activity, v)
+
+    private fun cardBg(isActive: Boolean, isDragged: Boolean): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(
+                Color.parseColor(
+                    when {
+                        isDragged -> "#1E3A5F"
+                        isActive -> "#172554"
+                        else -> "#11192B"
+                    },
+                ),
+            )
+            setStroke(
+                dp(if (isDragged) 2 else 1),
+                Color.parseColor(
+                    when {
+                        isDragged -> "#60A5FA"
+                        isActive -> "#38BDF8"
+                        else -> "#1E293B"
+                    },
+                ),
+            )
+            cornerRadius = dp(12).toFloat()
+        }
+    }
+
+    private inner class Holder(
+        val card: LinearLayout,
+        val badgeTv: TextView,
+        val titleTv: TextView,
+        val metaTv: TextView,
+        val handleTv: TextView,
+        val removeTv: TextView,
+    ) : RecyclerView.ViewHolder(card)
+
+    private lateinit var touchHelper: ItemTouchHelper
+
+    private val adapter = object : RecyclerView.Adapter<Holder>() {
+        override fun getItemCount(): Int = items.size
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+            val card = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(10), dp(8), dp(10))
+                isClickable = true
+                isFocusable = true
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(7) }
+            }
+            val badgeTv = TextView(parent.context).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) }
+            }
+            val titleTv = TextView(parent.context).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+            }
+            val metaTv = TextView(parent.context).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            }
+            val textCol = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                }
+                addView(titleTv)
+                addView(metaTv)
+            }
+            val handleTv = TextView(parent.context).apply {
+                text = "⠿"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                setTextColor(Color.parseColor("#64748B"))
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(34)).apply { leftMargin = dp(2) }
+            }
+            val removeTv = TextView(parent.context).apply {
+                text = "✕"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor("#FCA5A5"))
+                gravity = Gravity.CENTER
+                background = FileViewUi.ripplePill("#1E293B", dp(8).toFloat())
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(30)).apply { leftMargin = dp(4) }
+            }
+
+            card.addView(badgeTv)
+            card.addView(textCol)
+            card.addView(handleTv)
+            card.addView(removeTv)
+
+            val holder = Holder(card, badgeTv, titleTv, metaTv, handleTv, removeTv)
+            card.setOnClickListener {
+                val pos = holder.adapterPosition
+                if (pos != RecyclerView.NO_POSITION) onTapIndex(pos)
+            }
+            removeTv.setOnClickListener {
+                val pos = holder.adapterPosition
+                if (pos != RecyclerView.NO_POSITION) onRemoveIndex(pos)
+            }
+            handleTv.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    recyclerView.parent?.requestDisallowInterceptTouchEvent(true)
+                    touchHelper.startDrag(holder)
+                }
+                true
+            }
+            return holder
+        }
+
+        override fun onBindViewHolder(holder: Holder, position: Int) {
+            val row = items[position]
+            holder.card.background = cardBg(row.isActive, isDragged = false)
+            holder.card.scaleX = 1f
+            holder.card.scaleY = 1f
+            holder.card.alpha = 1f
+            holder.card.elevation = 0f
+
+            holder.badgeTv.text = if (row.isActive) "▶" else String.format(Locale.US, "%02d", position + 1)
+            holder.badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (row.isActive) 13f else 11.5f)
+            holder.badgeTv.setTextColor(Color.parseColor(if (row.isActive) "#FFFFFF" else "#94A3B8"))
+            holder.badgeTv.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (row.isActive) "#2563EB" else "#1E293B"))
+                cornerRadius = dp(8).toFloat()
+            }
+
+            holder.titleTv.text = row.title
+            holder.titleTv.setTypeface(null, if (row.isActive) Typeface.BOLD else Typeface.NORMAL)
+            holder.titleTv.setTextColor(Color.parseColor(if (row.isActive) "#FFFFFF" else "#E2E8F0"))
+
+            if (row.meta.isNotEmpty()) {
+                holder.metaTv.visibility = View.VISIBLE
+                holder.metaTv.text = row.meta
+                holder.metaTv.setTextColor(Color.parseColor(if (row.isActive) "#38BDF8" else "#64748B"))
+            } else {
+                holder.metaTv.visibility = View.GONE
+            }
+        }
+    }
+
+    private val layoutManager = LinearLayoutManager(activity)
+
+    val recyclerView: RecyclerView = RecyclerView(activity).apply {
+        layoutManager = this@DraggableTrackList.layoutManager
+        adapter = this@DraggableTrackList.adapter
+        clipToPadding = false
+        overScrollMode = View.OVER_SCROLL_ALWAYS
+    }
+
+    init {
+        val callback = object : ItemTouchHelper.SimpleCallback(
+            ItemTouchHelper.UP or ItemTouchHelper.DOWN,
+            0,
+        ) {
+            override fun isLongPressDragEnabled(): Boolean = true
+            override fun isItemViewSwipeEnabled(): Boolean = false
+
+            override fun onMove(
+                rv: RecyclerView,
+                source: RecyclerView.ViewHolder,
+                target: RecyclerView.ViewHolder,
+            ): Boolean {
+                val from = source.adapterPosition
+                val to = target.adapterPosition
+                if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION || from == to) {
+                    return false
+                }
+                if (from < to) {
+                    for (i in from until to) Collections.swap(items, i, i + 1)
+                } else {
+                    for (i in from downTo to + 1) Collections.swap(items, i, i - 1)
+                }
+                dragMoved = true
+                adapter.notifyItemMoved(from, to)
+                return true
+            }
+
+            override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {}
+
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                super.onSelectedChanged(viewHolder, actionState)
+                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder is Holder) {
+                    isDragging = true
+                    dragMoved = false
+                    recyclerView.parent?.requestDisallowInterceptTouchEvent(true)
+                    onDragStateChanged?.invoke(true)
+                    viewHolder.itemView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    val pos = viewHolder.adapterPosition
+                    val isActive = pos in items.indices && items[pos].isActive
+                    viewHolder.card.background = cardBg(isActive, isDragged = true)
+                    viewHolder.card.scaleX = 1.02f
+                    viewHolder.card.scaleY = 1.02f
+                    viewHolder.card.alpha = 0.95f
+                    viewHolder.card.elevation = dp(8).toFloat()
+                } else if (actionState == ItemTouchHelper.ACTION_STATE_IDLE) {
+                    recyclerView.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+
+            override fun clearView(rv: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+                super.clearView(rv, viewHolder)
+                if (viewHolder is Holder) {
+                    val pos = viewHolder.adapterPosition
+                    val isActive = pos in items.indices && items[pos].isActive
+                    viewHolder.card.background = cardBg(isActive, isDragged = false)
+                    viewHolder.card.scaleX = 1f
+                    viewHolder.card.scaleY = 1f
+                    viewHolder.card.alpha = 1f
+                    viewHolder.card.elevation = 0f
+                }
+                isDragging = false
+                recyclerView.parent?.requestDisallowInterceptTouchEvent(false)
+                onDragStateChanged?.invoke(false)
+                if (dragMoved) {
+                    dragMoved = false
+                    adapter.notifyItemRangeChanged(0, items.size)
+                    onCommitOrder(items.map { it.id })
+                }
+            }
+        }
+        touchHelper = ItemTouchHelper(callback).apply { attachToRecyclerView(recyclerView) }
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    fun submit(newItems: List<PlaylistRowItem>) {
+        if (isDragging || items == newItems) return
+        items.clear()
+        items.addAll(newItems)
+        adapter.notifyDataSetChanged()
+    }
+
+    fun scrollToIndex(index: Int) {
+        if (index !in items.indices) return
+        recyclerView.post {
+            layoutManager.scrollToPositionWithOffset(index, dp(24))
+        }
+    }
+}
 
 object LibraryUi {
 
     private fun dp(context: Context, v: Int): Int = FileViewUi.dp(context, v)
+
+    private fun resolveLocalMediaUri(context: Context, entry: LocalEntry): Uri? {
+        val path = entry.filePath?.takeIf { it.isNotBlank() }
+        if (path != null) {
+            val f = File(path)
+            if (f.isFile) return Uri.fromFile(f)
+        }
+        return runCatching { LocalStorageManager.getSharableUri(context, entry) }.getOrNull() ?: entry.contentUri
+    }
+
+    private fun toLocalSavedTrack(context: Context, loc: LocalLocation, entry: LocalEntry): SavedTrackItem? {
+        val uri = resolveLocalMediaUri(context, entry) ?: return null
+        val idKey = entry.filePath ?: entry.contentUri?.toString() ?: entry.name
+        return SavedTrackItem(
+            id = "local:$idKey",
+            title = entry.name,
+            subtitle = "Local · ${loc.displayPath}",
+            isRemote = false,
+            localUri = uri.toString(),
+            localFilePath = entry.filePath.orEmpty(),
+            fileSize = entry.size,
+        )
+    }
+
+    private fun joinRel(base: String, name: String): String {
+        val b = base.trim('/')
+        return if (b.isEmpty()) name else "$b/$name"
+    }
+
+    private fun toRemoteSavedTrack(hostName: String, folderRel: String, entry: RemoteEntry): SavedTrackItem {
+        val itemRel = joinRel(folderRel, entry.name)
+        val cleanFolder = folderRel.trim('/')
+        val folderLabel = "$hostName · ${if (cleanFolder.isEmpty()) "/" else "/$cleanFolder"}"
+        return SavedTrackItem(
+            id = "remote:$hostName:$itemRel",
+            title = entry.name,
+            subtitle = folderLabel,
+            isRemote = true,
+            hostName = hostName,
+            remoteRelPath = itemRel,
+            fileSize = entry.size,
+        )
+    }
+
+    fun collectLocalFolderAudioTracks(
+        context: Context,
+        location: LocalLocation,
+        maxTracks: Int = 500,
+    ): List<SavedTrackItem> {
+        val out = ArrayList<SavedTrackItem>()
+        val directEntries = LocalStorageManager.listEntries(context, location)
+        val directAudio = directEntries
+            .filter { !it.isDir && FilePreviewUi.isAudioFile(it.name, it.mimeType) }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
+        for (item in directAudio) {
+            toLocalSavedTrack(context, location, item)?.let {
+                out.add(it)
+                if (out.size >= maxTracks) return out
+            }
+        }
+        if (out.isNotEmpty()) return out
+
+        fun scanSubdirs(curLoc: LocalLocation, entries: List<LocalEntry>, depth: Int) {
+            if (depth > 3 || out.size >= maxTracks) return
+            val dirs = entries.filter { it.isDir }.sortedBy { it.name.lowercase(Locale.ROOT) }
+            for (dir in dirs) {
+                if (out.size >= maxTracks) return
+                val childLoc = LocalStorageManager.buildChildLocation(context, curLoc, dir) ?: continue
+                val childEntries = LocalStorageManager.listEntries(context, childLoc)
+                val audio = childEntries
+                    .filter { !it.isDir && FilePreviewUi.isAudioFile(it.name, it.mimeType) }
+                    .sortedBy { it.name.lowercase(Locale.ROOT) }
+                for (item in audio) {
+                    toLocalSavedTrack(context, childLoc, item)?.let {
+                        out.add(it)
+                        if (out.size >= maxTracks) return
+                    }
+                }
+                if (depth < 3 && out.size < maxTracks) {
+                    scanSubdirs(childLoc, childEntries, depth + 1)
+                }
+            }
+        }
+        scanSubdirs(location, directEntries, 1)
+        return out
+    }
+
+    fun fetchRemoteListEntries(fileShareUrl: String, remotePath: String): List<RemoteEntry> {
+        val cleanBase = fileShareUrl.trimEnd('/')
+        if (cleanBase.isBlank()) return emptyList()
+        val u = "$cleanBase/api/list?path=" + Uri.encode(remotePath.trim('/'))
+        val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5000
+            readTimeout = 20000
+            setRequestProperty("Connection", "close")
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.readText().orEmpty()
+            val json = JSONObject(body)
+            if (code !in 200..299 || !json.optBoolean("ok")) {
+                throw IllegalStateException(json.optString("error", "HTTP $code"))
+            }
+            val arr = json.optJSONArray("entries") ?: JSONArray()
+            val parsed = ArrayList<RemoteEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                parsed.add(
+                    RemoteEntry(
+                        name = o.optString("name", ""),
+                        type = o.optString("type", "file"),
+                        size = o.optLong("size", 0L),
+                        mtimeMs = o.optLong("mtimeMs", 0L),
+                        isApk = o.optBoolean("isApk", false),
+                    ),
+                )
+            }
+            return parsed
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    fun collectRemoteFolderAudioTracks(
+        fileShareUrl: String,
+        hostName: String,
+        remotePath: String,
+        maxTracks: Int = 500,
+    ): List<SavedTrackItem> {
+        val cleanPath = remotePath.trim('/')
+        val out = ArrayList<SavedTrackItem>()
+        val directEntries = fetchRemoteListEntries(fileShareUrl, cleanPath)
+        val directAudio = directEntries
+            .filter { it.type != "dir" && FilePreviewUi.isAudioFile(it.name) }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
+        for (item in directAudio) {
+            out.add(toRemoteSavedTrack(hostName, cleanPath, item))
+            if (out.size >= maxTracks) return out
+        }
+        if (out.isNotEmpty()) return out
+
+        val dirs = directEntries
+            .filter { it.type == "dir" }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
+            .take(20)
+        for (dir in dirs) {
+            if (out.size >= maxTracks) return out
+            val childPath = joinRel(cleanPath, dir.name)
+            val childEntries = runCatching { fetchRemoteListEntries(fileShareUrl, childPath) }.getOrNull() ?: continue
+            val audio = childEntries
+                .filter { it.type != "dir" && FilePreviewUi.isAudioFile(it.name) }
+                .sortedBy { it.name.lowercase(Locale.ROOT) }
+            for (item in audio) {
+                out.add(toRemoteSavedTrack(hostName, childPath, item))
+                if (out.size >= maxTracks) return out
+            }
+        }
+        return out
+    }
 
     private fun createSheetBase(
         activity: Activity,
@@ -94,8 +541,8 @@ object LibraryUi {
         )
         root.addView(hdrRow)
 
-        val maxH = (activity.resources.displayMetrics.heightPixels * 0.65f).toInt()
-        val scroll = ScrollView(activity).apply {
+        val maxH = (activity.resources.displayMetrics.heightPixels * 0.68f).toInt()
+        val scroll = NestedScrollView(activity).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         val contentCol = LinearLayout(activity).apply {
@@ -103,6 +550,10 @@ object LibraryUi {
         }
         scroll.addView(contentCol)
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH))
+        dlg.setOnShowListener {
+            dlg.behavior.skipCollapsed = true
+            dlg.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        }
         return Triple(dlg, root, contentCol)
     }
 
@@ -129,6 +580,7 @@ object LibraryUi {
         connectedHost: String,
         isConnected: Boolean,
         onOpenShortcut: (FolderShortcut) -> Unit,
+        onOpenPlaylists: (() -> Unit)? = null,
     ) {
         val d = { v: Int -> dp(activity, v) }
         val bookmarks = LibraryStore.listBookmarks(activity)
@@ -138,7 +590,36 @@ object LibraryUi {
         } else {
             "Jump quickly to saved or recent folders"
         }
-        val (dlg, root, col) = createSheetBase(activity, "Folders & Bookmarks", sub)
+        var headerPlaylistsBtn: View? = null
+        val (dlg, root, col) = createSheetBase(
+            activity,
+            "Folders & Bookmarks",
+            sub,
+            headerPlaylistsBtn,
+        )
+        if (onOpenPlaylists != null) {
+            val playlistsBtn = FileViewUi.pillButton(
+                context = activity,
+                text = "🎵 Playlists",
+                bgHex = "#1E293B",
+                textColorHex = "#E2E8F0",
+                textSizeSp = 12f,
+                padHDp = 10,
+                padVDp = 6,
+                radiusDp = 12,
+                bold = true,
+            ) {
+                dlg.dismiss()
+                onOpenPlaylists()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = d(6) }
+            }
+            val hdrRow = root.getChildAt(1) as? LinearLayout
+            hdrRow?.addView(playlistsBtn, (hdrRow.childCount - 1).coerceAtLeast(0))
+        }
 
         if (currentShortcut != null) {
             val isBm = bookmarks.any { it.id == currentShortcut.id }
@@ -344,15 +825,63 @@ object LibraryUi {
         )
     }
 
+    fun showSortPickerSheet(
+        activity: Activity,
+        onPick: (PlaylistSortMode) -> Unit,
+    ) {
+        FileViewUi.showActionBottomSheet(
+            context = activity,
+            icon = "⇅",
+            title = "Sort Playlist",
+            subtitle = "Choose track order",
+            actions = listOf(
+                SheetAction(
+                    icon = "🔤",
+                    title = "Name (A → Z)",
+                    subtitle = "Natural order: 1, 2, 10...",
+                    onClick = { onPick(PlaylistSortMode.NAME_ASC) },
+                ),
+                SheetAction(
+                    icon = "🔡",
+                    title = "Name (Z → A)",
+                    subtitle = "Reverse natural order",
+                    onClick = { onPick(PlaylistSortMode.NAME_DESC) },
+                ),
+                SheetAction(
+                    icon = "📦",
+                    title = "Size (Largest first)",
+                    subtitle = "Biggest audio files first",
+                    onClick = { onPick(PlaylistSortMode.SIZE_DESC) },
+                ),
+                SheetAction(
+                    icon = "🪶",
+                    title = "Size (Smallest first)",
+                    subtitle = "Smallest audio files first",
+                    onClick = { onPick(PlaylistSortMode.SIZE_ASC) },
+                ),
+                SheetAction(
+                    icon = "↕️",
+                    title = "Reverse Current Order",
+                    subtitle = "Flip track sequence top-to-bottom",
+                    onClick = { onPick(PlaylistSortMode.REVERSE) },
+                ),
+            ),
+        )
+    }
+
     fun showMyPlaylistsSheet(
         activity: Activity,
         connectedHost: String,
         isConnected: Boolean,
         fileShareUrl: String,
-        onPlayTracks: (List<AudioTrack>, Int) -> Unit,
+        onPlayTracks: (List<AudioTrack>, Int, String?, String?) -> Unit,
+        initialLocalLocation: LocalLocation? = null,
+        initialRemotePath: String = "",
+        preferRemote: Boolean = false,
     ) {
         val d = { v: Int -> dp(activity, v) }
         val playlists = LibraryStore.listPlaylists(activity)
+        lateinit var dlgRef: BottomSheetDialog
         val newBtn = FileViewUi.pillButton(
             context = activity,
             text = "+ New",
@@ -365,8 +894,30 @@ object LibraryUi {
             bold = true,
         ) {
             promptTextDialog(activity, "New Playlist", "", "Playlist name") { name ->
-                LibraryStore.createPlaylist(activity, name)
-                showMyPlaylistsSheet(activity, connectedHost, isConnected, fileShareUrl, onPlayTracks)
+                dlgRef.dismiss()
+                val created = LibraryStore.createPlaylist(activity, name)
+                showPlaylistDetailSheet(
+                    activity,
+                    created.id,
+                    connectedHost,
+                    isConnected,
+                    fileShareUrl,
+                    onPlayTracks,
+                    initialLocalLocation = initialLocalLocation,
+                    initialRemotePath = initialRemotePath,
+                    preferRemote = preferRemote,
+                ) {
+                    showMyPlaylistsSheet(
+                        activity,
+                        connectedHost,
+                        isConnected,
+                        fileShareUrl,
+                        onPlayTracks,
+                        initialLocalLocation,
+                        initialRemotePath,
+                        preferRemote,
+                    )
+                }
             }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -381,6 +932,7 @@ object LibraryUi {
             "Play saved Local & Remote audio collections",
             newBtn,
         )
+        dlgRef = dlg
 
         if (playlists.isEmpty()) {
             col.addView(TextView(activity).apply {
@@ -415,8 +967,20 @@ object LibraryUi {
                             isConnected,
                             fileShareUrl,
                             onPlayTracks,
+                            initialLocalLocation = initialLocalLocation,
+                            initialRemotePath = initialRemotePath,
+                            preferRemote = preferRemote,
                         ) {
-                            showMyPlaylistsSheet(activity, connectedHost, isConnected, fileShareUrl, onPlayTracks)
+                            showMyPlaylistsSheet(
+                                activity,
+                                connectedHost,
+                                isConnected,
+                                fileShareUrl,
+                                onPlayTracks,
+                                initialLocalLocation,
+                                initialRemotePath,
+                                preferRemote,
+                            )
                         }
                     }
                 }
@@ -465,7 +1029,17 @@ object LibraryUi {
                             radiusDp = 9,
                             bold = true,
                         ) {
-                            playPlaylistItems(activity, pl.tracks, 0, connectedHost, isConnected, fileShareUrl, onPlayTracks)
+                            playPlaylistItems(
+                                activity,
+                                pl.tracks,
+                                0,
+                                connectedHost,
+                                isConnected,
+                                fileShareUrl,
+                                pl.id,
+                                pl.name,
+                                onPlayTracks,
+                            )
                             dlg.dismiss()
                         }.apply {
                             layoutParams = LinearLayout.LayoutParams(
@@ -489,7 +1063,16 @@ object LibraryUi {
                     ) {
                         dlg.dismiss()
                         showPlaylistManageActions(activity, pl) {
-                            showMyPlaylistsSheet(activity, connectedHost, isConnected, fileShareUrl, onPlayTracks)
+                            showMyPlaylistsSheet(
+                                activity,
+                                connectedHost,
+                                isConnected,
+                                fileShareUrl,
+                                onPlayTracks,
+                                initialLocalLocation,
+                                initialRemotePath,
+                                preferRemote,
+                            )
                         }
                     }.apply {
                         layoutParams = LinearLayout.LayoutParams(
@@ -511,130 +1094,1068 @@ object LibraryUi {
         connectedHost: String,
         isConnected: Boolean,
         fileShareUrl: String,
-        onPlayTracks: (List<AudioTrack>, Int) -> Unit,
+        onPlayTracks: (List<AudioTrack>, Int, String?, String?) -> Unit,
+        initialLocalLocation: LocalLocation? = null,
+        initialRemotePath: String = "",
+        preferRemote: Boolean = false,
         onBackToList: () -> Unit,
     ) {
-        val pl = LibraryStore.findPlaylist(activity, playlistId)
-        if (pl == null) {
+        val initialPl = LibraryStore.findPlaylist(activity, playlistId)
+        if (initialPl == null) {
             onBackToList()
             return
         }
         val d = { v: Int -> dp(activity, v) }
-        val playAllBtn = if (pl.tracks.isNotEmpty()) {
-            FileViewUi.pillButton(
-                context = activity,
-                text = "▶ Play All",
-                bgHex = "#2563EB",
-                textColorHex = "#FFFFFF",
-                textSizeSp = 12f,
-                padHDp = 10,
-                padVDp = 6,
-                radiusDp = 10,
-                bold = true,
-            ) {
-                playPlaylistItems(activity, pl.tracks, 0, connectedHost, isConnected, fileShareUrl, onPlayTracks)
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { marginEnd = d(6) }
+        val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar)
+        var returnOnDismiss = true
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#090D16"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+
+        val topBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(d(16), d(10), d(16), d(8))
+        }
+        val btnBack = FileViewUi.pillButton(
+            context = activity,
+            text = "←",
+            bgHex = "#162036",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 18f,
+            padHDp = 10,
+            padVDp = 5,
+            radiusDp = 12,
+            bold = true,
+            minWidthDp = 40,
+            minHeightDp = 40,
+        ) {
+            returnOnDismiss = true
+            dialog.dismiss()
+        }
+        val titleTv = TextView(activity).apply {
+            text = initialPl.name
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val subTv = TextView(activity).apply {
+            text = "${initialPl.tracks.size} track(s)"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 1
+        }
+        val titleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = d(12)
+                marginEnd = d(8)
             }
-        } else null
+            addView(titleTv)
+            addView(subTv)
+        }
 
-        val (dlg, root, col) = createSheetBase(
-            activity,
-            pl.name,
-            "${pl.tracks.size} track(s)",
-            playAllBtn,
-        )
+        lateinit var renderTracks: () -> Unit
 
-        if (pl.tracks.isEmpty()) {
-            col.addView(TextView(activity).apply {
-                text = "This playlist is empty. Add audio files from Remote or Local folders."
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setTextColor(Color.parseColor("#94A3B8"))
-                setPadding(d(6), d(16), d(6), d(16))
-            })
-        } else {
-            pl.tracks.forEachIndexed { idx, item ->
-                val card = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(d(10), d(10), d(10), d(10))
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#11192B"))
-                        setStroke(d(1), Color.parseColor("#1E293B"))
-                        cornerRadius = d(12).toFloat()
+        val btnManage = FileViewUi.pillButton(
+            context = activity,
+            text = "⋮",
+            bgHex = "#162036",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 17f,
+            padHDp = 10,
+            padVDp = 5,
+            radiusDp = 12,
+            bold = true,
+            minWidthDp = 40,
+            minHeightDp = 40,
+        ) {
+            val latest = LibraryStore.findPlaylist(activity, playlistId) ?: return@pillButton
+            showPlaylistManageActions(activity, latest) {
+                val after = LibraryStore.findPlaylist(activity, playlistId)
+                if (after == null) {
+                    returnOnDismiss = true
+                    dialog.dismiss()
+                } else {
+                    titleTv.text = after.name
+                    if (AudioPlayerManager.getState().activePlaylistId == after.id) {
+                        AudioPlayerManager.attachPlaylist(after.id, after.name)
                     }
-                    isClickable = true
-                    isFocusable = true
+                    renderTracks()
+                }
+            }
+        }
+        topBar.addView(btnBack)
+        topBar.addView(titleCol)
+        topBar.addView(btnManage)
+        root.addView(topBar)
+
+        fun syncActivePlayerIfMatched(updatedPl: CustomPlaylist) {
+            val st = AudioPlayerManager.getState()
+            if (st.activePlaylistId == updatedPl.id) {
+                val (resolved, _) = LibraryStore.resolvePlayableTracks(
+                    updatedPl.tracks,
+                    connectedHost,
+                    isConnected,
+                    fileShareUrl,
+                )
+                AudioPlayerManager.syncTracksFromPlaylist(resolved)
+            }
+        }
+
+        fun openBrowsePicker() {
+            showBrowseAudioToAddSheet(
+                activity = activity,
+                playlistId = playlistId,
+                connectedHost = connectedHost,
+                isConnected = isConnected,
+                fileShareUrl = fileShareUrl,
+                initialLocalLocation = initialLocalLocation,
+                initialRemotePath = initialRemotePath,
+                preferRemote = preferRemote,
+            ) {
+                LibraryStore.findPlaylist(activity, playlistId)?.let { syncActivePlayerIfMatched(it) }
+                renderTracks()
+            }
+        }
+
+        val btnAddTop = FileViewUi.pillButton(
+            context = activity,
+            text = "+ Add",
+            bgHex = "#166534",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 10,
+            bold = true,
+        ) { openBrowsePicker() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        val btnSortTop = FileViewUi.pillButton(
+            context = activity,
+            text = "⇅ Sort",
+            bgHex = "#1E293B",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 12f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            showSortPickerSheet(activity) { mode ->
+                LibraryStore.sortPlaylist(activity, playlistId, mode)
+                LibraryStore.findPlaylist(activity, playlistId)?.let { syncActivePlayerIfMatched(it) }
+                renderTracks()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        val btnPlayAllTop = FileViewUi.pillButton(
+            context = activity,
+            text = "▶ Play All",
+            bgHex = "#2563EB",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            val latest = LibraryStore.findPlaylist(activity, playlistId) ?: return@pillButton
+            returnOnDismiss = false
+            playPlaylistItems(
+                activity,
+                latest.tracks,
+                0,
+                connectedHost,
+                isConnected,
+                fileShareUrl,
+                latest.id,
+                latest.name,
+                onPlayTracks,
+            )
+            dialog.dismiss()
+        }
+
+        val actionBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(d(16), d(2), d(16), d(10))
+            addView(btnAddTop)
+            addView(btnSortTop)
+            addView(btnPlayAllTop)
+        }
+        root.addView(actionBar)
+
+        val emptyWrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(16), d(12), d(16), d(16))
+            visibility = View.GONE
+            addView(TextView(activity).apply {
+                text = "This playlist is empty.\nBrowse Local or Remote folders to add audio files or entire folders."
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(d(4), d(8), d(4), d(16))
+            })
+            addView(
+                FileViewUi.pillButton(
+                    context = activity,
+                    text = "➕ Browse Local / Remote to Add",
+                    bgHex = "#2563EB",
+                    textColorHex = "#FFFFFF",
+                    textSizeSp = 13.5f,
+                    padHDp = 16,
+                    padVDp = 12,
+                    radiusDp = 12,
+                    bold = true,
+                ) { openBrowsePicker() }.apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = d(7) }
-                    setOnClickListener {
-                        playPlaylistItems(activity, pl.tracks, idx, connectedHost, isConnected, fileShareUrl, onPlayTracks)
-                        dlg.dismiss()
-                    }
+                    )
+                },
+            )
+        }
+        root.addView(emptyWrap)
+
+        val trackList = DraggableTrackList(
+            activity = activity,
+            onTapIndex = { idx ->
+                val pl = LibraryStore.findPlaylist(activity, playlistId) ?: return@DraggableTrackList
+                if (idx !in pl.tracks.indices) return@DraggableTrackList
+                returnOnDismiss = false
+                playPlaylistItems(
+                    activity,
+                    pl.tracks,
+                    idx,
+                    connectedHost,
+                    isConnected,
+                    fileShareUrl,
+                    pl.id,
+                    pl.name,
+                    onPlayTracks,
+                )
+                dialog.dismiss()
+            },
+            onRemoveIndex = { idx ->
+                val pl = LibraryStore.findPlaylist(activity, playlistId) ?: return@DraggableTrackList
+                val target = pl.tracks.getOrNull(idx) ?: return@DraggableTrackList
+                LibraryStore.removeTrackFromPlaylist(activity, playlistId, target.id)
+                LibraryStore.findPlaylist(activity, playlistId)?.let { syncActivePlayerIfMatched(it) }
+                renderTracks()
+            },
+            onCommitOrder = { orderedIds ->
+                val pl = LibraryStore.findPlaylist(activity, playlistId) ?: return@DraggableTrackList
+                val byId = pl.tracks.associateBy { it.id }
+                val reordered = orderedIds.mapNotNull { byId[it] }
+                if (reordered.isNotEmpty()) {
+                    LibraryStore.replacePlaylistTracks(activity, playlistId, reordered)
+                    LibraryStore.findPlaylist(activity, playlistId)?.let { syncActivePlayerIfMatched(it) }
+                    renderTracks()
                 }
-                card.addView(TextView(activity).apply {
-                    text = String.format(Locale.US, "%02d", idx + 1)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            },
+        )
+        trackList.recyclerView.setPadding(d(16), d(2), d(16), d(16))
+        root.addView(
+            trackList.recyclerView,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        renderTracks = {
+            val pl = LibraryStore.findPlaylist(activity, playlistId)
+            if (pl == null) {
+                returnOnDismiss = true
+                dialog.dismiss()
+            } else {
+                titleTv.text = pl.name
+                subTv.text = if (pl.tracks.size > 1) {
+                    "${pl.tracks.size} track(s) · Hold & drag to reorder"
+                } else {
+                    "${pl.tracks.size} track(s)"
+                }
+                btnSortTop.visibility = if (pl.tracks.size > 1) View.VISIBLE else View.GONE
+                btnPlayAllTop.visibility = if (pl.tracks.isNotEmpty()) View.VISIBLE else View.GONE
+
+                if (pl.tracks.isEmpty()) {
+                    emptyWrap.visibility = View.VISIBLE
+                    trackList.recyclerView.visibility = View.GONE
+                    trackList.submit(emptyList())
+                } else {
+                    emptyWrap.visibility = View.GONE
+                    trackList.recyclerView.visibility = View.VISIBLE
+                    val rows = pl.tracks.map { item ->
+                        val srcTag = if (item.isRemote) "Remote: ${item.hostName.ifBlank { "Peer" }}" else "Local"
+                        val sizeTag = if (item.fileSize > 0L) " · ${FilePreviewUi.formatBytes(item.fileSize)}" else ""
+                        PlaylistRowItem(
+                            id = item.id,
+                            title = item.title,
+                            meta = "$srcTag$sizeTag",
+                        )
+                    }
+                    trackList.submit(rows)
+                }
+            }
+        }
+
+        renderTracks()
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+            insets
+        }
+        dialog.setOnDismissListener {
+            if (returnOnDismiss) onBackToList()
+        }
+        dialog.setContentView(root)
+        FileViewUi.configureDarkFullscreenDialog(dialog, Color.parseColor("#090D16"))
+        dialog.show()
+        FileViewUi.finalizeDarkFullscreenDialog(dialog)
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    fun showBrowseAudioToAddSheet(
+        activity: Activity,
+        playlistId: String,
+        connectedHost: String,
+        isConnected: Boolean,
+        fileShareUrl: String,
+        initialLocalLocation: LocalLocation?,
+        initialRemotePath: String,
+        preferRemote: Boolean,
+        onDone: () -> Unit,
+    ) {
+        val pl = LibraryStore.findPlaylist(activity, playlistId)
+        if (pl == null) {
+            onDone()
+            return
+        }
+        val d = { v: Int -> dp(activity, v) }
+        val remoteAvailable = isConnected && fileShareUrl.isNotBlank()
+        var useRemote = preferRemote && remoteAvailable
+        var curLocalLoc = initialLocalLocation ?: LocalStorageManager.getActiveDestination(activity)
+        val safStack = ArrayDeque<LocalLocation>()
+        var curRemotePath = initialRemotePath.trim('/')
+
+        val existingIds = pl.tracks.mapTo(HashSet()) { it.id }
+        val selectedTracks = LinkedHashMap<String, SavedTrackItem>()
+        var currentFolderAudio: List<SavedTrackItem> = emptyList()
+        val reqSeq = AtomicInteger(0)
+
+        val dlg = Dialog(activity, android.R.style.Theme_Black_NoTitleBar)
+        var finished = false
+        fun finishAndReturn() {
+            if (finished) return
+            finished = true
+            runCatching { if (dlg.isShowing) dlg.dismiss() }
+            onDone()
+        }
+        dlg.setOnDismissListener { finishAndReturn() }
+        dlg.setOnCancelListener { finishAndReturn() }
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#090D16"))
+            setPadding(d(16), d(10), d(16), d(12))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+
+        val subtitleView = TextView(activity).apply {
+            text = "${existingIds.size} track(s) in playlist"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.parseColor("#94A3B8"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+        }
+        fun updatePlaylistCount() {
+            subtitleView.text = "${existingIds.size} track(s) in playlist"
+        }
+
+        val hdrRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, d(10))
+        }
+        hdrRow.addView(
+            FileViewUi.pillButton(
+                context = activity,
+                text = "←",
+                bgHex = "#162036",
+                textColorHex = "#E2E8F0",
+                textSizeSp = 18f,
+                padHDp = 10,
+                padVDp = 5,
+                radiusDp = 12,
+                bold = true,
+                minWidthDp = 40,
+                minHeightDp = 40,
+            ) { finishAndReturn() }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = d(10) }
+            },
+        )
+        hdrRow.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = d(8)
+            }
+            addView(TextView(activity).apply {
+                text = "Add to ${pl.name}"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor("#F1F5F9"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            addView(subtitleView)
+        })
+        hdrRow.addView(
+            FileViewUi.pillButton(
+                context = activity,
+                text = "✓ Done",
+                bgHex = "#2563EB",
+                textColorHex = "#FFFFFF",
+                textSizeSp = 12.5f,
+                padHDp = 12,
+                padVDp = 6,
+                radiusDp = 12,
+                bold = true,
+            ) { finishAndReturn() },
+        )
+        root.addView(hdrRow)
+
+        val btnLocalTab = FileViewUi.pillButton(
+            context = activity,
+            text = "📁 Local",
+            bgHex = "#2563EB",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12.5f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 10,
+            bold = true,
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = d(6)
+            }
+        }
+        val btnRemoteTab = FileViewUi.pillButton(
+            context = activity,
+            text = if (remoteAvailable) "☁️ Remote ($connectedHost)" else "☁️ Remote (Offline)",
+            bgHex = "#1E293B",
+            textColorHex = if (remoteAvailable) "#CBD5E1" else "#64748B",
+            textSizeSp = 12.5f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 10,
+            bold = true,
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        root.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(8) }
+            addView(btnLocalTab)
+            addView(btnRemoteTab)
+        })
+
+        val volumesRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val volumesScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(8) }
+            addView(volumesRow)
+        }
+        root.addView(volumesScroll)
+
+        lateinit var loadCurrentFolder: () -> Unit
+
+        fun refreshTabStyles() {
+            btnLocalTab.background = FileViewUi.ripplePill(if (!useRemote) "#2563EB" else "#1E293B", d(10).toFloat())
+            btnLocalTab.setTextColor(Color.parseColor(if (!useRemote) "#FFFFFF" else "#CBD5E1"))
+            btnRemoteTab.background = FileViewUi.ripplePill(if (useRemote) "#2563EB" else "#1E293B", d(10).toFloat())
+            btnRemoteTab.setTextColor(
+                Color.parseColor(
+                    when {
+                        useRemote -> "#FFFFFF"
+                        remoteAvailable -> "#CBD5E1"
+                        else -> "#64748B"
+                    },
+                ),
+            )
+            volumesRow.removeAllViews()
+            if (!useRemote && LocalStorageManager.hasAllFilesPermission(activity)) {
+                val vols = LocalStorageManager.listStorageVolumes(activity)
+                if (vols.size > 1) {
+                    volumesScroll.visibility = View.VISIBLE
+                    for (vol in vols) {
+                        val active = curLocalLoc.backend == LocalBackend.ALL_FILES &&
+                            curLocalLoc.fileDir?.absolutePath?.startsWith(vol.rootDir.absolutePath) == true
+                        volumesRow.addView(
+                            FileViewUi.pillButton(
+                                context = activity,
+                                text = vol.label,
+                                bgHex = if (active) "#0F291E" else "#1E293B",
+                                textColorHex = if (active) "#4ADE80" else "#CBD5E1",
+                                textSizeSp = 11.5f,
+                                padHDp = 10,
+                                padVDp = 5,
+                                radiusDp = 9,
+                                bold = active,
+                            ) {
+                                safStack.clear()
+                                curLocalLoc = LocalLocation(
+                                    backend = LocalBackend.ALL_FILES,
+                                    displayPath = LocalStorageManager.formatAllFilesDisplayPath(vol.rootDir),
+                                    fileDir = vol.rootDir,
+                                )
+                                loadCurrentFolder()
+                            }.apply {
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ).apply { marginEnd = d(6) }
+                            },
+                        )
+                    }
+                } else {
+                    volumesScroll.visibility = View.GONE
+                }
+            } else {
+                volumesScroll.visibility = View.GONE
+            }
+        }
+
+        val btnUp = FileViewUi.pillButton(
+            context = activity,
+            text = "↑",
+            bgHex = "#1E293B",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 14f,
+            padHDp = 10,
+            padVDp = 5,
+            radiusDp = 8,
+            bold = true,
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(8) }
+        }
+        val pathLabel = TextView(activity).apply {
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.START
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        root.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#11192B"))
+                setStroke(d(1), Color.parseColor("#1E293B"))
+                cornerRadius = d(10).toFloat()
+            }
+            setPadding(d(8), d(6), d(10), d(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(8) }
+            addView(btnUp)
+            addView(pathLabel)
+        })
+
+        val actionBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(8) }
+        }
+        root.addView(actionBar)
+
+        val listCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(activity).apply {
+            addView(listCol)
+        }
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        lateinit var renderCurrentList: (List<LocalEntry>?, List<RemoteEntry>?, String?) -> Unit
+        var lastLocalEntries: List<LocalEntry>? = null
+        var lastRemoteEntries: List<RemoteEntry>? = null
+        var lastLoadError: String? = null
+
+        fun addTracksAndNotify(items: List<SavedTrackItem>, sourceLabel: String) {
+            if (items.isEmpty()) {
+                Toast.makeText(activity, "No audio files in $sourceLabel", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val added = LibraryStore.addTracksToPlaylist(activity, playlistId, items)
+            items.forEach { existingIds.add(it.id) }
+            selectedTracks.keys.removeAll(existingIds)
+            updatePlaylistCount()
+            val msg = if (added > 0) "Added $added track(s) to ${pl.name}" else "Already in ${pl.name}"
+            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            renderCurrentList(lastLocalEntries, lastRemoteEntries, lastLoadError)
+        }
+
+        fun updateActionBar() {
+            actionBar.removeAllViews()
+            if (selectedTracks.isNotEmpty()) {
+                actionBar.visibility = View.VISIBLE
+                actionBar.addView(
+                    FileViewUi.pillButton(
+                        context = activity,
+                        text = "➕ Add Selected (${selectedTracks.size})",
+                        bgHex = "#2563EB",
+                        textColorHex = "#FFFFFF",
+                        textSizeSp = 12.5f,
+                        padHDp = 12,
+                        padVDp = 8,
+                        radiusDp = 10,
+                        bold = true,
+                    ) {
+                        val toAdd = selectedTracks.values.toList()
+                        selectedTracks.clear()
+                        addTracksAndNotify(toAdd, "selection")
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = d(6)
+                        }
+                    },
+                )
+                actionBar.addView(
+                    FileViewUi.pillButton(
+                        context = activity,
+                        text = "Clear",
+                        bgHex = "#1E293B",
+                        textColorHex = "#CBD5E1",
+                        textSizeSp = 12.5f,
+                        padHDp = 12,
+                        padVDp = 8,
+                        radiusDp = 10,
+                        bold = true,
+                    ) {
+                        selectedTracks.clear()
+                        renderCurrentList(lastLocalEntries, lastRemoteEntries, lastLoadError)
+                    },
+                )
+            } else if (currentFolderAudio.isNotEmpty()) {
+                actionBar.visibility = View.VISIBLE
+                actionBar.addView(
+                    FileViewUi.pillButton(
+                        context = activity,
+                        text = "➕ Add All Audio in This Folder (${currentFolderAudio.size})",
+                        bgHex = "#166534",
+                        textColorHex = "#FFFFFF",
+                        textSizeSp = 12.5f,
+                        padHDp = 12,
+                        padVDp = 8,
+                        radiusDp = 10,
+                        bold = true,
+                    ) {
+                        addTracksAndNotify(currentFolderAudio, "this folder")
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        )
+                    },
+                )
+            } else {
+                actionBar.visibility = View.GONE
+            }
+        }
+
+        fun addFolderRow(name: String, subtitle: String, onOpen: () -> Unit, onQuickAdd: () -> Unit) {
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(d(12), d(10), d(10), d(10))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#11192B"))
+                    setStroke(d(1), Color.parseColor("#1E293B"))
+                    cornerRadius = d(12).toFloat()
+                }
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = d(7) }
+                setOnClickListener { onOpen() }
+            }
+            row.addView(TextView(activity).apply {
+                text = "📁"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                setPadding(0, 0, d(10), 0)
+            })
+            row.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                addView(TextView(activity).apply {
+                    text = name
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                     setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#94A3B8"))
-                    gravity = Gravity.CENTER
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#1E293B"))
-                        cornerRadius = d(9).toFloat()
-                    }
-                    layoutParams = LinearLayout.LayoutParams(d(32), d(32)).apply { marginEnd = d(10) }
+                    setTextColor(Color.parseColor("#F1F5F9"))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
                 })
-                val textCol = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                addView(TextView(activity).apply {
+                    text = subtitle
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    maxLines = 1
+                })
+            })
+            row.addView(
+                FileViewUi.pillButton(
+                    context = activity,
+                    text = "+ Add",
+                    bgHex = "#166534",
+                    textColorHex = "#FFFFFF",
+                    textSizeSp = 11.5f,
+                    padHDp = 10,
+                    padVDp = 6,
+                    radiusDp = 9,
+                    bold = true,
+                ) { onQuickAdd() }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { leftMargin = d(8) }
+                },
+            )
+            listCol.addView(row)
+        }
+
+        fun addAudioRow(item: SavedTrackItem) {
+            val alreadyInPlaylist = existingIds.contains(item.id)
+            val isSelected = selectedTracks.containsKey(item.id)
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(d(12), d(10), d(10), d(10))
+                background = GradientDrawable().apply {
+                    setColor(
+                        Color.parseColor(
+                            when {
+                                isSelected -> "#172554"
+                                alreadyInPlaylist -> "#0F1D18"
+                                else -> "#11192B"
+                            },
+                        ),
+                    )
+                    setStroke(
+                        d(1),
+                        Color.parseColor(
+                            when {
+                                isSelected -> "#2563EB"
+                                alreadyInPlaylist -> "#166534"
+                                else -> "#1E293B"
+                            },
+                        ),
+                    )
+                    cornerRadius = d(12).toFloat()
                 }
-                textCol.addView(TextView(activity).apply {
+                isClickable = !alreadyInPlaylist
+                isFocusable = !alreadyInPlaylist
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = d(7) }
+                if (!alreadyInPlaylist) {
+                    setOnClickListener {
+                        if (selectedTracks.containsKey(item.id)) {
+                            selectedTracks.remove(item.id)
+                        } else {
+                            selectedTracks[item.id] = item
+                        }
+                        renderCurrentList(lastLocalEntries, lastRemoteEntries, lastLoadError)
+                    }
+                }
+            }
+            row.addView(TextView(activity).apply {
+                text = when {
+                    alreadyInPlaylist -> "✓"
+                    isSelected -> "☑"
+                    else -> "☐"
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTextColor(
+                    Color.parseColor(
+                        when {
+                            alreadyInPlaylist -> "#4ADE80"
+                            isSelected -> "#60A5FA"
+                            else -> "#94A3B8"
+                        },
+                    ),
+                )
+                setPadding(0, 0, d(10), 0)
+            })
+            row.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                addView(TextView(activity).apply {
                     text = item.title
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                    setTextColor(Color.parseColor("#E2E8F0"))
+                    setTextColor(Color.parseColor(if (alreadyInPlaylist) "#94A3B8" else "#E2E8F0"))
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.MIDDLE
                 })
-                val srcTag = if (item.isRemote) "Remote: ${item.hostName.ifBlank { "Peer" }}" else "Local"
-                val sizeTag = if (item.fileSize > 0L) " · ${FilePreviewUi.formatBytes(item.fileSize)}" else ""
-                textCol.addView(TextView(activity).apply {
-                    text = "$srcTag$sizeTag"
+                val sizeTag = if (item.fileSize > 0L) FilePreviewUi.formatBytes(item.fileSize) else "Audio file"
+                addView(TextView(activity).apply {
+                    text = if (alreadyInPlaylist) "$sizeTag · In playlist" else sizeTag
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    setTextColor(Color.parseColor("#64748B"))
+                    setTextColor(Color.parseColor(if (alreadyInPlaylist) "#4ADE80" else "#64748B"))
                 })
-                card.addView(textCol)
-                card.addView(
-                    FileViewUi.pillButton(
-                        context = activity,
-                        text = "✕",
-                        bgHex = "#1E293B",
-                        textColorHex = "#94A3B8",
-                        textSizeSp = 12f,
-                        padHDp = 9,
-                        padVDp = 6,
-                        radiusDp = 8,
-                        bold = true,
-                    ) {
-                        LibraryStore.removeTrackFromPlaylist(activity, playlistId, item.id)
-                        dlg.dismiss()
-                        showPlaylistDetailSheet(activity, playlistId, connectedHost, isConnected, fileShareUrl, onPlayTracks, onBackToList)
-                    }.apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ).apply { leftMargin = d(8) }
-                    },
-                )
-                col.addView(card)
+            })
+            listCol.addView(row)
+        }
+
+        renderCurrentList = { localEntries, remoteEntries, errorMsg ->
+            lastLocalEntries = localEntries
+            lastRemoteEntries = remoteEntries
+            lastLoadError = errorMsg
+            listCol.removeAllViews()
+            if (errorMsg != null) {
+                currentFolderAudio = emptyList()
+                listCol.addView(TextView(activity).apply {
+                    text = errorMsg
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setTextColor(Color.parseColor("#FCA5A5"))
+                    setPadding(d(6), d(16), d(6), d(16))
+                })
+            } else if (!useRemote && localEntries != null) {
+                val dirs = localEntries.filter { it.isDir }.sortedBy { it.name.lowercase(Locale.ROOT) }
+                val tracks = localEntries
+                    .filter { !it.isDir && FilePreviewUi.isAudioFile(it.name, it.mimeType) }
+                    .sortedBy { it.name.lowercase(Locale.ROOT) }
+                    .mapNotNull { toLocalSavedTrack(activity, curLocalLoc, it) }
+                currentFolderAudio = tracks
+                if (dirs.isEmpty() && tracks.isEmpty()) {
+                    listCol.addView(TextView(activity).apply {
+                        text = "No folders or audio files here."
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        setPadding(d(6), d(16), d(6), d(16))
+                    })
+                } else {
+                    for (dir in dirs) {
+                        addFolderRow(
+                            name = dir.name,
+                            subtitle = "Tap to open · '+ Add' to add folder audio",
+                            onOpen = {
+                                val childLoc = LocalStorageManager.buildChildLocation(activity, curLocalLoc, dir)
+                                if (childLoc != null) {
+                                    if (curLocalLoc.backend == LocalBackend.SAF_TREE) safStack.addLast(curLocalLoc)
+                                    curLocalLoc = childLoc
+                                    loadCurrentFolder()
+                                }
+                            },
+                            onQuickAdd = {
+                                val childLoc = LocalStorageManager.buildChildLocation(activity, curLocalLoc, dir)
+                                    ?: return@addFolderRow
+                                Toast.makeText(activity, "Scanning ${dir.name}...", Toast.LENGTH_SHORT).show()
+                                thread {
+                                    val found = collectLocalFolderAudioTracks(activity, childLoc)
+                                    activity.runOnUiThread {
+                                        if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
+                                            addTracksAndNotify(found, dir.name)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    tracks.forEach { addAudioRow(it) }
+                }
+            } else if (useRemote && remoteEntries != null) {
+                val dirs = remoteEntries.filter { it.type == "dir" }.sortedBy { it.name.lowercase(Locale.ROOT) }
+                val tracks = remoteEntries
+                    .filter { it.type != "dir" && FilePreviewUi.isAudioFile(it.name) }
+                    .sortedBy { it.name.lowercase(Locale.ROOT) }
+                    .map { toRemoteSavedTrack(connectedHost, curRemotePath, it) }
+                currentFolderAudio = tracks
+                if (dirs.isEmpty() && tracks.isEmpty()) {
+                    listCol.addView(TextView(activity).apply {
+                        text = "No folders or audio files here."
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        setPadding(d(6), d(16), d(6), d(16))
+                    })
+                } else {
+                    for (dir in dirs) {
+                        val childRel = joinRel(curRemotePath, dir.name)
+                        addFolderRow(
+                            name = dir.name,
+                            subtitle = "Tap to open · '+ Add' to add folder audio",
+                            onOpen = {
+                                curRemotePath = childRel
+                                loadCurrentFolder()
+                            },
+                            onQuickAdd = {
+                                Toast.makeText(activity, "Scanning ${dir.name}...", Toast.LENGTH_SHORT).show()
+                                thread {
+                                    val found = runCatching {
+                                        collectRemoteFolderAudioTracks(fileShareUrl, connectedHost, childRel)
+                                    }.getOrElse { emptyList() }
+                                    activity.runOnUiThread {
+                                        if (!activity.isFinishing && !activity.isDestroyed && dlg.isShowing) {
+                                            addTracksAndNotify(found, dir.name)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    tracks.forEach { addAudioRow(it) }
+                }
+            }
+            updateActionBar()
+        }
+
+        loadCurrentFolder = {
+            refreshTabStyles()
+            val myReq = reqSeq.incrementAndGet()
+            currentFolderAudio = emptyList()
+            lastLocalEntries = null
+            lastRemoteEntries = null
+            lastLoadError = null
+            updateActionBar()
+
+            if (useRemote) {
+                pathLabel.text = "$connectedHost · ${if (curRemotePath.isEmpty()) "/" else "/$curRemotePath"}"
+                btnUp.visibility = if (curRemotePath.isNotEmpty()) View.VISIBLE else View.GONE
+            } else {
+                pathLabel.text = curLocalLoc.displayPath
+                btnUp.visibility = if (LocalStorageManager.canNavigateUp(curLocalLoc, safStack.size)) View.VISIBLE else View.GONE
+            }
+
+            listCol.removeAllViews()
+            listCol.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(d(12), d(18), d(12), d(18))
+                addView(ProgressBar(activity).apply {
+                    isIndeterminate = true
+                    layoutParams = LinearLayout.LayoutParams(d(22), d(22)).apply { marginEnd = d(10) }
+                })
+                addView(TextView(activity).apply {
+                    text = "Loading folder..."
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setTextColor(Color.parseColor("#94A3B8"))
+                })
+            })
+
+            val snapRemote = useRemote
+            val snapLocalLoc = curLocalLoc
+            val snapRemotePath = curRemotePath
+            thread {
+                if (snapRemote) {
+                    val res = runCatching { fetchRemoteListEntries(fileShareUrl, snapRemotePath) }
+                    activity.runOnUiThread {
+                        if (reqSeq.get() != myReq || activity.isFinishing || activity.isDestroyed || !dlg.isShowing) return@runOnUiThread
+                        res.onSuccess { entries ->
+                            renderCurrentList(null, entries, null)
+                        }.onFailure { err ->
+                            renderCurrentList(null, null, "Failed to load remote folder: ${err.message ?: "Error"}")
+                        }
+                    }
+                } else {
+                    val res = runCatching { LocalStorageManager.listEntries(activity, snapLocalLoc) }
+                    activity.runOnUiThread {
+                        if (reqSeq.get() != myReq || activity.isFinishing || activity.isDestroyed || !dlg.isShowing) return@runOnUiThread
+                        res.onSuccess { entries ->
+                            renderCurrentList(entries, null, null)
+                        }.onFailure { err ->
+                            renderCurrentList(null, null, "Failed to load local folder: ${err.message ?: "Error"}")
+                        }
+                    }
+                }
             }
         }
+
+        btnLocalTab.setOnClickListener {
+            if (useRemote) {
+                useRemote = false
+                loadCurrentFolder()
+            }
+        }
+        btnRemoteTab.setOnClickListener {
+            if (!remoteAvailable) {
+                Toast.makeText(activity, "Connect to a peer first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!useRemote) {
+                useRemote = true
+                loadCurrentFolder()
+            }
+        }
+        btnUp.setOnClickListener {
+            if (useRemote) {
+                if (curRemotePath.isNotEmpty()) {
+                    val idx = curRemotePath.lastIndexOf('/')
+                    curRemotePath = if (idx > 0) curRemotePath.substring(0, idx) else ""
+                    loadCurrentFolder()
+                }
+            } else {
+                val parent = LocalStorageManager.parentLocation(activity, curLocalLoc, safStack)
+                if (parent != null) {
+                    curLocalLoc = parent
+                    loadCurrentFolder()
+                }
+            }
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(d(16) + sys.left, d(10) + sys.top, d(16) + sys.right, d(12) + sys.bottom)
+            insets
+        }
         dlg.setContentView(root)
+        FileViewUi.configureDarkFullscreenDialog(dlg, Color.parseColor("#090D16"))
         dlg.show()
+        FileViewUi.finalizeDarkFullscreenDialog(dlg)
+        ViewCompat.requestApplyInsets(root)
+        loadCurrentFolder()
     }
 
     private fun playPlaylistItems(
@@ -644,7 +2165,9 @@ object LibraryUi {
         connectedHost: String,
         isConnected: Boolean,
         fileShareUrl: String,
-        onPlayTracks: (List<AudioTrack>, Int) -> Unit,
+        playlistId: String? = null,
+        playlistName: String? = null,
+        onPlayTracks: (List<AudioTrack>, Int, String?, String?) -> Unit,
     ) {
         val targetId = items.getOrNull(startRawIdx)?.id
         val (tracks, skipped) = LibraryStore.resolvePlayableTracks(
@@ -666,7 +2189,7 @@ object LibraryUi {
             Toast.makeText(activity, "Skipped $skipped offline remote track(s)", Toast.LENGTH_SHORT).show()
         }
         val playIdx = if (targetId != null) tracks.indexOfFirst { it.id == targetId }.coerceAtLeast(0) else 0
-        onPlayTracks(tracks, playIdx)
+        onPlayTracks(tracks, playIdx, playlistId, playlistName)
     }
 
     private fun showPlaylistManageActions(
@@ -706,7 +2229,7 @@ object LibraryUi {
         )
     }
 
-    private fun promptTextDialog(
+    fun promptTextDialog(
         activity: Activity,
         title: String,
         initial: String,

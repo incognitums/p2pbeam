@@ -1154,20 +1154,34 @@ async function main() {
     });
     const savedStartClient = bridge.client.startClient;
     let p2pFallbackCalls = 0;
+    const mockP2pClosers = [];
     bridge.client.startClient = async (cfg) => {
       p2pFallbackCalls += 1;
+      const socks = new Set();
       const fwd = net2.createServer((sock) => {
+        socks.add(sock);
         const up = net2.connect(lanQuick.fileSharePort, '127.0.0.1');
+        socks.add(up);
         sock.pipe(up);
         up.pipe(sock);
+        sock.on('close', () => socks.delete(sock));
+        up.on('close', () => socks.delete(up));
         sock.on('error', () => up.destroy());
         up.on('error', () => sock.destroy());
       });
       await new Promise((r) => fwd.listen(cfg.localPort, '127.0.0.1', r));
+      const closeFwd = async () => {
+        for (const s of socks) {
+          try { s.destroy(); } catch {}
+        }
+        socks.clear();
+        await new Promise((r) => fwd.close(r));
+      };
+      mockP2pClosers.push(closeFwd);
       return {
         muxActive: true,
         activeConnections: 0,
-        async close() { await new Promise((r) => fwd.close(r)); }
+        close: closeFwd
       };
     };
     try {
@@ -1183,6 +1197,11 @@ async function main() {
         allowLoopback: true
       });
       const phoneLanSrv2 = await lanDirect.createLanDirectServer({
+        targetPort: lanQuick.fileSharePort,
+        bindHost: '127.0.0.1',
+        allowLoopback: true
+      });
+      const phoneLanSrv3 = await lanDirect.createLanDirectServer({
         targetPort: lanQuick.fileSharePort,
         bindHost: '127.0.0.1',
         allowLoopback: true
@@ -1220,6 +1239,15 @@ async function main() {
           ? clsAfterDrop.json.peerShares.find((p) => p.key === lanPeerKey)
           : null;
 
+        // Drop stale P2P mock socket while already in P2P mode -> transparent auto-reconnect on next request
+        if (mockP2pClosers[0]) {
+          await mockP2pClosers[0]();
+        }
+        const listAfterP2pReconnect = openLan.json && openLan.json.webUrl
+          ? await requestJson(srvLanTest.port, openLan.json.webUrl + 'api/list')
+          : { status: 0, json: {} };
+        const p2pReconnectCalls = p2pFallbackCalls;
+
         // Re-announce fresh LAN Direct server -> in-place hot-swap back to lan-direct on same localPort
         await requestJson(fsS.json.port, '/api/peer-share', {
           method: 'POST',
@@ -1249,6 +1277,28 @@ async function main() {
           ? await requestJson(srvLanTest.port, openLan.json.webUrl + 'api/list')
           : { status: 0, json: {} };
 
+        // Proactive LAN port change while staying in lan-direct (same token test with new server port)
+        const lanAnn3 = phoneLanSrv3.getAnnouncement({ includeLoopback: true });
+        await requestJson(fsS.json.port, '/api/peer-share', {
+          method: 'POST',
+          body: {
+            active: true,
+            publicKeyHex: lanPeerKey,
+            pairCode: lanQuick.pairString,
+            shareLabel: 'SD Card',
+            accessMode: 'readonly',
+            hostName: 'PHONE-LAN',
+            lanDirect: lanAnn3
+          }
+        });
+        await phoneLanSrv2.close();
+        let listAfterPortChange = { status: 0, json: {} };
+        for (let i = 0; i < 15; i++) {
+          listAfterPortChange = await requestJson(srvLanTest.port, openLan.json.webUrl + 'api/list');
+          if (listAfterPortChange.status === 200) break;
+          await new Promise((r) => setTimeout(r, 75));
+        }
+
         const badPort = await airdrive.findFreeLoopbackPort();
         const p2pPeerKey = 'd'.repeat(64);
         await requestJson(fsS.json.port, '/api/peer-share', {
@@ -1277,13 +1327,17 @@ async function main() {
           listOverLan.status === 200 && listOverLan.json.entries.some((e) => e.name === 'fast-lan.bin') &&
           listAfterLanDrop.status === 200 && listAfterLanDrop.json.entries.some((e) => e.name === 'fast-lan.bin') &&
           Boolean(peerAfterDrop) && peerAfterDrop.transport === 'p2p' && peerAfterDrop.localPort === openLan.json.localPort &&
+          listAfterP2pReconnect.status === 200 && listAfterP2pReconnect.json.entries.some((e) => e.name === 'fast-lan.bin') &&
+          p2pReconnectCalls === 2 &&
           Boolean(peerAfterHotSwap) && peerAfterHotSwap.transport === 'lan-direct' && peerAfterHotSwap.localPort === openLan.json.localPort &&
           listAfterHotSwap.status === 200 && listAfterHotSwap.json.entries.some((e) => e.name === 'fast-lan.bin') &&
-          openFallback.status === 200 && openFallback.json.transport === 'p2p' && p2pFallbackCalls === 2 &&
+          listAfterPortChange.status === 200 && listAfterPortChange.json.entries.some((e) => e.name === 'fast-lan.bin') &&
+          openFallback.status === 200 && openFallback.json.transport === 'p2p' && p2pFallbackCalls === 3 &&
           listOverFallback.status === 200 && listOverFallback.json.entries.some((e) => e.name === 'fast-lan.bin'));
       } finally {
         await phoneLanSrv1.close().catch(() => {});
         await phoneLanSrv2.close().catch(() => {});
+        await phoneLanSrv3.close().catch(() => {});
       }
     } finally {
       bridge.client.startClient = savedStartClient;
