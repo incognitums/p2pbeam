@@ -31,14 +31,14 @@
 
 ---
 
-## Key Highlights (`v0.6.13` CLI / `v0.6.13-slim` Android)
+## Key Highlights (`v0.6.14` CLI / `v0.6.14-slim` Android)
 
 - **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** Connects across the internet via end-to-end encrypted `HyperDHT` E2EE, automatically upgrades same-LAN traffic to a direct **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + 256-bit token)** fast path, and falls back seamlessly to P2P when switching networks.
-- **Air-Drive (WebDAV `/dav/` & Windows Drive Selector `Auto` / `Z:`–`D:`):** Mount any PC or NAS folder on your phone or desktop, or mount your phone's storage in Windows Explorer with one click — featuring a **custom drive-letter selector (`Auto` + `Z:`–`D:` with immediate busy-drive detection)**, **real RFC 4331 disk quota** (shows actual free/total GB in Windows Explorer instead of `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (auto-managed `rclone` + `WinFsp`, 4-stream chunked read with timeout/retry/write-back resilience & clean exit unmount), **`🔓 Unlock 4 GB`**, persistent `SmartLoopbackRouter` (`localPort` preserved across Phone→PC LAN↔P2P failover and in-place LAN Direct hot-swap), and bounded-concurrency `PROPFIND` directory listing.
-- **Native Android App (`v0.6.13-slim`, ~17.9 MB, `arm64-v8a`):**
+- **Air-Drive (WebDAV `/dav/` & Windows Drive Selector `Auto` / `Z:`–`D:`):** Mount any PC or NAS folder on your phone or desktop, or mount your phone's storage in Windows Explorer with one click — featuring a **custom drive-letter selector (`Auto` + `Z:`–`D:` with immediate busy-drive detection)**, **real RFC 4331 disk quota** (shows actual free/total GB in Windows Explorer instead of `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (auto-managed `rclone` + `WinFsp`, 4-stream chunked read with timeout/retry/write-back resilience & clean exit unmount), **`🔓 Unlock 4 GB`**, persistent `SmartLoopbackRouter` (`localPort` preserved across Phone→PC LAN↔P2P failover, proactive LAN IP/port hot-swap, and stale P2P tunnel auto-reconnect), and bounded-concurrency `PROPFIND` directory listing.
+- **Native Android App (`v0.6.14-slim`, ~17.9 MB, `arm64-v8a`):**
   - Distinct **Emerald-Green Download (`#16A34A`)** and **Sky-Blue Upload (`#0EA5E9`)** tray icons across List / Compact / Details views, Transfer Queue, In-App Previewer, and Web File Share.
-  - Zero-dependency native **Background Audio Player** (`MediaSession` Lock Screen controls, persistent Mini-Player bar, Shuffle/Repeat, Speed `0.75x–2x` & Sleep Timer pickers, auto-resume) and **Full-Screen Video Player** (edge-to-edge dark cutout support, `-10s/+10s` double-tap seek, speed picker, rotation toggle, screen lock).
-  - **Folder Bookmarks, Recent Folder History & Custom Playlists**, plus **Files tab state persistence** across `Files` / `Connect` / `Share` tabs, **zoomable images**, **PDF/Office/text** previewer, and 1-screen **Phone Air-Drive** host with **Biometric / Device Credential Security**.
+  - Zero-dependency native **Background Audio Player** (`MediaSession` Lock Screen controls, persistent Mini-Player bar, **full-screen swipeable Player ↔ Playlist**, long-press/handle **drag-and-drop track reordering**, Shuffle/Repeat, Speed `0.75x–2x` & Sleep Timer pickers, auto-resume) and **Full-Screen Video Player** (edge-to-edge dark cutout support, `-10s/+10s` double-tap seek, speed picker, rotation toggle, screen lock).
+  - **Folder Bookmarks, Recent History & Full-Screen Custom Playlists** (browse Local/Remote folders & files directly inside any playlist, 1-tap audio folder quick-bar & folder `⋮ → Add Folder to Playlist`, natural alphanumeric sorting, and drag-to-reorder), plus **Files tab state persistence** across `Files` / `Connect` / `Share` tabs, **zoomable images**, **PDF/Office/text** previewer, and 1-screen **Phone Air-Drive** host with **Biometric / Device Credential Security**.
 - **Quick Terminal Share (`p2pbeam share`):** Instant single-process terminal sharing with compact **`B2.`** pairing codes and **33×33 ANSI QR** cards.
 - **Linux Headless / Docker / Synology NAS:** Built-in remote console mode with admin token & strict CSRF protection — see [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md).
 
@@ -56,7 +56,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### Android App (`v0.6.13-slim`)
+### Android App (`v0.6.14-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -72,7 +72,7 @@
 
 ### Prerequisites
 - **PC / Server:** `Node.js >= 20` (on Windows, install **WinFsp** if you want unlimited-size drive mounts via `rclone`)
-- **Android:** Download `p2pbeam-android-0.6.13-slim.apk` (`arm64-v8a`) from [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **Android:** Download `p2pbeam-android-0.6.14-slim.apk` (`arm64-v8a`) from [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### Installation (Windows / Linux / macOS / NAS / Termux)
 ```sh
@@ -166,13 +166,13 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.13-slim`)
+## 4. Android App (`v0.6.14-slim`)
 
 - **Color-Coded Transfer Actions:** Consistent **Green Download (`#16A34A` / `#10B981`)** and **Sky-Blue Upload (`#0EA5E9` / `#0284C7`)** tray icons across List / Compact / Details views, Bottom Sheet, Transfer Queue, Previewer (`Save`), and Web File Share.
 - **Clean 3-Tab Home UI:** Organized into **Connect** / **Share** / **Files** (retaining your last browsed Local folder when switching tabs) plus **⚙ Settings** (Device Public Key, Full Storage Access, custom Download folder, Preview Cache cleanup, Background & Battery setup) and live **`· ⚡ LAN`** route badges.
-- **Native Background Audio Player:** Zero-dependency `MediaPlayer` + `MediaSession` player for Local and streamed `/dav/` audio folders — includes **Lock Screen & Quick Settings `MediaStyle` controls**, persistent **Mini-Player bar** (stays minimized when switching tracks), dark Queue sheet, Shuffle/Repeat, direct **Playback Speed (`0.75x–2x`)** & **Sleep Timer** pickers, and per-track auto-resume.
+- **Native Background Audio Player:** Zero-dependency `MediaPlayer` + `MediaSession` player for Local and streamed `/dav/` audio folders — includes **Lock Screen & Quick Settings `MediaStyle` controls**, persistent **Mini-Player bar** (stays minimized when switching tracks), **full-screen horizontal swipe between Player and live-editable Playlist**, long-press or `⠿` handle **drag-and-drop track reordering**, natural alphanumeric **Sort**, Shuffle/Repeat, direct **Playback Speed (`0.75x–2x`)** & **Sleep Timer** pickers, and per-track auto-resume.
 - **Native Full-Screen Video Player:** Plays Local and streamed `/dav/` videos (`MP4` / `WebM` / `MKV` / `MOV`) with true edge-to-edge dark display-cutout layout, auto-hiding controls overlay, `-10s` / `+10s` double-tap seek, speed picker, orientation toggle, screen lock, folder video queue, position auto-resume, and external app fallback.
-- **Folder Bookmarks, Recent History & Custom Playlists:** Star Remote or Local folders, jump quickly via **Bookmarks / History** from the path bar, and organize saved audio tracks into custom playlists.
+- **Folder Bookmarks, Recent History & Full-Screen Custom Playlists:** Star Remote or Local folders, jump quickly via **Bookmarks / History** from the path bar, open **Full-Screen Custom Playlists** with built-in **Local/Remote Browser Picker** (multi-select tracks or 1-tap entire folder add), 1-tap audio-folder quick bar, folder `⋮ → Add Folder to Playlist`, **Sort** (`Name A→Z/Z→A`, `Size`, `Reverse`), and **drag-to-reorder**.
 - **1-Screen Phone Air-Drive & Storage Switcher:** Pick **📱 Internal Storage**, **💾 SD Card**, **📁 This Folder**, **📥 Downloads**, **📷 Camera**, or **📂 More…**, choose `Read-Only` / `+ Upload` / `Full`, and set an Auto-Stop timer (`15m / 30m / 1h / Manual`) with automatic **SD Card / USB OTG** detection, `SAF → Path` resolution, animated **`STARTING…`** loading indicator before **`LIVE`**, and real phone storage quota reporting over WebDAV.
 - **Mobile Security Suite:** Protect Start Share, privilege elevation, QR reveal (with Privacy Mask), folder changes, and Key Pair resets behind **BiometricPrompt / Device Credential**, plus **Lock App on Open**, **Fresh QR Code per session**, and **Auto-Stop Timer**.
 - **Live Client Bridge, Keep-Alive & OEM Background Setup:** Holds `PARTIAL_WAKE_LOCK` and `WifiLock` continuously during active client sessions and shares so background peers stay connected, paired with an OEM-aware **Background & Wake-Up Setup** guide and warning banner (Xiaomi/HyperOS, Samsung, OPPO/Realme/OnePlus, Vivo/iQOO, Huawei/Honor); reopening the app restores active sessions automatically and reconnecting to the same host keeps mounted PC Air-Drives intact.

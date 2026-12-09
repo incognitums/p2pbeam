@@ -31,14 +31,14 @@
 
 ---
 
-## จุดเด่นหลัก (`v0.6.13` CLI / `v0.6.13-slim` Android)
+## จุดเด่นหลัก (`v0.6.14` CLI / `v0.6.14-slim` Android)
 
 - **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย
-- **Air-Drive (WebDAV `/dav/` & ตัวเลือกอักษรไดรฟ์ Windows `Auto` / `Z:`–`D:`):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:` พร้อมปฏิเสธไดรฟ์ที่ถูกใช้งานอยู่ทันที)**, **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331** (แสดงขนาด GB จริงแทน `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp`, 4-stream chunked read พร้อม timeout/retry/write-back resilience และ unmount อัตโนมัติเมื่อปิดโปรเซส), **`🔓 Unlock 4 GB`**, `SmartLoopbackRouter` ที่รักษา `localPort` เดิมข้ามการสลับ Phone→PC LAN↔P2P failover และการสับ LAN Direct แบบ in-place รวมถึง WebDAV `PROPFIND` แบบ bounded concurrency
-- **Android App (`v0.6.13-slim`, ~17.9 MB, `arm64-v8a`):**
+- **Air-Drive (WebDAV `/dav/` & ตัวเลือกอักษรไดรฟ์ Windows `Auto` / `Z:`–`D:`):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:` พร้อมปฏิเสธไดรฟ์ที่ถูกใช้งานอยู่ทันที)**, **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331** (แสดงขนาด GB จริงแทน `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp`, 4-stream chunked read พร้อม timeout/retry/write-back resilience และ unmount อัตโนมัติเมื่อปิดโปรเซส), **`🔓 Unlock 4 GB`**, `SmartLoopbackRouter` (รักษา `localPort` ข้ามการสลับ Phone→PC LAN↔P2P failover, ตรวจจับ LAN IP/port เปลี่ยนแบบ proactive และต่อท่อ P2P ใหม่อัตโนมัติเมื่อท่อค้าง), รวมถึง WebDAV `PROPFIND` แบบ bounded concurrency
+- **Android App (`v0.6.14-slim`, ~17.9 MB, `arm64-v8a`):**
   - ปุ่ม **Download สีเขียว (`#16A34A`)** และ **Upload สีฟ้า (`#0EA5E9`)** พร้อมไอคอนลูกศรเข้า-ออกถาดที่ชัดเจนเหมือนกันทั้งในแอปและหน้า Web View
-  - **เครื่องเล่นเสียงพื้นหลังและเครื่องเล่นวิดีโอเต็มจอในตัว** (ไม่เพิ่มไลบรารีภายนอก) รองรับ Lock Screen `MediaStyle`, Mini-Player bar, เลือกความเร็ว/ตั้งเวลาปิด, วิดีโอเต็มจอไร้ขอบบน notch พร้อม `-10s/+10s`, คิวเล่นต่อเนื่อง และจำตำแหน่งล่าสุด
-  - **Bookmark / History โฟลเดอร์และ Custom Playlists**, แท็บ **Files** จำโฟลเดอร์ล่าสุดข้ามแท็บ, พรีวิวรูปภาพ/PDF/Office/Text และ **Phone Air-Drive** พร้อม **Biometric / Device Credential Security**
+  - **เครื่องเล่นเสียงพื้นหลังและเครื่องเล่นวิดีโอเต็มจอในตัว** (ไม่เพิ่มไลบรารีภายนอก) รองรับ **ปัดซ้าย-ขวาเต็มจอระหว่าง Player ↔ Playlist**, **กดค้างหรือจับ `⠿` ลากจัดลำดับเพลง**, Lock Screen `MediaStyle`, Mini-Player bar, เลือกความเร็ว/ตั้งเวลาปิด, วิดีโอเต็มจอไร้ขอบบน notch พร้อม `-10s/+10s` และจำตำแหน่งล่าสุด
+  - **Bookmark / History โฟลเดอร์และ Custom Playlists เต็มจอ** (เปิด Browse เลือกไฟล์/โฟลเดอร์ทั้ง Local และ Remote จากใน Playlist ได้ตรง ๆ, แถบเพิ่มทั้งโฟลเดอร์ใน 1 แตะ, เรียงลำดับแบบ Natural Sort และลากย้ายลำดับ), แท็บ **Files** จำโฟลเดอร์ล่าสุดข้ามแท็บ, พรีวิวรูปภาพ/PDF/Office/Text และ **Phone Air-Drive** พร้อม **Biometric / Device Credential Security**
 - **Quick Terminal Share (`p2pbeam share`):** แชร์ด่วนจาก Terminal ในโปรเซสเดียว แสดงรหัสสั้น **`B2.`** และ **QR 33×33** ทันที
 - **Linux Headless / Docker / Synology NAS:** รองรับรันบนเซิร์ฟเวอร์หรือ NAS ไม่มีหน้าจอ ดูขั้นตอนที่ [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
 
@@ -56,7 +56,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### แอป Android (`v0.6.13-slim`)
+### แอป Android (`v0.6.14-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -72,7 +72,7 @@
 
 ### สิ่งที่ต้องมี
 - **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
-- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.13-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.14-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### ติดตั้ง (PC / Linux / macOS / NAS / Termux)
 ```sh
@@ -166,13 +166,13 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.13-slim`)
+## 4. Android App (`v0.6.14-slim`)
 
 - **Distinct Color-Coded Icons:** แยก **Download (สีเขียว `#16A34A` / `#10B981`)** กับ **Upload (สีฟ้า `#0EA5E9` / `#0284C7`)** พร้อมไอคอนถาดลูกศรเหมือนกันทั้งหน้า List / Compact / Details, Bottom Sheet, Transfer Queue, ตัวพรีวิว (`Save`) และ Web File Share
 - **Clean 3-Tab Home UI:** แบ่งหน้าหลักเป็น **Connect** / **Share** / **Files** (แท็บ Files จำโฟลเดอร์ล่าสุดที่เปิดค้างไว้เมื่อสลับไปมาข้ามแท็บ) พร้อม **⚙ Settings** (ดู Device Public Key, ตั้งค่า Full Storage Access, โฟลเดอร์ดาวน์โหลด, ล้าง Preview Cache และตั้งค่า Background & Battery) และป้าย **`· ⚡ LAN`** เมื่อเดินท่อผ่าน LAN Direct
-- **Native Background Audio Player:** เครื่องเล่นเสียงในตัว (`MediaPlayer` + `MediaSession`) เล่นได้ทั้งไฟล์ในเครื่องและสตรีม `/dav/` — มีปุ่มควบคุมหน้า **Lock Screen / Quick Settings (`MediaStyle`)**, แถบ **Mini-Player** (กดเปลี่ยนเพลงต่อในแถบเล็กได้โดยไม่เด้งเต็มจอ), คิวเล่นสีมืด, Shuffle/Repeat, หน้าเลือก **ความเร็วเล่น (`0.75x–2x`)** และ **Sleep Timer**, พร้อมจำเวลาที่ฟังค้างไว้
+- **Native Background Audio Player:** เครื่องเล่นเสียงในตัว (`MediaPlayer` + `MediaSession`) เล่นได้ทั้งไฟล์ในเครื่องและสตรีม `/dav/` — **ปัดซ้าย-ขวาเต็มจอสลับระหว่าง Player กับ Playlist ที่แก้ไขสดได้**, **กดค้างหรือจับ `⠿` ลากย้ายลำดับเพลง**, **เรียงลำดับอัตโนมัติ**, มีปุ่มควบคุมหน้า **Lock Screen / Quick Settings (`MediaStyle`)**, แถบ **Mini-Player** (กดเปลี่ยนเพลงต่อในแถบเล็กได้โดยไม่เด้งเต็มจอ), Shuffle/Repeat, หน้าเลือก **ความเร็วเล่น (`0.75x–2x`)** และ **Sleep Timer**, พร้อมจำเวลาที่ฟังค้างไว้
 - **Native Full-Screen Video Player:** เล่นวิดีโอในตัว (`MP4` / `WebM` / `MKV` / `MOV` ทั้ง Local และสตรีม `/dav/`) แบบเต็มจอสีมืดกลืนถึงขอบ camera cutout, ปุ่มลอยซ่อนอัตโนมัติ, แตะสองครั้ง `-10s/+10s`, เลือกความเร็ว, หมุนจอ, ล็อกหน้าจอ, คิววิดีโอในโฟลเดอร์, จำตำแหน่งล่าสุด และปุ่มเปิดแอปภายนอกสำรอง
-- **Folder Bookmarks, Recent History & Custom Playlists:** ปักหมุดโฟลเดอร์ที่ใช้บ่อยทั้ง Remote และ Local, เรียกดูประวัติโฟลเดอร์จากแถบ path และสร้าง Custom Playlists ส่วนตัวได้ทันที
+- **Folder Bookmarks, Recent History & Full-Screen Custom Playlists:** ปักหมุดโฟลเดอร์ที่ใช้บ่อยทั้ง Remote และ Local, เรียกดูประวัติโฟลเดอร์จากแถบ path, เปิด **Custom Playlists แบบเต็มจอ** ที่กด **`+ Add`** เพื่อ Browse เลือกไฟล์/ทั้งโฟลเดอร์จาก Local (Internal/SD Card) และ Remote ได้ทันที พร้อมแถบ **`+ Playlist`** ในโฟลเดอร์เสียง, เมนูโฟลเดอร์ `⋮ → Add Folder to Playlist`, **Sort** (`ชื่อ A→Z/Z→A`, `ขนาดไฟล์`, `กลับลำดับ`) และลากสลับลำดับเพลงได้อิสระ
 - **1-Screen Phone Air-Drive & Internal/SD Card Switcher:** เลือกโฟลเดอร์ (`📱 Internal Storage` / `💾 SD Card` / `📁 This Folder` / `📥 Downloads` / `📷 Camera` / `📂 More…`), สิทธิ์ (`Read-Only` / `+ Upload` / `Full`) และเวลาหยุดอัตโนมัติ (`15m / 30m / 1h / Manual`) พร้อมตรวจจับ **SD Card / USB OTG**, แปลง `SAF → Path` อัตโนมัติ, ตัวหมุน animation **`STARTING…`** ระหว่างรอเปิดแชร์ก่อนขึ้น **`LIVE`**, และส่งข้อมูลพื้นที่ว่างจริงของมือถือผ่าน WebDAV
 - **Mobile Security Suite:** ยืนยันตัวตนด้วย **ลายนิ้วมือ / สแกนหน้า / รหัสปลดล็อกเครื่อง (`BiometricPrompt` + Device Credential)** ก่อน Start Share, ยกระดับสิทธิ์, เปิดดู QR (มี Privacy Mask), เปลี่ยนโฟลเดอร์ และ Reset Key Pair พร้อม **Lock App on Open**, **Fresh QR Code ทุกรอบ** และ **Auto-Stop Timer**
 - **Live Client Bridge, Keep-Alive & OEM Background Setup:** ถือ `PARTIAL_WAKE_LOCK` และ `WifiLock` ต่อเนื่องตลอดระหว่างที่ session เชื่อมต่ออยู่หรือเปิด Phone Share เพื่อกันเครื่องหลุดเมื่อพับจอ/สลับแอป พร้อมแถบเตือนและหน้า **Background & Wake-Up Setup** แยกตามยี่ห้อ (Xiaomi/HyperOS, Samsung, OPPO/Realme/OnePlus, Vivo/iQOO, Huawei/Honor); เปิดแอปใหม่จะกู้คืน session อัตโนมัติและเชื่อมต่อโฮสต์เดิมต่อโดยไม่ทำให้ Air-Drive บน PC หลุด
