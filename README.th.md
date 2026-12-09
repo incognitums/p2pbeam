@@ -31,11 +31,11 @@
 
 ---
 
-## จุดเด่นหลัก (`v0.6.15` CLI / `v0.6.15-slim` Android)
+## จุดเด่นหลัก (`v0.6.16` CLI / `v0.6.16-slim` Android)
 
-- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย — พร้อมตัวคัดกรอง Auth error แบบ strict whitelist (กันแจ้ง `Authentication Failed` ลวงจาก timeout ชั่วคราว), Auto-Recovery เมื่อท่อล้มเหลวติดกัน และการกรอง hop-by-hop header ของพร็อกซี
+- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย — พร้อมตัวคัดกรอง Auth error แบบ strict whitelist (กันแจ้ง `Authentication Failed` ลวงจาก timeout ชั่วคราว), serialized tunnel recovery (กันพอร์ต `EADDRINUSE` ค้างเมื่อกู้ท่อซ้อนกัน) และการกรอง hop-by-hop header ของพร็อกซี
 - **Air-Drive (WebDAV `/dav/` & ตัวเลือกอักษรไดรฟ์ Windows `Auto` / `Z:`–`D:`):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:` พร้อมปฏิเสธไดรฟ์ที่ถูกใช้งานอยู่ทันที)**, **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331** (แสดงขนาด GB จริงแทน `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp`, 4-stream chunked read พร้อม timeout/retry/write-back resilience และ unmount อัตโนมัติเมื่อปิดโปรเซส), **`🔓 Unlock 4 GB`**, `SmartLoopbackRouter` (รักษา `localPort` และ static `p2pPort` ข้ามการสลับ Phone→PC LAN↔P2P failover, ตรวจจับ LAN IP/port เปลี่ยนแบบ proactive และต่อท่อ P2P ใหม่อัตโนมัติเมื่อท่อค้าง), รวมถึง WebDAV `PROPFIND` แบบ bounded concurrency
-- **Android App (`v0.6.15-slim`, ~17.9 MB, `arm64-v8a`):**
+- **Android App (`v0.6.16-slim`, ~17.9 MB, `arm64-v8a`):**
   - **รองรับดาวน์โหลดชื่อไฟล์ภาษาไทย/Unicode และหน้าต่าง Dark-Navy ทั้งแอป:** ส่ง Header แบบ RFC 5987 `filename*` ทั้ง `/api/download` และ `/api/download-zip` พร้อมใช้ `/dav/` เป็นหลักสำหรับชื่อไฟล์ non-ASCII (ทำงานร่วมกับเซิร์ฟเวอร์รุ่น `<= v0.6.14` ได้), ตัดชื่อไฟล์ temp `.part` กันชน 255 bytes, เพิ่มสวิตช์ **`🐞 Debug Logging`** แบบเลือกเปิดเอง (rotation 1 MB, `crash.log`, เซ็นเซอร์คีย์ลับก่อนแชร์/ส่งออก `.log`) และปรับหน้าต่าง Dialog/ช่องกรอกข้อความเป็นธีม Dark Navy ทั้งหมด
   - ปุ่ม **Download สีเขียว (`#16A34A`)** และ **Upload สีฟ้า (`#0EA5E9`)** พร้อมไอคอนลูกศรเข้า-ออกถาดที่ชัดเจนเหมือนกันทั้งในแอปและหน้า Web View
   - **เครื่องเล่นเสียงพื้นหลังและเครื่องเล่นวิดีโอเต็มจอในตัว** (ไม่เพิ่มไลบรารีภายนอก) รองรับ **ปัดซ้าย-ขวาเต็มจอระหว่าง Player ↔ Playlist**, **กดค้างหรือจับ `⠿` ลากจัดลำดับเพลง**, Lock Screen `MediaStyle`, Mini-Player bar, เลือกความเร็ว/ตั้งเวลาปิด, วิดีโอเต็มจอไร้ขอบบน notch พร้อม `-10s/+10s` และจำตำแหน่งล่าสุด
@@ -57,7 +57,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### แอป Android (`v0.6.15-slim`)
+### แอป Android (`v0.6.16-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -73,7 +73,7 @@
 
 ### สิ่งที่ต้องมี
 - **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
-- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.15-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.16-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### ติดตั้ง (PC / Linux / macOS / NAS / Termux)
 ```sh
@@ -167,7 +167,7 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.15-slim`)
+## 4. Android App (`v0.6.16-slim`)
 
 - **Distinct Color-Coded Icons & Unified Dark-Navy UI:** แยก **Download (สีเขียว `#16A34A` / `#10B981`)** กับ **Upload (สีฟ้า `#0EA5E9` / `#0284C7`)** พร้อมไอคอนถาดลูกศรเหมือนกันทั้งหน้า List / Compact / Details, Bottom Sheet, Transfer Queue, ตัวพรีวิว (`Save`) และ Web File Share — พร้อมธีม Dialog และช่องกรอกข้อความ Dark Navy เข้าชุดกันทั้งแอป รวมถึงระบบ **ดาวน์โหลดชื่อไฟล์ภาษาไทย/Unicode** (RFC 5987 + `/dav/`-first)
 - **Clean 3-Tab Home UI & Opt-In Debug Logging:** แบ่งหน้าหลักเป็น **Connect** / **Share** / **Files** (แท็บ Files จำโฟลเดอร์ล่าสุดที่เปิดค้างไว้เมื่อสลับไปมาข้ามแท็บ) พร้อม **⚙ Settings** (ดู Device Public Key, ตั้งค่า Full Storage Access, โฟลเดอร์ดาวน์โหลด, ล้าง Preview Cache, ตั้งค่า Background & Battery และสวิตช์ **`🐞 Debug Logging`** เก็บ log หมุนเวียน 1 MB, `crash.log` อัตโนมัติ, เซ็นเซอร์ข้อมูลลับก่อนดู/แชร์/ส่งออก `.log`) และป้าย **`· ⚡ LAN`** เมื่อเดินท่อผ่าน LAN Direct
