@@ -486,6 +486,11 @@ object AudioPlayerManager {
         }
 
         val targetUri = if (useFallback && track.fallbackUri != null) track.fallbackUri else track.uri
+        DebugLogManager.log(
+            context,
+            "audio",
+            "loadAndPlay title=${track.title} remote=${track.isRemote} fallback=$useFallback",
+        )
         val mp = MediaPlayer()
         mediaPlayer = mp
         try {
@@ -528,6 +533,11 @@ object AudioPlayerManager {
             }
             mp.setOnErrorListener { errorMp, what, extra ->
                 if (mediaPlayer !== errorMp) return@setOnErrorListener true
+                DebugLogManager.log(
+                    context,
+                    "audio",
+                    "error title=${track.title} what=$what extra=$extra fallback=$triedFallback",
+                )
                 if (!triedFallback && track.fallbackUri != null && track.fallbackUri != track.uri) {
                     loadAndPlayTrack(context, track, autoPlay = playWhenPrepared, useFallback = true)
                     return@setOnErrorListener true

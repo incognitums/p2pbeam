@@ -678,7 +678,7 @@ object LocalStorageManager {
         val srcUri = entry.contentUri
             ?: throw IllegalStateException("APK URI unavailable")
         val dir = File(appContext.filesDir, "downloads").apply { mkdirs() }
-        val safeName = entry.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safeName = sanitizeApkCacheName(entry.name)
         val outFile = File(dir, safeName)
         appContext.contentResolver.openInputStream(srcUri)?.use { inp ->
             outFile.outputStream().use { out ->
@@ -1164,6 +1164,34 @@ object LocalStorageManager {
         if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return null
         if (Regex("[\\x00-\\x1f<>:\"/\\\\|?*]").containsMatchIn(trimmed)) return null
         return trimmed
+    }
+
+    private fun sanitizeApkCacheName(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\x00-\\x1f<>:\"/\\\\|?*]"), "_")
+            .trim()
+            .trimStart('.')
+            .trim()
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return "install.apk"
+        if (cleaned.toByteArray(Charsets.UTF_8).size <= 200) return cleaned
+        val ext = if (cleaned.endsWith(".apk", ignoreCase = true)) cleaned.takeLast(4) else ".apk"
+        val stemMax = (200 - ext.toByteArray(Charsets.UTF_8).size).coerceAtLeast(16)
+        val stemSrc = if (cleaned.endsWith(".apk", ignoreCase = true)) cleaned.dropLast(4) else cleaned
+        val sb = StringBuilder()
+        var bytes = 0
+        var i = 0
+        while (i < stemSrc.length) {
+            val cp = Character.codePointAt(stemSrc, i)
+            val count = Character.charCount(cp)
+            val slice = stemSrc.substring(i, i + count)
+            val sliceBytes = slice.toByteArray(Charsets.UTF_8).size
+            if (bytes + sliceBytes > stemMax) break
+            sb.append(slice)
+            bytes += sliceBytes
+            i += count
+        }
+        val stem = sb.toString().trimEnd().ifEmpty { "install" }
+        return stem + ext
     }
 
     fun formatAllFilesDisplayPath(dir: File): String {

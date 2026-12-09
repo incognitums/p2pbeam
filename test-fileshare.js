@@ -90,6 +90,35 @@ async function main() {
       const upBlocked = await req(ro.port, '/api/upload?name=test.txt', { method: 'POST', body: Buffer.from('hi') });
       check('upload is refused when inboxEnabled=false (403)',
         upBlocked.status === 403 && upBlocked.json.error === 'INBOX_DISABLED');
+
+      // Thai / Unicode filename containing '..' in name and Thai folder zip
+      const thaiDir = 'เสียงธรรม';
+      const thaiName = '011. แสดงธรรม..พิจารณาสังขาร.mp3';
+      const thaiRel = `${thaiDir}/${thaiName}`;
+      const thaiPayload = Buffer.from('thai-audio-payload-123456');
+      fs.mkdirSync(path.join(shareDir, thaiDir), { recursive: true });
+      fs.writeFileSync(path.join(shareDir, thaiDir, thaiName), thaiPayload);
+
+      const thaiDl = await req(ro.port, '/api/download?path=' + encodeURIComponent(thaiRel));
+      const cd200 = String(thaiDl.headers['content-disposition'] || '');
+      check('Thai filename with .. downloads via /api/download (200) with RFC 5987 Content-Disposition',
+        thaiDl.status === 200 && thaiDl.buf.equals(thaiPayload) &&
+        cd200.includes(`filename*=UTF-8''${encodeURIComponent(thaiName)}`));
+
+      const thaiRange = await req(ro.port, '/api/download?path=' + encodeURIComponent(thaiRel), {
+        headers: { Range: 'bytes=0-0' }
+      });
+      const cd206 = String(thaiRange.headers['content-disposition'] || '');
+      check('Thai filename Range bytes=0-0 returns 206 with valid Content-Range and Content-Disposition',
+        thaiRange.status === 206 && thaiRange.buf.equals(thaiPayload.subarray(0, 1)) &&
+        thaiRange.headers['content-range'] === `bytes 0-0/${thaiPayload.length}` &&
+        cd206.includes("filename*=UTF-8''"));
+
+      const thaiZip = await req(ro.port, '/api/download-zip?path=' + encodeURIComponent(thaiDir));
+      const cdZip = String(thaiZip.headers['content-disposition'] || '');
+      check('Thai folder download-zip returns 200 PKZIP with RFC 5987 Content-Disposition',
+        thaiZip.status === 200 && thaiZip.buf.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) &&
+        cdZip.includes(`filename*=UTF-8''${encodeURIComponent(thaiDir + '.zip')}`));
     } finally {
       await ro.close();
     }

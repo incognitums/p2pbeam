@@ -293,6 +293,14 @@ function cloneRequestHeaders(headers, { stripToken = false, injectToken = null }
     if (v === undefined) continue;
     const lk = k.toLowerCase();
     if (stripToken && lk === TOKEN_HEADER) continue;
+    if (
+      lk === 'connection' ||
+      lk === 'keep-alive' ||
+      lk === 'proxy-connection' ||
+      lk === 'te' ||
+      lk === 'trailer' ||
+      lk === 'upgrade'
+    ) continue;
     out[k] = v;
   }
   if (injectToken) {
@@ -379,9 +387,13 @@ function sanitizeForwardPath(rawUrl) {
   return qs ? `${safePath}?${qs}` : safePath;
 }
 
-function forwardHttpRequest(req, res, targetOpts, { bufferedBody = null, onUpstreamError, timeoutMs = 0 } = {}) {
+function forwardHttpRequest(req, res, targetOpts, { bufferedBody = null, onUpstreamError, onProxyError, timeoutMs = 0 } = {}) {
   let finished = false;
   let handledError = false;
+  const methodUpper = String((req && req.method) || 'GET').toUpperCase();
+  const isBodyless =
+    (methodUpper === 'GET' || methodUpper === 'HEAD' || methodUpper === 'OPTIONS') &&
+    !(req && req.headers && (req.headers['content-length'] || req.headers['transfer-encoding']));
   const safeHost = normalizeRemoteIp(targetOpts && targetOpts.hostname);
   const safePort = Number(targetOpts && targetOpts.port);
   const safePath = sanitizeForwardPath(req && req.url);
@@ -420,7 +432,10 @@ function forwardHttpRequest(req, res, targetOpts, { bufferedBody = null, onUpstr
       }
       res.writeHead(upRes.statusCode || 502, sanitizeProxyResponseHeaders(upRes.headers));
       upRes.pipe(res);
-      upRes.on('error', () => {
+      upRes.on('error', (err) => {
+        if (typeof onProxyError === 'function') {
+          try { onProxyError(err, 'upstream-res'); } catch {}
+        }
         if (!res.writableEnded) res.destroy();
       });
     }
@@ -436,10 +451,13 @@ function forwardHttpRequest(req, res, targetOpts, { bufferedBody = null, onUpstr
   upReq.on('error', (err) => {
     if (handledError) return;
     handledError = true;
-    if (bufferedBody === null) req.unpipe(upReq);
+    if (bufferedBody === null && !isBodyless) req.unpipe(upReq);
     if (typeof onUpstreamError === 'function' && !res.headersSent && !finished) {
       onUpstreamError(err);
       return;
+    }
+    if (typeof onProxyError === 'function') {
+      try { onProxyError(err, 'upstream-req'); } catch {}
     }
     if (!res.headersSent) {
       res.writeHead(502, { 'content-type': 'application/json' });
@@ -456,6 +474,9 @@ function forwardHttpRequest(req, res, targetOpts, { bufferedBody = null, onUpstr
 
   if (bufferedBody !== null) {
     upReq.end(bufferedBody);
+  } else if (isBodyless) {
+    if (typeof req.resume === 'function') req.resume();
+    upReq.end();
   } else {
     req.pipe(upReq);
   }
@@ -745,7 +766,10 @@ async function createSmartLoopbackRouter({
   ensureP2pPort = null,
   localPort = 0,
   onFallback,
+  onP2pError,
+  onProxyError,
   upstreamTimeoutMs = 15000,
+  p2pTimeoutMs = 30000,
 } = {}) {
   let p2pPortNum = Number.isInteger(Number(p2pPort)) && Number(p2pPort) > 0 ? Number(p2pPort) : null;
   const p2pAgent = new http.Agent({ keepAlive: true, maxSockets: 32 });
@@ -811,7 +835,7 @@ async function createSmartLoopbackRouter({
       : { transport: 'p2p', host: '127.0.0.1', port: p2pPortNum };
   }
 
-  function forwardViaP2p(req, res, bufferedBody = null) {
+  function forwardViaP2p(req, res, bufferedBody = null, retriedP2p = false) {
     const sendToPort = (port) => {
       if (closed || res.headersSent || res.writableEnded) return;
       forwardHttpRequest(
@@ -824,7 +848,34 @@ async function createSmartLoopbackRouter({
           agent: p2pAgent,
           headers: cloneRequestHeaders(req.headers),
         },
-        { bufferedBody }
+        {
+          bufferedBody,
+          onProxyError,
+          timeoutMs: Number(p2pTimeoutMs) > 0 ? Number(p2pTimeoutMs) : 0,
+          onUpstreamError: (err) => {
+            if (typeof ensureP2pPort === 'function') {
+              p2pPortNum = null;
+            }
+            if (typeof onP2pError === 'function') {
+              try { onP2pError(err); } catch {}
+            }
+            if (
+              !retriedP2p &&
+              bufferedBody !== null &&
+              typeof ensureP2pPort === 'function' &&
+              !closed &&
+              !res.headersSent &&
+              !res.writableEnded
+            ) {
+              forwardViaP2p(req, res, bufferedBody, true);
+              return;
+            }
+            if (!res.headersSent && !res.writableEnded) {
+              res.writeHead(502, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: 'P2P_UPSTREAM_FAILED', detail: err && err.message }));
+            }
+          },
+        }
       );
     };
     if (p2pPortNum) {
@@ -844,12 +895,22 @@ async function createSmartLoopbackRouter({
   const server = http.createServer((req, res) => {
     const activeLan = lanConfig;
     const method = String(req.method || 'GET').toUpperCase();
+    const canRetryIdempotent = IDEMPOTENT_METHODS.has(method);
     if (!activeLan) {
-      forwardViaP2p(req, res, null);
+      if (canRetryIdempotent && typeof ensureP2pPort === 'function') {
+        void readSmallRequestBody(req)
+          .then((bodyBuf) => {
+            if (!res.writableEnded) forwardViaP2p(req, res, bodyBuf, false);
+          })
+          .catch(() => {
+            if (!res.writableEnded) forwardViaP2p(req, res, null, false);
+          });
+      } else {
+        forwardViaP2p(req, res, null, false);
+      }
       return;
     }
 
-    const canRetryIdempotent = IDEMPOTENT_METHODS.has(method);
     const sendViaLan = (bufferedBody) => {
       forwardHttpRequest(
         req,
@@ -863,6 +924,7 @@ async function createSmartLoopbackRouter({
         },
         {
           bufferedBody,
+          onProxyError,
           timeoutMs: upstreamTimeoutMs,
           onUpstreamError: (err) => {
             clearLanDirect(err);

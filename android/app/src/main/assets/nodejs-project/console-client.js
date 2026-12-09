@@ -91,16 +91,9 @@ function probeLocalHealth(localPort, timeoutMs = 20000) {
 function classifyClientAuthLog(line) {
   const text = String(line || '');
   const low = text.toLowerCase();
-  const isFailure = low.includes('authentication failed:') ||
-    text.includes('ถูกปิดกั้น') ||
-    text.includes('ไม่ได้รับอนุญาตบนเซิร์ฟเวอร์') ||
-    text.includes('หมดอายุ') ||
-    text.includes('ปฏิเสธการเชื่อมต่อ') ||
-    low.includes('status_declined') ||
-    low.includes('locked_out');
-  if (!isFailure) return null;
+  if (text.includes('เซิร์ฟเวอร์กำลังยืนยันตัวตนรายการอื่นอยู่')) return null;
 
-  if (text.includes('ถูกปิดกั้นถาวร') || low.includes('p2pgate unlock') || low.includes('locked_out')) {
+  if (text.includes('ถูกปิดกั้นถาวร') || low.includes('p2pgate unlock') || (low.includes('locked_out') && !text.includes('ชั่วคราว'))) {
     return {
       code: 'REVOKED',
       title: 'Access Revoked / Blocked',
@@ -128,6 +121,21 @@ function classifyClientAuthLog(line) {
       message: 'This device approval expired on the server. Renew or re-approve it.'
     };
   }
+
+  const isExplicitCredentialOrPolicyFailure =
+    low.includes('pin/รหัสผ่านไม่ถูกต้อง') ||
+    low.includes('pin อาจถูกเปลี่ยนใหม่') ||
+    text.includes('เซิร์ฟเวอร์ปฏิเสธการเชื่อมต่อ') ||
+    text.includes('ยังไม่ได้ตั้ง connection password') ||
+    text.includes('ยังไม่ได้ตั้งรหัสผ่านสำรอง') ||
+    text.includes('ไม่สามารถยืนยันแบบ two-step') ||
+    low.includes('ประเภทของ pin/รหัสผ่านไม่ตรง') ||
+    text.includes('target นี้ไม่อนุญาต') ||
+    text.includes('เซิร์ฟเวอร์ไม่มี target ชื่อนี้') ||
+    text.includes('การยืนยันฝั่งเซิร์ฟเวอร์ไม่ถูกต้อง') ||
+    low.includes('status_declined');
+  if (!isExplicitCredentialOrPolicyFailure) return null;
+
   return {
     code: 'AUTH_FAILED',
     title: 'Authentication Failed',
@@ -160,6 +168,7 @@ async function createClientConsole(options = {}) {
   let recoveryTimer = null;
   let recovering = false;
   let recoveryAttempts = 0;
+  let lastAutoRecoveryAt = 0;
   let activeShare = null;
   let shareLogs = [];
   const enableLanDirect = options.enableLanDirect !== undefined ? Boolean(options.enableLanDirect) : true;
@@ -418,6 +427,26 @@ async function createClientConsole(options = {}) {
     if (recoveryTimer.unref) recoveryTimer.unref();
   }
 
+  async function triggerAutoRecovery(reason) {
+    if (recovering || authError || state !== 'connected' || !lastSpec || activeTunnels.length === 0) return;
+    const now = Date.now();
+    if (now - lastAutoRecoveryAt < 15_000) return;
+    lastAutoRecoveryAt = now;
+    recovering = true;
+    state = 'recovering';
+    pushLog(`stale tunnel detected (${reason}); auto-reconnecting`);
+    try {
+      await connectFromPair(lastSpec.pair, lastSpec.credential, { keepSpec: true });
+      recoveryAttempts = 0;
+      pushLog('stale tunnel auto-reconnect succeeded');
+    } catch (err) {
+      lastError = `auto-reconnect failed: ${err.message}`;
+      pushLog(lastError);
+    } finally {
+      recovering = false;
+    }
+  }
+
   async function disconnectAll(clearSpec = true, opts = {}) {
     stopPeerShareTimers();
     if (opts.announcePeerShareOff !== false && lastAnnouncedPeerShareActive && activeTunnels.length > 0) {
@@ -532,6 +561,7 @@ async function createClientConsole(options = {}) {
         });
         cfg.target = target.name;
 
+        let tunnelEntry = null;
         pushLog(`starting mux tunnel target=${target.name} -> 127.0.0.1:${target.localPort}`);
         const session = await bridge.client.startClient(cfg, {
           target: target.name,
@@ -543,6 +573,22 @@ async function createClientConsole(options = {}) {
             if (/\b(TARGET |COMPRESS |MUX |TUNNEL )/.test(text) && !/not available|failed|error/i.test(text)) {
               authError = null;
               if (state === 'declined') state = 'connected';
+              if (tunnelEntry) {
+                tunnelEntry.consecutiveDialFailures = 0;
+                if (enableLanDirect && tunnelEntry.transport !== 'lan-direct' && !tunnelEntry.lanRetryTimer && !tunnelEntry.closed) {
+                  tunnelEntry.lanRetryTimer = setTimeout(() => {
+                    tunnelEntry.lanRetryTimer = null;
+                    tryUpgradeTunnelLanDirect(tunnelEntry, false).catch(() => {});
+                  }, 1500);
+                  if (tunnelEntry.lanRetryTimer.unref) tunnelEntry.lanRetryTimer.unref();
+                }
+              }
+            }
+            if (text.includes('tunnel failed after trying slots') && tunnelEntry && !tunnelEntry.closed) {
+              tunnelEntry.consecutiveDialFailures = (tunnelEntry.consecutiveDialFailures || 0) + 1;
+              if (tunnelEntry.consecutiveDialFailures >= 2) {
+                void triggerAutoRecovery(`repeated dial failure on ${target.name}`);
+              }
             }
             const detected = classifyClientAuthLog(text);
             if (detected) {
@@ -556,18 +602,27 @@ async function createClientConsole(options = {}) {
           }
         });
 
-        let tunnelEntry = null;
         let router;
         try {
           router = await createSmartLoopbackRouter({
             p2pPort,
             localPort: target.localPort,
+            onProxyError: (err, stage) => {
+              pushLog(`proxy error on ${target.name} (${stage}): ${(err && (err.code || err.message)) || 'unknown'}`);
+            },
             onFallback: () => {
               if (tunnelEntry) {
                 tunnelEntry.transport = 'p2p';
                 tunnelEntry.lanHost = null;
               }
               pushLog(`LAN Direct dropped on ${target.name}; fell back to P2P`);
+              if (tunnelEntry && enableLanDirect && !tunnelEntry.closed && !tunnelEntry.lanRetryTimer) {
+                tunnelEntry.lanRetryTimer = setTimeout(() => {
+                  tunnelEntry.lanRetryTimer = null;
+                  tryUpgradeTunnelLanDirect(tunnelEntry, false).catch(() => {});
+                }, 10_000);
+                if (tunnelEntry.lanRetryTimer.unref) tunnelEntry.lanRetryTimer.unref();
+              }
             }
           });
         } catch (routerErr) {
@@ -587,7 +642,8 @@ async function createClientConsole(options = {}) {
           url: `http://127.0.0.1:${target.localPort}`,
           session,
           everMuxActive: false,
-          probingDrop: false
+          probingDrop: false,
+          consecutiveDialFailures: 0
         };
         started.push(tunnelEntry);
       }

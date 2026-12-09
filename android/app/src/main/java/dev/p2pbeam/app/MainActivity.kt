@@ -1,6 +1,7 @@
 package dev.p2pbeam.app
 
 import android.Manifest
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -142,9 +143,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private lateinit var btnCancelTransfer: TextView
     private lateinit var sessionStatusText: TextView
 
-    private var queueDialog: AlertDialog? = null
+    private var queueDialog: Dialog? = null
     private var queueListLayout: LinearLayout? = null
     private var queueDialogSummary: TextView? = null
+    private var queueClearDoneBtn: TextView? = null
+    private var queueCancelAllBtn: TextView? = null
     private var wasTransferring: Boolean = false
     @Volatile
     private var isUiActive: Boolean = false
@@ -338,6 +341,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DebugLogManager.installCrashHandler(applicationContext)
+        DebugLogManager.log(applicationContext, "lifecycle", "onCreate")
 
         @Suppress("DEPRECATION")
         window.apply {
@@ -1925,6 +1930,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     override fun onStart() {
         super.onStart()
+        DebugLogManager.log(
+            applicationContext,
+            "lifecycle",
+            "onStart connected=$isConnectedSession lan=$isLanDirectSession share=$isSharingActive",
+        )
         isUiActive = true
         if (suppressNextAppLock) {
             suppressNextAppLock = false
@@ -1999,6 +2009,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     override fun onStop() {
+        DebugLogManager.log(
+            applicationContext,
+            "lifecycle",
+            "onStop connected=$isConnectedSession lan=$isLanDirectSession share=$isSharingActive",
+        )
         isUiActive = false
         if (!isChangingConfigurations) {
             shareQrRevealed = false
@@ -2037,6 +2052,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         queueDialog = null
         queueListLayout = null
         queueDialogSummary = null
+        queueClearDoneBtn = null
+        queueCancelAllBtn = null
         super.onDestroy()
     }
 
@@ -2162,54 +2179,129 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     private fun showTransferQueueDialog() {
-        val wrapper = LinearLayout(this).apply {
+        val d = { v: Int -> FileViewUi.dp(this, v) }
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#090D16"))
-            setPadding(24, 18, 24, 8)
+            setPadding(d(18), d(18), d(18), d(16))
         }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "Transfer Queue"
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#F8FAFC"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            },
+        )
+        var dlg: Dialog? = null
+        header.addView(
+            FileViewUi.pillButton(
+                context = this,
+                text = "✕",
+                bgHex = "#1E293B",
+                textColorHex = "#94A3B8",
+                textSizeSp = 13f,
+                padHDp = 10,
+                padVDp = 5,
+                radiusDp = 999,
+                bold = true,
+            ) { dlg?.dismiss() },
+        )
+        root.addView(header)
+
         val summaryTv = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B9DC3"))
-            setPadding(4, 0, 4, 12)
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, d(6), 0, d(10))
         }
-        val scroll = ScrollView(this).apply {
+        root.addView(summaryTv)
+
+        val maxScrollPx = (resources.displayMetrics.heightPixels * 0.52f).toInt().coerceAtLeast(d(220))
+        val scroll = FileViewUi.boundedScrollView(this, maxScrollPx).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
         val listLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         scroll.addView(listLayout)
-        wrapper.addView(summaryTv)
-        wrapper.addView(scroll)
+        root.addView(scroll)
 
-        queueDialogSummary = summaryTv
-        queueListLayout = listLayout
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = d(14) }
+        }
+        val clearBtn = FileViewUi.pillButton(
+            context = this,
+            text = "Clear Done",
+            bgHex = "#1E293B",
+            textColorHex = "#CBD5E1",
+            textSizeSp = 12.5f,
+            padHDp = 12,
+            padVDp = 9,
+            radiusDp = 10,
+            bold = true,
+        ) { TransferManager.clearFinished(applicationContext) }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(8) }
+        }
+        val cancelBtn = FileViewUi.pillButton(
+            context = this,
+            text = "Cancel All",
+            bgHex = "#450A0A",
+            textColorHex = "#FCA5A5",
+            textSizeSp = 12.5f,
+            padHDp = 12,
+            padVDp = 9,
+            radiusDp = 10,
+            bold = true,
+        ) { TransferManager.cancelAll(applicationContext) }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(8) }
+        }
+        val closeBtn = FileViewUi.pillButton(
+            context = this,
+            text = "Close",
+            bgHex = "#2563EB",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12.5f,
+            padHDp = 16,
+            padVDp = 9,
+            radiusDp = 10,
+            bold = true,
+        ) { dlg?.dismiss() }
+        btnRow.addView(clearBtn)
+        btnRow.addView(cancelBtn)
+        btnRow.addView(closeBtn)
+        root.addView(btnRow)
 
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("Transfer Queue")
-            .setView(wrapper)
-            .setPositiveButton("Close", null)
-            .setNeutralButton("Clear Done", null)
-            .setNegativeButton("Cancel All", null)
-            .setOnDismissListener {
+        dlg = FileViewUi.createDarkCardDialog(this, root).apply {
+            setOnDismissListener {
                 queueDialog = null
                 queueListLayout = null
                 queueDialogSummary = null
+                queueClearDoneBtn = null
+                queueCancelAllBtn = null
             }
-            .create()
-
-        dlg.setOnShowListener {
-            dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
-                TransferManager.clearFinished(applicationContext)
-            }
-            dlg.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
-                TransferManager.cancelAll(applicationContext)
-            }
-            updateQueueDialogContent(TransferManager.getJobsSnapshot())
         }
+        queueDialogSummary = summaryTv
+        queueListLayout = listLayout
+        queueClearDoneBtn = clearBtn
+        queueCancelAllBtn = cancelBtn
         queueDialog = dlg
         updateQueueDialogContent(TransferManager.getJobsSnapshot())
         dlg.show()
@@ -2225,8 +2317,16 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         val failCount = jobs.count { it.state == TransferState.FAILED || it.state == TransferState.CANCELLED }
         summaryTv.text = "Running: $runningCount • Queued: $queuedCount • Done: $doneCount • Stopped: $failCount"
 
-        queueDialog?.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = jobs.any { it.isTerminal() }
-        queueDialog?.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = (runningCount + queuedCount) > 0
+        val canClear = jobs.any { it.isTerminal() }
+        val canCancel = (runningCount + queuedCount) > 0
+        queueClearDoneBtn?.let {
+            it.isEnabled = canClear
+            it.alpha = if (canClear) 1f else 0.4f
+        }
+        queueCancelAllBtn?.let {
+            it.isEnabled = canCancel
+            it.alpha = if (canCancel) 1f else 0.4f
+        }
 
         listLayout.removeAllViews()
         if (jobs.isEmpty()) {
@@ -3114,40 +3214,28 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     private fun showPasteCodeDialog() {
-        val d = { v: Int -> FileViewUi.dp(this, v) }
-        val input = EditText(this).apply {
-            hint = "B2.xxxxx or BEAM1.xxxxx"
-            setTextColor(Color.parseColor("#F1F5F9"))
-            setHintTextColor(Color.parseColor("#64748B"))
-            setBackgroundColor(Color.parseColor("#0F172A"))
-            setPadding(d(12), d(12), d(12), d(12))
-            minLines = 2
-            maxLines = 4
-        }
-        try {
+        val prefill = try {
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
             if (clipText.startsWith("B2.") || clipText.startsWith("BEAM1.") || clipText.startsWith("p2pbeam://")) {
-                input.setText(clipText)
-                input.setSelection(clipText.length)
+                clipText
+            } else {
+                ""
             }
         } catch (_: Exception) {
+            ""
         }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(d(18), d(10), d(18), d(6))
-            addView(input)
+        FileViewUi.showTextInputDialog(
+            context = this,
+            title = "Paste Pairing Code",
+            subtitle = "Paste a pairing code from p2pbeam Desktop or Phone Share.",
+            initial = prefill,
+            hint = "B2.xxxxx or BEAM1.xxxxx",
+            positiveLabel = "Preview & Connect",
+            multiline = true,
+        ) { raw ->
+            if (raw.isNotBlank()) previewPairing(raw)
         }
-        AlertDialog.Builder(this)
-            .setTitle("Paste Pairing Code")
-            .setMessage("Paste a pairing code from p2pbeam Desktop or Phone Share.")
-            .setView(box)
-            .setPositiveButton("Preview & Connect") { _, _ ->
-                val raw = input.text.toString().trim()
-                if (raw.isNotBlank()) previewPairing(raw)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun showSettingsBottomSheet() {
@@ -3208,6 +3296,18 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     "Setup needed — tap to allow uninterrupted background Air-Drive"
                 },
                 onClick = { BackgroundSetupUi.showBackgroundSetupSheet(this) { suppressNextAppLock = true } },
+            ),
+            SheetAction(
+                icon = "🐞",
+                title = "Debug Logging",
+                subtitle = buildString {
+                    append(if (DebugLogManager.isEnabled(applicationContext)) "ON" else "OFF")
+                    append(" · ")
+                    append(FilePreviewUi.formatBytes(DebugLogManager.getTotalLogBytes(applicationContext)))
+                    if (DebugLogManager.hasCrashLog(applicationContext)) append(" · ⚠️ Crash recorded")
+                },
+                isSelected = DebugLogManager.isEnabled(applicationContext),
+                onClick = { showDebugLoggingSheet() },
             ),
             SheetAction(
                 icon = "🧹",
@@ -3614,6 +3714,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 tArr.optJSONObject(0)?.optString("transport") == "lan-direct"
             if (isLan != isLanDirectSession) {
                 isLanDirectSession = isLan
+                DebugLogManager.log(
+                    applicationContext,
+                    "network",
+                    "transport changed -> ${if (isLan) "lan-direct" else "p2p"}",
+                )
                 runOnUiThread {
                     if (isConnectedSession && currentAuthError == null) {
                         updateAccessBadge(currentAccessMode)
@@ -3635,6 +3740,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         val title = ae.optString("title", "Access Declined")
         val message = ae.optString("message", "Server rejected this device.")
         val code = ae.optString("code", "REVOKED")
+        DebugLogManager.log(applicationContext, "auth", "auth declined code=$code title=$title")
 
         if (activeTab != FileTab.REMOTE) {
             activeTab = FileTab.REMOTE
@@ -3647,6 +3753,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             "NOT_APPROVED" -> "Not Approved"
             "EXPIRED" -> "Expired"
             "LOCKED_TEMP" -> "Locked"
+            "AUTH_FAILED" -> "Auth Failed"
             else -> "Revoked"
         }
         accessBadge.background = pillBg("#991B1B")
@@ -4372,58 +4479,49 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     private fun showLocalNewFolderDialog() {
         val loc = currentLocalLocation ?: return
-        val input = EditText(this).apply {
-            hint = "Folder name"
-            setSingleLine(true)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("New Local Folder")
-            .setView(input)
-            .setPositiveButton("Create") { _, _ ->
-                val name = input.text.toString().trim()
-                if (name.isEmpty()) return@setPositiveButton
-                thread {
-                    val res = LocalStorageManager.createFolder(applicationContext, loc, name)
-                    runOnUiThread {
-                        res.onSuccess { created ->
-                            Toast.makeText(this, "Created $created", Toast.LENGTH_SHORT).show()
-                            loadLocalList()
-                        }.onFailure { err ->
-                            Toast.makeText(this, "Failed: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
+        FileViewUi.showTextInputDialog(
+            context = this,
+            title = "New Local Folder",
+            hint = "Folder name",
+            positiveLabel = "Create",
+        ) { name ->
+            if (name.isEmpty()) return@showTextInputDialog
+            thread {
+                val res = LocalStorageManager.createFolder(applicationContext, loc, name)
+                runOnUiThread {
+                    res.onSuccess { created ->
+                        Toast.makeText(this, "Created $created", Toast.LENGTH_SHORT).show()
+                        loadLocalList()
+                    }.onFailure { err ->
+                        Toast.makeText(this, "Failed: ${err.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun showLocalRenameDialog(entry: LocalEntry) {
-        val input = EditText(this).apply {
-            setText(entry.name)
-            setSingleLine(true)
-            setSelection(0, entry.name.length)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Rename")
-            .setView(input)
-            .setPositiveButton("Rename") { _, _ ->
-                val newName = input.text.toString().trim()
-                if (newName.isEmpty() || newName == entry.name) return@setPositiveButton
-                thread {
-                    val res = LocalStorageManager.renameEntry(applicationContext, entry, newName)
-                    runOnUiThread {
-                        res.onSuccess {
-                            Toast.makeText(this, "Renamed to $newName", Toast.LENGTH_SHORT).show()
-                            loadLocalList()
-                        }.onFailure { err ->
-                            Toast.makeText(this, "Failed: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
+        FileViewUi.showTextInputDialog(
+            context = this,
+            title = "Rename",
+            initial = entry.name,
+            hint = "New name",
+            positiveLabel = "Rename",
+            selectAll = true,
+        ) { newName ->
+            if (newName.isEmpty() || newName == entry.name) return@showTextInputDialog
+            thread {
+                val res = LocalStorageManager.renameEntry(applicationContext, entry, newName)
+                runOnUiThread {
+                    res.onSuccess {
+                        Toast.makeText(this, "Renamed to $newName", Toast.LENGTH_SHORT).show()
+                        loadLocalList()
+                    }.onFailure { err ->
+                        Toast.makeText(this, "Failed: ${err.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun confirmLocalDeleteEntry(entry: LocalEntry) {
@@ -5372,85 +5470,76 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     private fun showNewFolderDialog() {
-        val input = EditText(this).apply {
-            hint = "Folder name"
-            setSingleLine(true)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("New Folder")
-            .setMessage("Create inside /${currentRemotePath}")
-            .setView(input)
-            .setPositiveButton("Create") { _, _ ->
-                val name = input.text.toString().trim()
-                if (name.isBlank()) return@setPositiveButton
-                val target = joinRel(currentRemotePath, name)
-                sessionStatusText.text = "Creating folder..."
-                thread {
-                    try {
-                        val (code, json) = fileSharePostJson("/api/mkdir", JSONObject().put("path", target))
-                        runOnUiThread {
-                            if (code == 200 && json.optBoolean("ok")) {
-                                Toast.makeText(this, "Created $name", Toast.LENGTH_SHORT).show()
-                                loadRemoteList(currentRemotePath)
-                            } else {
-                                val err = json.optString("error", "HTTP $code")
-                                sessionStatusText.text = "Create failed: $err"
-                                Toast.makeText(this, "Failed: $err", Toast.LENGTH_LONG).show()
-                            }
+        FileViewUi.showTextInputDialog(
+            context = this,
+            title = "New Folder",
+            subtitle = "Create inside /${currentRemotePath}",
+            hint = "Folder name",
+            positiveLabel = "Create",
+        ) { name ->
+            if (name.isBlank()) return@showTextInputDialog
+            val target = joinRel(currentRemotePath, name)
+            sessionStatusText.text = "Creating folder..."
+            thread {
+                try {
+                    val (code, json) = fileSharePostJson("/api/mkdir", JSONObject().put("path", target))
+                    runOnUiThread {
+                        if (code == 200 && json.optBoolean("ok")) {
+                            Toast.makeText(this, "Created $name", Toast.LENGTH_SHORT).show()
+                            loadRemoteList(currentRemotePath)
+                        } else {
+                            val err = json.optString("error", "HTTP $code")
+                            sessionStatusText.text = "Create failed: $err"
+                            Toast.makeText(this, "Failed: $err", Toast.LENGTH_LONG).show()
                         }
-                    } catch (e: Exception) {
-                        runOnUiThread {
-                            sessionStatusText.text = "Create error: ${e.message}"
-                            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        sessionStatusText.text = "Create error: ${e.message}"
+                        Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun showRenameDialog(entry: RemoteEntry) {
-        val input = EditText(this).apply {
-            setText(entry.name)
-            setSingleLine(true)
-            setSelection(entry.name.length)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Rename")
-            .setView(input)
-            .setPositiveButton("Rename") { _, _ ->
-                val newName = input.text.toString().trim()
-                if (newName.isBlank() || newName == entry.name) return@setPositiveButton
-                val fromRel = joinRel(currentRemotePath, entry.name)
-                val toRel = joinRel(currentRemotePath, newName)
-                sessionStatusText.text = "Renaming..."
-                thread {
-                    try {
-                        val (code, json) = fileSharePostJson(
-                            "/api/rename",
-                            JSONObject().put("from", fromRel).put("to", toRel)
-                        )
-                        runOnUiThread {
-                            if (code == 200 && json.optBoolean("ok")) {
-                                Toast.makeText(this, "Renamed to $newName", Toast.LENGTH_SHORT).show()
-                                loadRemoteList(currentRemotePath)
-                            } else {
-                                val err = json.optString("error", "HTTP $code")
-                                sessionStatusText.text = "Rename failed: $err"
-                                Toast.makeText(this, "Rename failed: $err", Toast.LENGTH_LONG).show()
-                            }
+        FileViewUi.showTextInputDialog(
+            context = this,
+            title = "Rename",
+            initial = entry.name,
+            hint = "New name",
+            positiveLabel = "Rename",
+            selectAll = true,
+        ) { newName ->
+            if (newName.isBlank() || newName == entry.name) return@showTextInputDialog
+            val fromRel = joinRel(currentRemotePath, entry.name)
+            val toRel = joinRel(currentRemotePath, newName)
+            sessionStatusText.text = "Renaming..."
+            thread {
+                try {
+                    val (code, json) = fileSharePostJson(
+                        "/api/rename",
+                        JSONObject().put("from", fromRel).put("to", toRel)
+                    )
+                    runOnUiThread {
+                        if (code == 200 && json.optBoolean("ok")) {
+                            Toast.makeText(this, "Renamed to $newName", Toast.LENGTH_SHORT).show()
+                            loadRemoteList(currentRemotePath)
+                        } else {
+                            val err = json.optString("error", "HTTP $code")
+                            sessionStatusText.text = "Rename failed: $err"
+                            Toast.makeText(this, "Rename failed: $err", Toast.LENGTH_LONG).show()
                         }
-                    } catch (e: Exception) {
-                        runOnUiThread {
-                            sessionStatusText.text = "Rename error: ${e.message}"
-                            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        sessionStatusText.text = "Rename error: ${e.message}"
+                        Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun confirmDeleteEntry(entry: RemoteEntry) {
@@ -6018,44 +6107,39 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         onPickedOverride: ((File) -> Unit)? = null,
         initialPath: String? = null,
     ) {
-        val input = EditText(this).apply {
-            setText(initialPath ?: selectedShareDir)
-            setSingleLine(true)
-            setTextColor(Color.parseColor("#E8EEFC"))
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Share Folder Path")
-            .setView(input)
-            .setPositiveButton("Select") { _, _ ->
-                val path = input.text.toString().trim()
-                val f = File(path)
-                if (path.isNotBlank() && f.isDirectory) {
-                    if (onPickedOverride != null) {
-                        onPickedOverride(f)
-                        return@setPositiveButton
-                    }
-                    val commitCustom = {
-                        selectedShareDir = f.absolutePath
-                        getSharedPreferences("p2pbeam", MODE_PRIVATE).edit().putString("share_dir", selectedShareDir).apply()
-                        updateShareCardUi()
-                        if (isSharingActive) {
-                            updateActivePhoneShare(selectedShareDir, selectedShareMode, openQrDialog = false)
-                        }
-                    }
-                    if (isSharingActive && f.absolutePath != activeShareDir) {
-                        requireShareAuth(
-                            title = "Change Shared Folder",
-                            subtitle = "Verify identity to share ${formatShareShortLabel(f.absolutePath)}",
-                        ) { commitCustom() }
-                    } else {
-                        commitCustom()
-                    }
-                } else {
-                    Toast.makeText(this, "Folder not found: $path", Toast.LENGTH_LONG).show()
+        FileViewUi.showTextInputDialog(
+            context = this,
+            title = "Share Folder Path",
+            initial = initialPath ?: selectedShareDir,
+            hint = "/storage/emulated/0/...",
+            positiveLabel = "Select",
+        ) { path ->
+            val f = File(path)
+            if (path.isNotBlank() && f.isDirectory) {
+                if (onPickedOverride != null) {
+                    onPickedOverride(f)
+                    return@showTextInputDialog
                 }
+                val commitCustom = {
+                    selectedShareDir = f.absolutePath
+                    getSharedPreferences("p2pbeam", MODE_PRIVATE).edit().putString("share_dir", selectedShareDir).apply()
+                    updateShareCardUi()
+                    if (isSharingActive) {
+                        updateActivePhoneShare(selectedShareDir, selectedShareMode, openQrDialog = false)
+                    }
+                }
+                if (isSharingActive && f.absolutePath != activeShareDir) {
+                    requireShareAuth(
+                        title = "Change Shared Folder",
+                        subtitle = "Verify identity to share ${formatShareShortLabel(f.absolutePath)}",
+                    ) { commitCustom() }
+                } else {
+                    commitCustom()
+                }
+            } else {
+                Toast.makeText(this, "Folder not found: $path", Toast.LENGTH_LONG).show()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun showShareCurrentLocalFolderSheet() {
@@ -6735,6 +6819,134 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         }
     }
 
+    private fun fetchNodeClientLogs(): JSONObject? {
+        return try {
+            refreshRuntimeToken()
+            var (code, json) = apiCall("GET", "/api/logs")
+            if (code == 401) {
+                refreshRuntimeToken()
+                val retry = apiCall("GET", "/api/logs")
+                code = retry.first
+                json = retry.second
+            }
+            if (code in 200..299) json else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildCurrentDebugReportAsync(onReady: (String) -> Unit) {
+        val dest = LocalStorageManager.getActiveDestination(applicationContext)
+        val summary = buildString {
+            appendLine("Session   : connected=$isConnectedSession host=$connectedHost lanDirect=$isLanDirectSession access=$currentAccessMode")
+            appendLine("Share     : active=$isSharingActive")
+            append("Download  : ${dest.displayPath} (${LocalStorageManager.getBackendBadge(dest.backend)})")
+        }
+        Toast.makeText(this, "Collecting debug logs...", Toast.LENGTH_SHORT).show()
+        thread {
+            val nodeLogs = fetchNodeClientLogs()
+            val report = DebugLogManager.buildDebugReport(applicationContext, nodeLogs, summary)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    onReady(report)
+                }
+            }
+        }
+    }
+
+    private fun showDebugLoggingSheet() {
+        val enabled = DebugLogManager.isEnabled(applicationContext)
+        val sizeStr = FilePreviewUi.formatBytes(DebugLogManager.getTotalLogBytes(applicationContext))
+        val crashNote = if (DebugLogManager.hasCrashLog(applicationContext)) " · Crash log captured!" else ""
+        FileViewUi.showActionBottomSheet(
+            context = this,
+            icon = "🐞",
+            title = "Debug Logging",
+            subtitle = "Status: ${if (enabled) "ON" else "OFF"} · $sizeStr$crashNote",
+            actions = listOf(
+                SheetAction(
+                    icon = if (enabled) "✅" else "⚪",
+                    title = if (enabled) "Debug Mode: ON (Tap to turn OFF)" else "Debug Mode: OFF (Tap to turn ON)",
+                    subtitle = if (enabled) {
+                        "Recording network, transfer, player & lifecycle logs"
+                    } else {
+                        "Turn ON to record detailed events for troubleshooting"
+                    },
+                    isSelected = enabled,
+                    onClick = {
+                        val next = !enabled
+                        DebugLogManager.setEnabled(applicationContext, next)
+                        Toast.makeText(
+                            this,
+                            if (next) "Debug Logging enabled" else "Debug Logging disabled",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        showDebugLoggingSheet()
+                    },
+                ),
+                SheetAction(
+                    icon = "📤",
+                    title = "Share Debug Log (.log)",
+                    subtitle = "Export sanitized log bundle via Share Sheet",
+                    accentHex = "#0C2340",
+                    strokeHex = "#2563EB",
+                    onClick = {
+                        buildCurrentDebugReportAsync { report ->
+                            DebugLogManager.shareDebugReport(this, report) { suppressNextAppLock = true }
+                        }
+                    },
+                ),
+                SheetAction(
+                    icon = "👁️",
+                    title = "View Debug Log",
+                    subtitle = "Inspect full report, crash trace & Node logs",
+                    onClick = {
+                        buildCurrentDebugReportAsync { report ->
+                            DebugLogManager.showDebugLogViewerDialog(this, report) { suppressNextAppLock = true }
+                        }
+                    },
+                ),
+                SheetAction(
+                    icon = "💾",
+                    title = "Save .log to Download Folder",
+                    subtitle = "Write p2pbeam-debug-*.log for PC / Explorer access",
+                    onClick = {
+                        buildCurrentDebugReportAsync { report ->
+                            thread {
+                                val res = DebugLogManager.exportDebugReportToDownloads(this, report)
+                                runOnUiThread {
+                                    if (!isFinishing && !isDestroyed) {
+                                        res.onSuccess { label ->
+                                            Toast.makeText(this, "Saved: $label", Toast.LENGTH_LONG).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(this, "Save failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ),
+                SheetAction(
+                    icon = "🗑️",
+                    title = "Clear All Logs",
+                    subtitle = "Delete stored debug, crash & diagnostic logs ($sizeStr)",
+                    accentHex = "#2A1215",
+                    strokeHex = "#7F1D1D",
+                    titleColorHex = "#FCA5A5",
+                    onClick = {
+                        val freed = DebugLogManager.clearLogs(applicationContext)
+                        Toast.makeText(
+                            this,
+                            "Cleared ${FilePreviewUi.formatBytes(freed)} of logs",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                ),
+            ),
+        )
+    }
+
     private fun showTransferLogs() {
         sessionStatusText.text = "Loading logs..."
         thread {
@@ -6791,16 +7003,141 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             }
             runOnUiThread {
                 sessionStatusText.text = "Ready"
-                AlertDialog.Builder(this)
-                    .setTitle("Transfer & Diagnostic Logs")
-                    .setMessage(fullText)
-                    .setNeutralButton("Copy Logs") { _, _ ->
+                val d = { v: Int -> FileViewUi.dp(this, v) }
+                val root = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(d(18), d(18), d(18), d(16))
+                }
+                var dlg: Dialog? = null
+                val header = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                header.addView(
+                    TextView(this).apply {
+                        text = "Transfer & Diagnostic Logs"
+                        textSize = 17f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#F8FAFC"))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    },
+                )
+                header.addView(
+                    FileViewUi.pillButton(
+                        context = this,
+                        text = "✕",
+                        bgHex = "#1E293B",
+                        textColorHex = "#94A3B8",
+                        textSizeSp = 13f,
+                        padHDp = 10,
+                        padVDp = 5,
+                        radiusDp = 999,
+                        bold = true,
+                    ) { dlg?.dismiss() },
+                )
+                root.addView(header)
+
+                val codeBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = GradientDrawable().apply {
+                        cornerRadius = d(12).toFloat()
+                        setColor(Color.parseColor("#090E1A"))
+                        setStroke(d(1), Color.parseColor("#1E293B"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = d(12) }
+                }
+                val maxScrollPx = (resources.displayMetrics.heightPixels * 0.54f).toInt().coerceAtLeast(d(220))
+                val scroll = FileViewUi.boundedScrollView(this, maxScrollPx).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+                val logTv = TextView(this).apply {
+                    text = fullText
+                    textSize = 11.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(Color.parseColor("#CBD5E1"))
+                    setTextIsSelectable(true)
+                    setPadding(d(12), d(12), d(12), d(12))
+                }
+                scroll.addView(logTv)
+                codeBox.addView(scroll)
+                root.addView(codeBox)
+
+                val btnRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = d(14) }
+                }
+                btnRow.addView(
+                    FileViewUi.pillButton(
+                        context = this,
+                        text = "📋 Copy",
+                        bgHex = "#1E293B",
+                        textColorHex = "#CBD5E1",
+                        textSizeSp = 12.5f,
+                        padHDp = 12,
+                        padVDp = 9,
+                        radiusDp = 10,
+                        bold = true,
+                    ) {
                         val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("p2pbeam logs", fullText))
                         Toast.makeText(this, "Logs copied", Toast.LENGTH_SHORT).show()
-                    }
-                    .setPositiveButton("Close", null)
-                    .show()
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginEnd = d(8) }
+                    },
+                )
+                btnRow.addView(
+                    FileViewUi.pillButton(
+                        context = this,
+                        text = "📤 Share .log",
+                        bgHex = "#2563EB",
+                        textColorHex = "#FFFFFF",
+                        textSizeSp = 12.5f,
+                        padHDp = 14,
+                        padVDp = 9,
+                        radiusDp = 10,
+                        bold = true,
+                    ) {
+                        dlg?.dismiss()
+                        buildCurrentDebugReportAsync { report ->
+                            DebugLogManager.shareDebugReport(this, report) { suppressNextAppLock = true }
+                        }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginEnd = d(8) }
+                    },
+                )
+                btnRow.addView(
+                    FileViewUi.pillButton(
+                        context = this,
+                        text = "Close",
+                        bgHex = "#1E293B",
+                        textColorHex = "#CBD5E1",
+                        textSizeSp = 12.5f,
+                        padHDp = 14,
+                        padVDp = 9,
+                        radiusDp = 10,
+                        bold = true,
+                    ) { dlg?.dismiss() },
+                )
+                root.addView(btnRow)
+
+                dlg = FileViewUi.createDarkCardDialog(this, root)
+                dlg.show()
             }
         }
     }

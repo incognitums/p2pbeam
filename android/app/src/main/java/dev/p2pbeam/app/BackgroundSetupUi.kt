@@ -1,7 +1,7 @@
 package dev.p2pbeam.app
 
 import android.app.Activity
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context

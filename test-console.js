@@ -341,6 +341,17 @@ async function main() {
         classifyClientAuthLog('authentication failed: คีย์ของเครื่องนี้ไม่ได้รับอนุญาตบนเซิร์ฟเวอร์')?.code === 'NOT_APPROVED' &&
         classifyClientAuthLog('authentication failed: สิทธิ์ของคีย์นี้หมดอายุแล้ว')?.code === 'EXPIRED' &&
         classifyClientAuthLog('authentication failed: เซิร์ฟเวอร์ปฏิเสธการเชื่อมต่อ')?.code === 'AUTH_FAILED' &&
+        classifyClientAuthLog('authentication failed: PIN/รหัสผ่านไม่ถูกต้อง หรือเซิร์ฟเวอร์ยังไม่ได้ตั้งรหัสผ่านสำรอง')?.code === 'AUTH_FAILED' &&
+        classifyClientAuthLog('authentication failed: PIN อาจถูกเปลี่ยนใหม่แล้ว กรุณาดู Session PIN ล่าสุดบนหน้าจอ Server') ?.code === 'AUTH_FAILED' &&
+        classifyClientAuthLog('authentication failed: เซิร์ฟเวอร์กำลังยืนยันตัวตนรายการอื่นอยู่ กรุณาลองใหม่') === null &&
+        classifyClientAuthLog('authentication failed: การเชื่อมต่อขาดระหว่างรอการยืนยันตัวตน (ลองใหม่ได้)') === null &&
+        classifyClientAuthLog('authentication failed: ไม่ได้รับสถานะจากเซิร์ฟเวอร์') === null &&
+        classifyClientAuthLog('authentication failed: ไม่ได้รับข้อความท้าทายจากเซิร์ฟเวอร์') === null &&
+        classifyClientAuthLog('authentication failed: ไม่ได้รับผลการยืนยันตัวตนจากเซิร์ฟเวอร์') === null &&
+        classifyClientAuthLog('authentication failed: ไม่สามารถส่งข้อมูลยืนยันตัวตนได้') === null &&
+        classifyClientAuthLog('authentication failed: สถานะจากเซิร์ฟเวอร์ไม่ถูกต้อง') === null &&
+        classifyClientAuthLog('stream closed') === null &&
+        classifyClientAuthLog('server busy (slot=123); retrying') === null &&
         classifyClientAuthLog('TARGET files -> 127.0.0.1:18894') === null);
 
       const prev = await requestJson(cliUi.port, '/api/preview', {
@@ -1437,6 +1448,34 @@ async function main() {
       await cliSmart.close();
       await srvPcHost.close();
       await backupP2pFs.close();
+    }
+
+    // 11d. SmartLoopbackRouter without ensureP2pPort preserves p2pPort across single upstream error
+    let upstreamHitCount = 0;
+    const flakyP2pUpstream = httpMod.createServer((req, res) => {
+      upstreamHitCount += 1;
+      if (upstreamHitCount === 1) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, attempt: upstreamHitCount }));
+    });
+    await new Promise((r) => flakyP2pUpstream.listen(0, '127.0.0.1', r));
+    const staticRouter = await lanDirect.createSmartLoopbackRouter({
+      p2pPort: flakyP2pUpstream.address().port,
+      localPort: 0
+    });
+    try {
+      const firstFail = await requestJson(staticRouter.localPort, '/health');
+      const secondOk = await requestJson(staticRouter.localPort, '/health');
+      check('SmartLoopbackRouter without ensureP2pPort keeps p2pPort after upstream error',
+        firstFail.status === 502 &&
+        staticRouter.p2pPort === flakyP2pUpstream.address().port &&
+        secondOk.status === 200 && secondOk.json && secondOk.json.ok === true);
+    } finally {
+      await staticRouter.close();
+      await new Promise((r) => flakyP2pUpstream.close(r));
     }
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}

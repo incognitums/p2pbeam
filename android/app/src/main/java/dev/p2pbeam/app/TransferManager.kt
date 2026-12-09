@@ -415,6 +415,7 @@ object TransferManager {
     }
 
     fun appendClientLog(context: Context, msg: String) {
+        DebugLogManager.log(context, "transfer", msg)
         try {
             val dir = File(context.applicationContext.filesDir, ".p2pbeam").apply { mkdirs() }
             val f = File(dir, "p2pbeam.log")
@@ -563,6 +564,11 @@ object TransferManager {
         val isApk = safeName.endsWith(".apk", ignoreCase = true)
         val isZip = urlStr.contains("/api/download-zip")
 
+        var effectiveUrl = if (!isZip && safeName.any { it.code > 0x7E }) {
+            buildDavFallbackUrl(urlStr) ?: urlStr
+        } else {
+            urlStr
+        }
         val digest = MessageDigest.getInstance("SHA-256")
         val target = LocalStorageManager.openDownloadTarget(appContext, safeName, isApk)
         val finalName = target.finalName
@@ -581,11 +587,23 @@ object TransferManager {
                     var zipErr: Exception? = null
                     for (attempt in 0 until 4) {
                         if (item.cancelled.get()) throw CancelledTransferException()
+                        var conn: HttpURLConnection? = null
                         try {
-                            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                            conn = (URL(effectiveUrl).openConnection() as HttpURLConnection).apply {
                                 connectTimeout = 5000
                                 readTimeout = 30000
                                 setRequestProperty("Connection", "close")
+                            }
+                            val code = conn.responseCode
+                            if (code !in 200..299) {
+                                val errDetail = readHttpErrorDetail(conn)
+                                if (code == 400 && errDetail.contains("content-disposition", ignoreCase = true)) {
+                                    throw NonRetryableHttpException("Server cannot zip non-ASCII folder name (update p2pbeam server)")
+                                }
+                                if (code == 403 || code == 404) {
+                                    throw NonRetryableHttpException(if (errDetail.isNotBlank()) "HTTP $code: $errDetail" else "HTTP $code")
+                                }
+                                throw java.io.IOException(if (errDetail.isNotBlank()) "HTTP $code: $errDetail" else "HTTP $code")
                             }
                             totalBytes = conn.contentLengthLong
                             conn.inputStream.use { input ->
@@ -615,10 +633,13 @@ object TransferManager {
                         } catch (e: NonRetryableHttpException) {
                             throw e
                         } catch (e: Exception) {
+                            DebugLogManager.log(appContext, "transfer", "zip retry ${item.snapshot.fileName} attempt=${attempt + 1}: ${e.javaClass.simpleName}: ${e.message}")
                             checkLocalClientAuthError(appContext)?.let { throw NonRetryableHttpException(it) }
                             zipErr = e
                             if (downloaded > 0 || item.cancelled.get()) break
                             sleepCancellable(500L * (attempt + 1), item.cancelled)
+                        } finally {
+                            try { conn?.disconnect() } catch (_: Exception) {}
                         }
                     }
                     if (zipErr != null) throw zipErr
@@ -626,12 +647,35 @@ object TransferManager {
                     var probeErr: Exception? = null
                     for (attempt in 0 until 6) {
                         if (item.cancelled.get()) throw CancelledTransferException()
+                        var probeConn: HttpURLConnection? = null
+                        val routeTag = if (effectiveUrl.contains("/dav/")) "/dav/" else "/api/download"
                         try {
-                            val probeConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                            probeConn = (URL(effectiveUrl).openConnection() as HttpURLConnection).apply {
                                 connectTimeout = 5000
                                 readTimeout = 25000
                                 setRequestProperty("Connection", "close")
                                 setRequestProperty("Range", "bytes=0-0")
+                            }
+                            val code = probeConn.responseCode
+                            if (code !in 200..299) {
+                                val errDetail = readHttpErrorDetail(probeConn)
+                                if (effectiveUrl != urlStr && (code == 404 || code == 405)) {
+                                    DebugLogManager.log(appContext, "transfer", "probe /dav/ HTTP $code ($errDetail), switching to /api/download for ${item.snapshot.fileName}")
+                                    effectiveUrl = urlStr
+                                    continue
+                                }
+                                if (code == 400 && effectiveUrl == urlStr) {
+                                    val davUrl = buildDavFallbackUrl(urlStr)
+                                    if (davUrl != null) {
+                                        DebugLogManager.log(appContext, "transfer", "probe /api/download HTTP 400 ($errDetail), switching to /dav/ fallback for ${item.snapshot.fileName}")
+                                        effectiveUrl = davUrl
+                                        continue
+                                    }
+                                }
+                                if (code == 403 || code == 404) {
+                                    throw NonRetryableHttpException(if (errDetail.isNotBlank()) "HTTP $code: $errDetail" else "HTTP $code")
+                                }
+                                throw java.io.IOException(if (errDetail.isNotBlank()) "HTTP $code: $errDetail" else "HTTP $code")
                             }
                             val probeCr = probeConn.getHeaderField("Content-Range")
                             if (probeCr != null && probeCr.contains("/")) {
@@ -645,15 +689,18 @@ object TransferManager {
                         } catch (e: NonRetryableHttpException) {
                             throw e
                         } catch (e: Exception) {
+                            DebugLogManager.log(appContext, "transfer", "probe retry [$routeTag] ${item.snapshot.fileName} attempt=${attempt + 1}: ${e.javaClass.simpleName}: ${e.message}")
                             checkLocalClientAuthError(appContext)?.let { throw NonRetryableHttpException(it) }
                             probeErr = e
                             sleepCancellable(500L * (attempt + 1), item.cancelled)
+                        } finally {
+                            try { probeConn?.disconnect() } catch (_: Exception) {}
                         }
                     }
                     if (probeErr != null) throw probeErr
 
                     if (totalBytes > CHUNK_SIZE) {
-                        val tempPart = File(appContext.cacheDir, "dl-${item.snapshot.id}-$safeName.part")
+                        val tempPart = File(appContext.cacheDir, "dl-${item.snapshot.id}.part")
                         try {
                             RandomAccessFile(tempPart, "rw").use { it.setLength(totalBytes) }
                             val chunks = mutableListOf<Pair<Long, Long>>()
@@ -683,7 +730,7 @@ object TransferManager {
                                                     break
                                                 }
                                                 try {
-                                                    val c = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                                                    val c = (URL(effectiveUrl).openConnection() as HttpURLConnection).apply {
                                                         connectTimeout = 5000
                                                         readTimeout = 25000
                                                         setRequestProperty("Connection", "close")
@@ -697,6 +744,7 @@ object TransferManager {
                                                     err = null
                                                     break
                                                 } catch (e: Exception) {
+                                                    DebugLogManager.log(appContext, "transfer", "chunk retry ${item.snapshot.fileName} attempt=${attempt + 1}: ${e.javaClass.simpleName}: ${e.message}")
                                                     val authErr = checkLocalClientAuthError(appContext)
                                                     if (authErr != null) {
                                                         err = NonRetryableHttpException(authErr)
@@ -753,7 +801,7 @@ object TransferManager {
                         for (attempt in 0 until 4) {
                             if (item.cancelled.get()) throw CancelledTransferException()
                             try {
-                                val c = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                                val c = (URL(effectiveUrl).openConnection() as HttpURLConnection).apply {
                                     connectTimeout = 5000
                                     readTimeout = 20000
                                     setRequestProperty("Connection", "close")
@@ -767,6 +815,7 @@ object TransferManager {
                             } catch (e: NonRetryableHttpException) {
                                 throw e
                             } catch (e: Exception) {
+                                DebugLogManager.log(appContext, "transfer", "small retry ${item.snapshot.fileName} attempt=${attempt + 1}: ${e.javaClass.simpleName}: ${e.message}")
                                 checkLocalClientAuthError(appContext)?.let { throw NonRetryableHttpException(it) }
                                 smErr = e
                                 sleepCancellable(400L * (attempt + 1), item.cancelled)
@@ -864,6 +913,7 @@ object TransferManager {
                 } catch (e: NonRetryableHttpException) {
                     throw e
                 } catch (e: Exception) {
+                    DebugLogManager.log(appContext, "transfer", "upload retry ${item.snapshot.fileName} attempt=${attempt + 1}: ${e.javaClass.simpleName}: ${e.message}")
                     checkLocalClientAuthError(appContext)?.let { throw NonRetryableHttpException(it) }
                     err = e
                     sleepCancellable(350L * (attempt + 1), item.cancelled)
@@ -925,6 +975,7 @@ object TransferManager {
                                     err = e
                                     break
                                 } catch (e: Exception) {
+                                    DebugLogManager.log(appContext, "transfer", "upload chunk retry ${item.snapshot.fileName} attempt=${attempt + 1}: ${e.javaClass.simpleName}: ${e.message}")
                                     val authErr = checkLocalClientAuthError(appContext)
                                     if (authErr != null) {
                                         err = NonRetryableHttpException(authErr)
@@ -978,6 +1029,7 @@ object TransferManager {
                 } catch (e: NonRetryableHttpException) {
                     throw e
                 } catch (e: Exception) {
+                    DebugLogManager.log(appContext, "transfer", "upload final retry ${item.snapshot.fileName} attempt=${attempt + 1}: ${e.javaClass.simpleName}: ${e.message}")
                     checkLocalClientAuthError(appContext)?.let { throw NonRetryableHttpException(it) }
                     finErr = e
                     sleepCancellable(400L * (attempt + 1), item.cancelled)
@@ -1084,14 +1136,82 @@ object TransferManager {
     private fun deriveDownloadName(urlStr: String): String {
         val parsedUri = Uri.parse(urlStr)
         val rawPath = parsedUri.getQueryParameter("path")?.trim('/')?.substringAfterLast('/')
+        val isZip = urlStr.contains("/api/download-zip")
+        val fallback = if (isZip) "beam-share.zip" else "beam-download.bin"
         val rawName = if (!rawPath.isNullOrBlank()) {
-            if (urlStr.contains("/api/download-zip")) "$rawPath.zip" else rawPath
-        } else if (urlStr.contains("/api/download-zip")) {
-            "beam-share.zip"
+            if (isZip) "$rawPath.zip" else rawPath
         } else {
-            "beam-download.bin"
+            fallback
         }
-        return rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return sanitizeDownloadFileName(rawName, fallback)
+    }
+
+    private fun sanitizeDownloadFileName(raw: String, fallback: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\x00-\\x1f<>:\"/\\\\|?*]"), "_")
+            .trim()
+            .trimStart('.')
+            .trim()
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return fallback
+        if (cleaned.toByteArray(Charsets.UTF_8).size <= 200) return cleaned
+        val dot = cleaned.lastIndexOf('.')
+        if (dot > 0) {
+            val ext = cleaned.substring(dot)
+            val extBytes = ext.toByteArray(Charsets.UTF_8).size
+            if (extBytes in 1..16) {
+                val stemMax = (200 - extBytes).coerceAtLeast(16)
+                val truncatedStem = truncateUtf8(cleaned.substring(0, dot), stemMax)
+                if (truncatedStem.isNotEmpty()) return truncatedStem + ext
+            }
+        }
+        return truncateUtf8(cleaned, 200).ifBlank { fallback }
+    }
+
+    private fun truncateUtf8(s: String, maxBytes: Int): String {
+        if (maxBytes <= 0 || s.isEmpty()) return ""
+        if (s.toByteArray(Charsets.UTF_8).size <= maxBytes) return s
+        val sb = StringBuilder()
+        var bytes = 0
+        var i = 0
+        while (i < s.length) {
+            val cp = Character.codePointAt(s, i)
+            val count = Character.charCount(cp)
+            val slice = s.substring(i, i + count)
+            val sliceBytes = slice.toByteArray(Charsets.UTF_8).size
+            if (bytes + sliceBytes > maxBytes) break
+            sb.append(slice)
+            bytes += sliceBytes
+            i += count
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private fun buildDavFallbackUrl(urlStr: String): String? {
+        val parsed = Uri.parse(urlStr)
+        if (parsed.path != "/api/download") return null
+        val rel = parsed.getQueryParameter("path")?.trim('/') ?: return null
+        if (rel.isBlank()) return null
+        val segs = rel.split('/').filter { it.isNotEmpty() }
+        if (segs.isEmpty() || segs.any { it == "." || it == ".." }) return null
+        val scheme = parsed.scheme ?: return null
+        val auth = parsed.encodedAuthority ?: return null
+        val encodedSegs = segs.joinToString("/") { Uri.encode(it) }
+        return "$scheme://$auth/dav/$encodedSegs"
+    }
+
+    private fun readHttpErrorDetail(conn: HttpURLConnection): String {
+        return try {
+            val raw = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().trim()
+            if (raw.isEmpty()) return ""
+            val parsedErr = try {
+                JSONObject(raw).optString("error", "")
+            } catch (_: Exception) {
+                ""
+            }
+            (parsedErr.ifBlank { raw }).take(160)
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun resolveUriDisplayName(context: Context, uri: Uri, index: Int): String {

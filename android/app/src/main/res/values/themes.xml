@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.P2PBeam" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#3B82F6</item>
+        <item name="colorSecondary">#38BDF8</item>
+        <item name="colorAccent">#38BDF8</item>
+        <item name="colorControlActivated">#38BDF8</item>
+        <item name="colorSurface">#0F172A</item>
+        <item name="colorOnSurface">#F1F5F9</item>
+        <item name="colorSurfaceVariant">#162036</item>
+        <item name="colorOnSurfaceVariant">#94A3B8</item>
+        <item name="colorOutline">#24324D</item>
+        <item name="android:windowBackground">#0B0F1A</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.P2PBeam.AlertDialog</item>
+        <item name="android:alertDialogTheme">@style/ThemeOverlay.P2PBeam.AlertDialog</item>
+    </style>
+
+    <style name="ThemeOverlay.P2PBeam.AlertDialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dark_dialog</item>
+        <item name="colorBackgroundFloating">#0F172A</item>
+        <item name="colorPrimary">#38BDF8</item>
+        <item name="colorAccent">#38BDF8</item>
+        <item name="android:textColorPrimary">#F1F5F9</item>
+        <item name="android:textColorSecondary">#94A3B8</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.P2PBeam.DialogButton.Positive</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.P2PBeam.DialogButton.Secondary</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.P2PBeam.DialogButton.Secondary</item>
+    </style>
+
+    <style name="Widget.P2PBeam.DialogButton.Positive" parent="Widget.AppCompat.Button.ButtonBar.AlertDialog">
+        <item name="android:textColor">#38BDF8</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="Widget.P2PBeam.DialogButton.Secondary" parent="Widget.AppCompat.Button.ButtonBar.AlertDialog">
+        <item name="android:textColor">#94A3B8</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+</resources>

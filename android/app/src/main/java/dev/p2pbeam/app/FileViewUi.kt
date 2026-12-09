@@ -11,19 +11,25 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.WindowCompat
 import androidx.core.widget.NestedScrollView
@@ -1119,5 +1125,209 @@ object FileViewUi {
         } catch (_: Exception) {
             ""
         }
+    }
+
+    fun createDarkCardDialog(
+        context: Context,
+        content: View,
+        cancelable: Boolean = true,
+    ): Dialog {
+        val outer = FrameLayout(context).apply {
+            setPadding(dp(context, 16), dp(context, 24), dp(context, 16), dp(context, 24))
+            val card = FrameLayout(context).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(context, 20).toFloat()
+                    setColor(Color.parseColor("#0F172A"))
+                    setStroke(dp(context, 1), Color.parseColor("#24324D"))
+                }
+                addView(
+                    content,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+            }
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        return Dialog(context).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setCancelable(cancelable)
+            setCanceledOnTouchOutside(cancelable)
+            setContentView(outer)
+            window?.let { win ->
+                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                win.setDimAmount(0.72f)
+                win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
+        }
+    }
+
+    fun boundedScrollView(context: Context, maxHeightPx: Int): ScrollView {
+        return object : ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val cappedSpec = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, cappedSpec)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = true
+        }
+    }
+
+    fun styledDarkEditText(
+        context: Context,
+        initial: String = "",
+        hint: String = "",
+        multiline: Boolean = false,
+    ): EditText {
+        val rad = dp(context, 12).toFloat()
+        val focusedBg = GradientDrawable().apply {
+            cornerRadius = rad
+            setColor(Color.parseColor("#090E1A"))
+            setStroke((dp(context, 3) + 1) / 2, Color.parseColor("#38BDF8"))
+        }
+        val unfocusedBg = GradientDrawable().apply {
+            cornerRadius = rad
+            setColor(Color.parseColor("#090E1A"))
+            setStroke(dp(context, 1), Color.parseColor("#2B3B5C"))
+        }
+        val states = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focusedBg)
+            addState(intArrayOf(), unfocusedBg)
+        }
+        return EditText(context).apply {
+            this.hint = hint
+            if (initial.isNotEmpty()) setText(initial)
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            textSize = 15f
+            background = states
+            setPadding(dp(context, 14), dp(context, 12), dp(context, 14), dp(context, 12))
+            if (multiline) {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                minLines = 2
+                maxLines = 4
+            } else {
+                setSingleLine(true)
+                imeOptions = EditorInfo.IME_ACTION_DONE
+            }
+        }
+    }
+
+    fun showTextInputDialog(
+        context: Context,
+        title: String,
+        subtitle: String? = null,
+        initial: String = "",
+        hint: String = "",
+        positiveLabel: String = "Save",
+        negativeLabel: String = "Cancel",
+        selectAll: Boolean = false,
+        multiline: Boolean = false,
+        onConfirm: (String) -> Unit,
+    ): Dialog {
+        val d = { v: Int -> dp(context, v) }
+        val input = styledDarkEditText(context, initial = initial, hint = hint, multiline = multiline)
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(20), d(20), d(20), d(18))
+        }
+        root.addView(TextView(context).apply {
+            text = title
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F8FAFC"))
+        })
+        if (!subtitle.isNullOrBlank()) {
+            root.addView(TextView(context).apply {
+                text = subtitle
+                textSize = 13f
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(0, d(6), 0, 0)
+            })
+        }
+        root.addView(
+            input,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = d(14)
+                bottomMargin = d(18)
+            },
+        )
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val dlg = createDarkCardDialog(context, root)
+        val submit = {
+            val value = input.text.toString().trim()
+            dlg.dismiss()
+            onConfirm(value)
+        }
+        btnRow.addView(
+            pillButton(
+                context = context,
+                text = negativeLabel,
+                bgHex = "#1E293B",
+                textColorHex = "#CBD5E1",
+                textSizeSp = 13f,
+                padHDp = 16,
+                padVDp = 10,
+                radiusDp = 11,
+                bold = true,
+            ) { dlg.dismiss() }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = d(10) }
+            },
+        )
+        btnRow.addView(
+            pillButton(
+                context = context,
+                text = positiveLabel,
+                bgHex = "#2563EB",
+                textColorHex = "#FFFFFF",
+                textSizeSp = 13f,
+                padHDp = 18,
+                padVDp = 10,
+                radiusDp = 11,
+                bold = true,
+            ) { submit() },
+        )
+        root.addView(btnRow)
+
+        if (!multiline) {
+            input.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    submit()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.setOnShowListener {
+            input.requestFocus()
+            if (initial.isNotEmpty()) {
+                if (selectAll) {
+                    input.setSelection(0, initial.length)
+                } else {
+                    input.setSelection(initial.length)
+                }
+            }
+        }
+        dlg.show()
+        return dlg
     }
 }

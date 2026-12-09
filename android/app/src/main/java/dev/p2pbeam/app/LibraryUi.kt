@@ -2,7 +2,7 @@ package dev.p2pbeam.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
@@ -16,7 +16,6 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -2236,20 +2235,15 @@ object LibraryUi {
         hint: String,
         onConfirm: (String) -> Unit,
     ) {
-        val input = EditText(activity).apply {
-            setText(initial)
-            this.hint = hint
-            setSingleLine(true)
-            setSelection(0, initial.length)
+        FileViewUi.showTextInputDialog(
+            context = activity,
+            title = title,
+            initial = initial,
+            hint = hint,
+            positiveLabel = "Save",
+            selectAll = initial.isNotEmpty(),
+        ) { v ->
+            if (v.isNotEmpty()) onConfirm(v)
         }
-        AlertDialog.Builder(activity)
-            .setTitle(title)
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                val v = input.text.toString().trim()
-                if (v.isNotEmpty()) onConfirm(v)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 }
