@@ -1477,6 +1477,99 @@ async function main() {
       await staticRouter.close();
       await new Promise((r) => flakyP2pUpstream.close(r));
     }
+
+    // 11e. Concurrent connect / triggerAutoRecovery must serialize without EADDRINUSE or router leak
+    const cliRace = await createClientConsole({
+      port: 0,
+      stateDir: path.join(tmpDir, 'cli-race'),
+      enableLanDirect: false,
+      allowLoopbackLanDirect: false
+    });
+    const savedStartClient3 = bridge.client.startClient;
+    let lastRaceLogCb = null;
+    bridge.client.startClient = async (cfg, opts = {}) => {
+      lastRaceLogCb = typeof opts.log === 'function' ? opts.log : null;
+      await new Promise((r) => setTimeout(r, 40));
+      const dummy = net2.createServer((sock) => sock.destroy());
+      await new Promise((r) => dummy.listen(cfg.localPort, '127.0.0.1', r));
+      return {
+        muxActive: true,
+        activeConnections: 0,
+        async close() { await new Promise((r) => dummy.close(r)); }
+      };
+    };
+    try {
+      const racePort = await airdrive.findFreeLoopbackPort();
+      const racePair = encodeCompactPair({
+        masterSecret: SECRET,
+        password: 'race-password',
+        target: 'files',
+        localPort: racePort,
+        targets: [{ name: 'files', localPort: racePort }],
+        name: 'RACE-HOST'
+      });
+
+      const [r1, r2] = await Promise.all([
+        requestJson(cliRace.port, '/api/connect', {
+          method: 'POST',
+          token: cliRace.token,
+          body: { input: racePair }
+        }),
+        requestJson(cliRace.port, '/api/connect', {
+          method: 'POST',
+          token: cliRace.token,
+          body: { input: racePair }
+        })
+      ]);
+
+      if (typeof lastRaceLogCb === 'function') {
+        lastRaceLogCb('tunnel failed after trying slots 1, 2: connection timed out');
+        lastRaceLogCb('tunnel failed after trying slots 1, 2: connection timed out');
+      }
+      const r3 = await requestJson(cliRace.port, '/api/connect', {
+        method: 'POST',
+        token: cliRace.token,
+        body: { input: racePair }
+      });
+      await new Promise((r) => setTimeout(r, 120));
+
+      await requestJson(cliRace.port, '/api/disconnect', {
+        method: 'POST',
+        token: cliRace.token,
+        body: {}
+      });
+
+      let portFreeAfterDisconnect = false;
+      const probeSrv = net2.createServer();
+      try {
+        await new Promise((resolve, reject) => {
+          probeSrv.once('error', reject);
+          probeSrv.listen(racePort, '127.0.0.1', resolve);
+        });
+        portFreeAfterDisconnect = true;
+      } catch {
+        portFreeAfterDisconnect = false;
+      } finally {
+        try { await new Promise((r) => probeSrv.close(r)); } catch {}
+      }
+
+      const r4 = await requestJson(cliRace.port, '/api/connect', {
+        method: 'POST',
+        token: cliRace.token,
+        body: { input: racePair }
+      });
+
+      check('Concurrent connect and auto-recovery serialize cleanly without EADDRINUSE or leaked router',
+        r1.status === 200 &&
+        r2.status === 200 &&
+        r3.status === 200 &&
+        portFreeAfterDisconnect === true &&
+        r4.status === 200 &&
+        Boolean(r4.json && Array.isArray(r4.json.tunnels) && r4.json.tunnels[0] && r4.json.tunnels[0].localPort === racePort));
+    } finally {
+      bridge.client.startClient = savedStartClient3;
+      await cliRace.close();
+    }
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }

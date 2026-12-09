@@ -169,6 +169,12 @@ async function createClientConsole(options = {}) {
   let recovering = false;
   let recoveryAttempts = 0;
   let lastAutoRecoveryAt = 0;
+  let tunnelOpChain = Promise.resolve();
+  function withTunnelLock(fn) {
+    const next = tunnelOpChain.then(fn, fn);
+    tunnelOpChain = next.catch(() => {});
+    return next;
+  }
   let activeShare = null;
   let shareLogs = [];
   const enableLanDirect = options.enableLanDirect !== undefined ? Boolean(options.enableLanDirect) : true;
@@ -374,8 +380,9 @@ async function createClientConsole(options = {}) {
     recoveryTimer = setInterval(async () => {
       if (authError || state === 'declined') return;
       if (recovering || state !== 'connected' || !lastSpec || activeTunnels.length === 0) return;
+      const snapshot = activeTunnels;
       let deadListener = false;
-      for (const t of activeTunnels) {
+      for (const t of snapshot) {
         if (t.session && t.session.muxActive === true) {
           t.everMuxActive = true;
         }
@@ -404,13 +411,13 @@ async function createClientConsole(options = {}) {
         recoveryAttempts = 0;
         return;
       }
-      if (authError || state === 'declined') return;
+      if (recovering || authError || state !== 'connected' || !lastSpec || activeTunnels !== snapshot) return;
       recovering = true;
       recoveryAttempts += 1;
       state = 'recovering';
       pushLog(`local listener down; auto-recovery attempt ${recoveryAttempts}/5`);
       try {
-        await connectFromPair(lastSpec.pair, lastSpec.credential, { keepSpec: true });
+        await connectFromPair(lastSpec.pair, lastSpec.credential, { keepSpec: true, forceReconnect: true });
         recoveryAttempts = 0;
         pushLog('auto-recovery succeeded');
       } catch (err) {
@@ -436,7 +443,7 @@ async function createClientConsole(options = {}) {
     state = 'recovering';
     pushLog(`stale tunnel detected (${reason}); auto-reconnecting`);
     try {
-      await connectFromPair(lastSpec.pair, lastSpec.credential, { keepSpec: true });
+      await connectFromPair(lastSpec.pair, lastSpec.credential, { keepSpec: true, forceReconnect: true });
       recoveryAttempts = 0;
       pushLog('stale tunnel auto-reconnect succeeded');
     } catch (err) {
@@ -447,7 +454,7 @@ async function createClientConsole(options = {}) {
     }
   }
 
-  async function disconnectAll(clearSpec = true, opts = {}) {
+  async function disconnectAllUnlocked(clearSpec = true, opts = {}) {
     stopPeerShareTimers();
     if (opts.announcePeerShareOff !== false && lastAnnouncedPeerShareActive && activeTunnels.length > 0) {
       lastAnnouncedPeerShareActive = false;
@@ -477,7 +484,11 @@ async function createClientConsole(options = {}) {
     if (clearSpec) pushLog('disconnected all tunnels');
   }
 
-  async function connectFromPair(pair, overridePassword, opts = {}) {
+  function disconnectAll(clearSpec = true, opts = {}) {
+    return withTunnelLock(() => disconnectAllUnlocked(clearSpec, opts));
+  }
+
+  async function connectFromPairUnlocked(pair, overridePassword, opts = {}) {
     const sameHost = Boolean(
       lastSpec &&
       lastSpec.pair &&
@@ -498,7 +509,7 @@ async function createClientConsole(options = {}) {
         return;
       }
     }
-    await disconnectAll(!opts.keepSpec, { announcePeerShareOff: !sameHost });
+    await disconnectAllUnlocked(!opts.keepSpec, { announcePeerShareOff: !sameHost });
     state = 'connecting';
     lastError = null;
     authError = null;
@@ -661,9 +672,13 @@ async function createClientConsole(options = {}) {
         connectedAt: new Date().toISOString()
       });
     } catch (err) {
-      for (const t of started) {
+      const cleanup = [...started, ...activeTunnels.filter((t) => !started.includes(t))];
+      for (const t of cleanup) {
         t.closed = true;
-        if (t.lanRetryTimer) clearTimeout(t.lanRetryTimer);
+        if (t.lanRetryTimer) {
+          clearTimeout(t.lanRetryTimer);
+          t.lanRetryTimer = null;
+        }
         if (t.router) {
           try { await t.router.close(); } catch {}
         }
@@ -675,6 +690,10 @@ async function createClientConsole(options = {}) {
       pushLog(`connect failed: ${lastError}`);
       throw err;
     }
+  }
+
+  function connectFromPair(pair, overridePassword, opts = {}) {
+    return withTunnelLock(() => connectFromPairUnlocked(pair, overridePassword, opts));
   }
 
   const server = http.createServer(async (req, res) => {
