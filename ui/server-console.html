@@ -378,7 +378,10 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
         </div>
 
         <div class="card">
-          <h2>Peer Client Logs</h2>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.5rem">
+            <h2 style="margin:0">Peer Client Logs</h2>
+            <button id="peer-cli-clear-logs" class="ghost">Clear Logs</button>
+          </div>
           <pre id="peer-cli-logs">Waiting…</pre>
         </div>
       </section>
@@ -710,7 +713,8 @@ async function refreshClients() {
     function peerShareBadgeHtml(ps) {
       if (!ps || !ps.available) return '';
       const mMode = ps.mountMethod === 'rclone' ? 'Unlimited' : 'WebClient';
-      const mBadge = ps.mounted ? ` <span class="pill ok">💿 ${esc(ps.mountTarget)} (${mMode})</span>` : '';
+      const mType = ps.mountMode === 'local' ? 'Local' : 'Network';
+      const mBadge = ps.mounted ? ` <span class="pill ok">💿 ${esc(ps.mountTarget)} (${mMode}, ${mType})</span>` : '';
       let tBadge = '';
       if (ps.tunnelActive) {
         tBadge = ps.transport === 'lan-direct'
@@ -776,20 +780,42 @@ async function refreshClients() {
           });
           mBtn.parentNode.insertBefore(sel, mBtn);
         }
+        let modeSel = null;
+        if (airDrive.capabilities && airDrive.capabilities.platform === 'win32') {
+          modeSel = document.createElement('select');
+          modeSel.className = 'lc-mode-select';
+          modeSel.setAttribute('aria-label', 'Drive mode');
+          modeSel.style.cssText = 'width:auto;padding:.28rem .45rem;font-size:.8rem';
+          modeSel.title = 'Network Drive (Fast): faster folder browsing for media. Local Drive (Compat): use if an app refuses Network Drives.';
+          const optNet = document.createElement('option');
+          optNet.value = 'network';
+          optNet.textContent = 'Network (Fast)';
+          const optLocal = document.createElement('option');
+          optLocal.value = 'local';
+          optLocal.textContent = 'Local (Compat)';
+          modeSel.appendChild(optNet);
+          modeSel.appendChild(optLocal);
+          modeSel.value = getSavedMountMode();
+          modeSel.addEventListener('change', () => saveMountMode(modeSel.value));
+          mBtn.parentNode.insertBefore(modeSel, mBtn);
+        }
         mBtn.addEventListener('click', async () => {
           mountingPeers.add(normPeerKey);
           mBtn.disabled = true;
           mBtn.textContent = 'Mounting…';
           el('clients-msg').textContent = `Mapping Air-Drive for ${ps.shareLabel || 'peer'}…`;
           const chosenDrive = selectedPeerDrives.get(normPeerKey) || '';
+          const mountMode = modeSel ? modeSel.value : undefined;
           try {
             const r = await api('POST', '/api/clients/peer/mount', {
               key: peerKey,
               target: chosenDrive || undefined,
+              mountMode,
               openExplorer: true
             });
             const tInfo = r.transport === 'lan-direct' ? ` · ⚡ LAN Direct (${r.lanHost})` : ' · 🌐 P2P';
-            el('clients-msg').textContent = `Mounted Air-Drive (${r.method}${tInfo}) at ${r.target}`;
+            const mType = r.mountMode === 'local' ? 'Local' : 'Network';
+            el('clients-msg').textContent = `Mounted Air-Drive (${r.method}, ${mType}${tInfo}) at ${r.target}`;
           } catch (e) {
             el('clients-msg').textContent = 'Map Drive error: ' + e.message;
             if (mBtn.isConnected) {
@@ -1370,6 +1396,18 @@ el('dev-approve').addEventListener('click', async () => {
 
 let lastPeerCliStatus = null;
 const selectedPeerCliDrives = new Map();
+const MOUNT_MODE_KEY = 'p2pbeam.airdrive.mountMode';
+function getSavedMountMode() {
+  try {
+    const v = localStorage.getItem(MOUNT_MODE_KEY);
+    return v === 'local' ? 'local' : 'network';
+  } catch {
+    return 'network';
+  }
+}
+function saveMountMode(mode) {
+  try { localStorage.setItem(MOUNT_MODE_KEY, mode === 'local' ? 'local' : 'network'); } catch {}
+}
 
 function renderPeerCliTunnels(s) {
   const wrap = el('peer-cli-tunnels');
@@ -1382,6 +1420,7 @@ function renderPeerCliTunnels(s) {
   const ad = s && s.airDrive ? s.airDrive : null;
   const isWin = ad && ad.platform === 'win32';
   const letters = isWin && Array.isArray(ad.availableLetters) ? ad.availableLetters : [];
+  let showWinModeHint = false;
 
   for (const t of tunnels) {
     const row = document.createElement('div');
@@ -1403,8 +1442,9 @@ function renderPeerCliTunnels(s) {
 
     const sub = document.createElement('div');
     sub.className = 'muted mono';
+    const modeTag = t.mount && t.mount.mountMode === 'local' ? ' (Local Drive)' : (t.mount && t.mount.mountMode === 'network' ? ' (Network Drive)' : '');
     sub.textContent = (t.url || ('http://127.0.0.1:' + t.localPort + '/')) +
-      (t.mount && t.mount.mounted ? (' · Mounted ' + t.mount.target) : '');
+      (t.mount && t.mount.mounted ? (' · Mounted ' + t.mount.target + modeTag) : '');
     left.appendChild(sub);
 
     const actions = document.createElement('div');
@@ -1456,6 +1496,24 @@ function renderPeerCliTunnels(s) {
           });
           actions.appendChild(driveSel);
         }
+        let modeSel = null;
+        if (isWin) {
+          showWinModeHint = true;
+          modeSel = document.createElement('select');
+          modeSel.style.width = 'auto';
+          modeSel.title = 'Network Drive: faster folder browsing for media. Local Drive: use if an app refuses Network Drives.';
+          const optNet = document.createElement('option');
+          optNet.value = 'network';
+          optNet.textContent = 'Network Drive (Fast)';
+          const optLocal = document.createElement('option');
+          optLocal.value = 'local';
+          optLocal.textContent = 'Local Drive (Compat)';
+          modeSel.appendChild(optNet);
+          modeSel.appendChild(optLocal);
+          modeSel.value = getSavedMountMode();
+          modeSel.addEventListener('change', () => saveMountMode(modeSel.value));
+          actions.appendChild(modeSel);
+        }
         const mBtn = document.createElement('button');
         mBtn.className = 'ghost';
         mBtn.textContent = 'Mount Air-Drive';
@@ -1464,12 +1522,15 @@ function renderPeerCliTunnels(s) {
           el('peer-cli-msg').textContent = 'Mounting Air-Drive…';
           try {
             const target = driveSel ? (driveSel.value || undefined) : undefined;
+            const mountMode = modeSel ? modeSel.value : undefined;
             const res = await api('POST', '/api/peer-client/airdrive/mount', {
               localPort: t.localPort,
               target,
+              mountMode,
               openExplorer: true
             });
-            el('peer-cli-msg').textContent = 'Mounted Air-Drive on ' + (res.target || 'drive');
+            const mLabel = res.mountMode === 'local' ? 'Local Drive' : 'Network Drive';
+            el('peer-cli-msg').textContent = 'Mounted Air-Drive (' + mLabel + ') on ' + (res.target || 'drive');
             await refreshPeerClient();
           } catch (e) {
             el('peer-cli-msg').textContent = e.message;
@@ -1484,6 +1545,15 @@ function renderPeerCliTunnels(s) {
     row.appendChild(left);
     row.appendChild(actions);
     wrap.appendChild(row);
+  }
+
+  if (showWinModeHint) {
+    const hint = document.createElement('div');
+    hint.className = 'muted';
+    hint.style.marginTop = '.55rem';
+    hint.style.fontSize = '.8rem';
+    hint.textContent = 'Tip: Use Network Drive (Fast) for media/NAS folders so Windows Explorer skips heavy ID3/thumbnail scans. Switch to Local Drive (Compat) if a specific app refuses Network Drives.';
+    wrap.appendChild(hint);
   }
 }
 
@@ -1513,6 +1583,15 @@ async function refreshPeerClient() {
 
 el('peer-cli-copy-key').addEventListener('click', () => {
   copyText(el('peer-cli-pubkey').textContent || '', el('peer-cli-key-msg'), 'Public key');
+});
+
+el('peer-cli-clear-logs').addEventListener('click', async () => {
+  try {
+    await api('POST', '/api/peer-client/logs/clear', {});
+    el('peer-cli-logs').textContent = 'No peer client logs yet.';
+  } catch (e) {
+    el('peer-cli-msg').textContent = e.message;
+  }
 });
 
 el('peer-cli-reset-key').addEventListener('click', async () => {

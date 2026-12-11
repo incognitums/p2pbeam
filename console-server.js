@@ -574,6 +574,7 @@ async function createServerConsole(options = {}) {
       mounted: Boolean(active && active.mount),
       mountTarget: active && active.mount ? active.mount.target : null,
       mountMethod: active && active.mount ? active.mount.method : null,
+      mountMode: active && active.mount ? (active.mount.mountMode || 'network') : null,
       mountCmd: `p2pbeam mount ${ps.pairCode}`
     };
   }
@@ -607,11 +608,13 @@ async function createServerConsole(options = {}) {
     for (const [key, ps] of peerSessions.entries()) {
       if (!ps || !ps.mount) continue;
       const oldTarget = ps.mount.target;
+      const oldMountMode = ps.mount.mountMode || 'network';
       await unmountWebDavAsync(ps.mount);
       ps.mount = null;
       const mRes = await mountWebDav({
         localPort: ps.localPort,
         target: oldTarget,
+        mountMode: oldMountMode,
         openExplorer: false,
         onExit: ({ child, target }) => {
           if (ps.mount && ps.mount.child === child) {
@@ -1260,6 +1263,7 @@ async function createServerConsole(options = {}) {
             key,
             target: ps.mount.target,
             method: ps.mount.method,
+            mountMode: ps.mount.mountMode || 'network',
             transport: ps.transport || 'p2p',
             lanHost: ps.lanHost || null,
             davUrl: ps.mount.davUrl,
@@ -1270,6 +1274,7 @@ async function createServerConsole(options = {}) {
         const mRes = await mountWebDav({
           localPort: ps.localPort,
           target: body.target || undefined,
+          mountMode: body.mountMode || undefined,
           openExplorer: body.openExplorer !== false,
           dryRun: Boolean(body.dryRun),
           onExit: ({ child, target }) => {
@@ -1290,13 +1295,14 @@ async function createServerConsole(options = {}) {
         }
         if (!body.dryRun) {
           ps.mount = mRes;
-          appendLog(stateDir, 'airdrive', `mounted peer key=${key.slice(0, 12)} on ${mRes.target}`);
+          appendLog(stateDir, 'airdrive', `mounted peer key=${key.slice(0, 12)} on ${mRes.target} (${mRes.mountMode || 'network'})`);
         }
         sendJson(res, 200, {
           ok: true,
           key,
           target: mRes.target,
           method: mRes.method,
+          mountMode: mRes.mountMode || 'network',
           transport: ps.transport || 'p2p',
           lanHost: ps.lanHost || null,
           davUrl: mRes.davUrl,
@@ -1663,6 +1669,11 @@ async function createServerConsole(options = {}) {
 
       if (req.method === 'POST' && pathname === '/api/peer-client/airdrive/unmount') {
         await forwardPeerClientApi(req, res, '/api/airdrive/unmount', { requireLocal: true });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/logs/clear') {
+        await forwardPeerClientApi(req, res, '/api/logs/clear');
         return;
       }
 

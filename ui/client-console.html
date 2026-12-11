@@ -92,7 +92,10 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
   </section>
 
   <section class="card">
-    <h2>Client Logs</h2>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.5rem">
+      <h2 style="margin:0">Client Logs</h2>
+      <button id="clear-logs-btn" class="ghost">Clear Logs</button>
+    </div>
     <pre id="logs-box">Waiting…</pre>
   </section>
 </main>
@@ -302,18 +305,33 @@ async function refresh() {
           );
           mountBtn.parentNode.insertBefore(sel, mountBtn);
         }
+        let modeSel = null;
+        if (s.airDrive && s.airDrive.platform === 'win32') {
+          modeSel = document.createElement('select');
+          modeSel.className = 'drive-select';
+          modeSel.title = 'Network Drive: faster folder browsing for media. Local Drive: use if an app refuses Network Drives.';
+          const savedMode = (() => { try { return localStorage.getItem('p2pbeam.airdrive.mountMode') === 'local' ? 'local' : 'network'; } catch { return 'network'; } })();
+          modeSel.innerHTML = '<option value="network">Network Drive (Fast)</option><option value="local">Local Drive (Compat)</option>';
+          modeSel.value = savedMode;
+          modeSel.addEventListener('change', () => {
+            try { localStorage.setItem('p2pbeam.airdrive.mountMode', modeSel.value); } catch {}
+          });
+          mountBtn.parentNode.insertBefore(modeSel, mountBtn);
+        }
         mountBtn.addEventListener('click', async () => {
           mountBtn.disabled = true;
           mountBtn.textContent = 'Mounting…';
           el('pair-msg').textContent = 'Mapping Air-Drive…';
           const chosen = selectedDriveLetters.get(t.localPort) || '';
+          const mountMode = modeSel ? modeSel.value : undefined;
           try {
             const r = await api('POST', '/api/airdrive/mount', {
               localPort: t.localPort,
               target: chosen || undefined,
+              mountMode,
               openExplorer: true
             });
-            el('pair-msg').textContent = `Mounted Air-Drive (${r.method}) at ${r.target}`;
+            el('pair-msg').textContent = `Mounted Air-Drive (${r.method}, ${r.mountMode === 'local' ? 'Local' : 'Network'}) at ${r.target}`;
             await refresh();
           } catch (e) {
             el('pair-msg').textContent = 'Mount error: ' + e.message;
@@ -371,6 +389,15 @@ async function boot() {
     el('login-err').textContent = e.message;
   }
 }
+
+el('clear-logs-btn').addEventListener('click', async () => {
+  try {
+    await api('POST', '/api/logs/clear', {});
+    el('logs-box').textContent = 'No logs yet.';
+  } catch (e) {
+    el('pair-msg').textContent = e.message;
+  }
+});
 
 el('token-save').addEventListener('click', async () => {
   const val = el('token-input').value.trim();

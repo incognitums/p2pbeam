@@ -2,6 +2,21 @@
 
 All notable changes to `p2pbeam` are documented in this file.
 
+## [0.6.18] - 2026-12-11
+
+### Added
+- **NAS & OS Metadata Ignore Filter (`lib/ignore.js`):**
+  - Automatically hides Synology NAS and OS metadata entries (`@eaDir`, `#recycle`, `#snapshot`, `@SynoResource`, `@SynoEAStream`, `@tmp`, `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, `$RECYCLE.BIN`, `System Volume Information`) plus internal `.tmp-*` / `.part-*` staging files across `GET /api/list`, `GET /api/download-zip` (root & nested), and WebDAV `PROPFIND`.
+  - Configurable via environment variables `P2PBEAM_SHOW_SYSTEM_FILES=1` (opt-out to reveal system/NAS folders) and `P2PBEAM_IGNORE_NAMES` (comma-separated extra names to hide).
+- **Windows Air-Drive Mount Mode Selector (`Network Drive (Fast)` vs `Local Drive (Compat)`):**
+  - Added `mountMode` (`network` default / `local`) to `lib/airdrive.js`, `console-client.js`, and `console-server.js`, with a Windows-only dropdown next to the drive-letter selector in **Connect to Peer**, **Live Connected Clients**, and **Client Console** (persisted in `localStorage`).
+  - `Network Drive (Fast)` mounts `rclone` with `--network-mode` so Windows Explorer skips heavy ID3/thumbnail scans on large media/NAS folders; `Local Drive (Compat)` omits `--network-mode` for apps that refuse Network Drives.
+- **Clear Logs Button (`Peer Client Logs` & `Client Logs`):**
+  - Added `POST /api/logs/clear` (`console-client.js`) and proxy `POST /api/peer-client/logs/clear` (`console-server.js`) with a **Clear Logs** button in `ui/server-console.html` and `ui/client-console.html`.
+
+### Improved
+- **Air-Drive Cache Tuning (`lib/airdrive.js`):** Increased Windows `rclone mount` `--dir-cache-time` to `5m` and `--attr-timeout` to `1m` for smoother repeat folder navigation.
+
 ## [0.6.17] - 2026-12-11
 
 ### Added

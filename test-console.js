@@ -973,6 +973,17 @@ async function main() {
         linuxLetters === null &&
         customMount.ok === true && customMount.target === 'M:' &&
         badMount.ok === false && busyRejectOk);
+
+      const sampleDavUrl = `http://127.0.0.1:${18894}/dav/`;
+      const netArgs = airdrive.buildWindowsRcloneMountArgs({ target: 'Z:', davUrl: sampleDavUrl, mountMode: 'network' });
+      const localArgs = airdrive.buildWindowsRcloneMountArgs({ target: 'Z:', davUrl: sampleDavUrl, mountMode: 'local' });
+      const localDry = await airdrive.mountWebDav({ localPort: 18899, target: 'M:', mountMode: 'local', dryRun: true, platform: 'win32' });
+      const badModeDry = await airdrive.mountWebDav({ localPort: 18899, target: 'M:', mountMode: 'usb', dryRun: true, platform: 'win32' });
+      check('airdrive supports network vs local mountMode for Windows rclone mount and rejects invalid modes',
+        netArgs.includes('--network-mode') &&
+        !localArgs.includes('--network-mode') &&
+        localDry.ok === true && localDry.mountMode === 'local' &&
+        badModeDry.ok === false && /Invalid mountMode/i.test(badModeDry.error || ''));
     } finally {
       await new Promise((r) => loopSrv.close(r));
     }
@@ -1650,6 +1661,17 @@ async function main() {
           token: peerCliSrv.token,
           body: {}
         });
+        const clearLogsRes = await requestJson(peerCliSrv.port, '/api/peer-client/logs/clear', {
+          method: 'POST',
+          token: peerCliSrv.token,
+          body: {}
+        });
+        const afterClearSt = await requestJson(peerCliSrv.port, '/api/peer-client/status', { token: peerCliSrv.token });
+        check('POST /api/peer-client/logs/clear empties buffered peer client logs',
+          clearLogsRes.status === 200 &&
+          Boolean(clearLogsRes.json && clearLogsRes.json.ok && Array.isArray(clearLogsRes.json.logs) && clearLogsRes.json.logs.length === 0) &&
+          afterClearSt.status === 200 &&
+          Boolean(afterClearSt.json && Array.isArray(afterClearSt.json.logs) && afterClearSt.json.logs.length === 0));
       } finally {
         bridge.client.startClient = savedStartClientBusy;
         await new Promise((resolve) => blockerSrv.close(resolve));

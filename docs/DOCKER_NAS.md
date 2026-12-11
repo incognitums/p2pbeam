@@ -126,6 +126,8 @@ docker compose logs -f
 | `--files-only` | `P2PBEAM_FILES_ONLY` | `true` (`1` ใน Docker) | โหมด File-Only เปิดเป็นค่าเริ่มต้นใน `p2pbeam v1` (คง flag นี้ไว้เพื่อความเข้ากันได้กับสคริปต์เดิม) |
 | `--print-pairing` | `P2PBEAM_PRINT_PAIRING` | `false` (`1` ใน Docker) | พิมพ์โค้ด `B2.` / `BEAM1.` + ASCII QR ลง stdout เมื่อเริ่ม |
 | `--allowed-hosts` | `P2PBEAM_ALLOWED_HOSTS` | *(ว่าง = รับทุก valid Host ใน LAN)* | จำกัดรายชื่อ `Host` header ที่อนุญาต (คั่นด้วยจุลภาค `,`) |
+| *(env only)* | `P2PBEAM_SHOW_SYSTEM_FILES` | `0` | ตั้งเป็น `1` หากต้องการแสดงโฟลเดอร์/ไฟล์ระบบที่ซ่อนเป็นค่าเริ่มต้น (`@eaDir`, `#recycle`, `#snapshot`, `.DS_Store`, `Thumbs.db` ฯลฯ) |
+| *(env only)* | `P2PBEAM_IGNORE_NAMES` | *(ว่าง)* | เพิ่มชื่อไฟล์/โฟลเดอร์ที่ต้องการซ่อนเพิ่มเติม คั่นด้วยจุลภาค `,` |
 
 ### Container Environment เพิ่มเติม (Docker Entrypoint)
 - `PUID` (default `1000`), `PGID` (default `1000`): UID/GID สำหรับรันโปรเซสและการเป็นเจ้าของ `/data` + ไฟล์ที่สร้างใหม่ใน `/share`

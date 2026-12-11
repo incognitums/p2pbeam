@@ -385,6 +385,97 @@ async function main() {
       await peerSrv.close();
     }
 
+    // 2f. System/NAS metadata ignore filter (@eaDir, #recycle, .DS_Store, Thumbs.db)
+    const nasDir = path.join(tmp, 'nas-share');
+    fs.mkdirSync(path.join(nasDir, '@eaDir', 'song.mp3'), { recursive: true });
+    fs.mkdirSync(path.join(nasDir, '#recycle'), { recursive: true });
+    fs.mkdirSync(path.join(nasDir, 'album', '@eaDir'), { recursive: true });
+    fs.writeFileSync(path.join(nasDir, 'song.mp3'), 'real-audio', 'utf8');
+    fs.writeFileSync(path.join(nasDir, '@eaDir', 'song.mp3', 'SYNOFILE_THUMB_M.jpg'), 'thumb-bytes', 'utf8');
+    fs.writeFileSync(path.join(nasDir, '#recycle', 'deleted.txt'), 'trash', 'utf8');
+    fs.writeFileSync(path.join(nasDir, '.DS_Store'), 'mac-meta', 'utf8');
+    fs.writeFileSync(path.join(nasDir, '._song.mp3'), 'appledouble', 'utf8');
+    fs.writeFileSync(path.join(nasDir, 'Thumbs.db'), 'win-thumb', 'utf8');
+    fs.writeFileSync(path.join(nasDir, 'desktop.ini'), 'win-ini', 'utf8');
+    fs.writeFileSync(path.join(nasDir, '.part-upload1'), 'partial', 'utf8');
+    fs.writeFileSync(path.join(nasDir, '.tmp-upload1'), 'temp', 'utf8');
+    fs.writeFileSync(path.join(nasDir, 'album', 'track1.mp3'), 'track-one', 'utf8');
+    fs.writeFileSync(path.join(nasDir, 'album', '@eaDir', 'meta.bin'), 'nested-eadir', 'utf8');
+    fs.writeFileSync(path.join(nasDir, 'custom-skip.log'), 'custom', 'utf8');
+
+    const nasSrv = await createFileShareServer({
+      port: 0,
+      shareDir: nasDir,
+      accessMode: 'readonly',
+      ignoreNames: 'custom-skip.log'
+    });
+    try {
+      const listRes = await req(nasSrv.port, '/api/list');
+      const names = JSON.parse(listRes.buf.toString('utf8')).entries.map((e) => e.name).sort();
+      check('GET /api/list hides @eaDir, #recycle, OS metadata, temp files, and custom ignoreNames',
+        listRes.status === 200 &&
+        JSON.stringify(names) === JSON.stringify(['album', 'song.mp3']));
+
+      const zipRes = await req(nasSrv.port, '/api/download-zip');
+      const zipStr = zipRes.buf.toString('utf8');
+      check('GET /api/download-zip excludes @eaDir (root & nested), #recycle, OS metadata, and temp files',
+        zipRes.status === 200 &&
+        zipStr.includes('song.mp3') &&
+        zipStr.includes('album/track1.mp3') &&
+        !zipStr.includes('@eaDir') &&
+        !zipStr.includes('SYNOFILE_THUMB_M.jpg') &&
+        !zipStr.includes('#recycle') &&
+        !zipStr.includes('.DS_Store') &&
+        !zipStr.includes('._song.mp3') &&
+        !zipStr.includes('Thumbs.db') &&
+        !zipStr.includes('desktop.ini') &&
+        !zipStr.includes('.part-upload1') &&
+        !zipStr.includes('.tmp-upload1') &&
+        !zipStr.includes('custom-skip.log'));
+
+      const davProp = await req(nasSrv.port, '/dav/', { method: 'PROPFIND', headers: { Depth: '1' } });
+      const davXml = davProp.buf.toString('utf8');
+      check('WebDAV PROPFIND Depth=1 hides @eaDir, #recycle, OS metadata, temp files, and custom ignoreNames',
+        davProp.status === 207 &&
+        davXml.includes('song.mp3') &&
+        davXml.includes('album') &&
+        !davXml.includes('@eaDir') &&
+        !davXml.includes('#recycle') &&
+        !davXml.includes('.DS_Store') &&
+        !davXml.includes('._song.mp3') &&
+        !davXml.includes('Thumbs.db') &&
+        !davXml.includes('desktop.ini') &&
+        !davXml.includes('.part-upload1') &&
+        !davXml.includes('.tmp-upload1') &&
+        !davXml.includes('custom-skip.log'));
+
+      const directGet = await req(nasSrv.port, '/api/download?path=' + encodeURIComponent('@eaDir/song.mp3/SYNOFILE_THUMB_M.jpg'));
+      check('Direct download of ignored path remains accessible (listing/zip filter only)',
+        directGet.status === 200 && directGet.buf.toString('utf8') === 'thumb-bytes');
+    } finally {
+      await nasSrv.close();
+    }
+
+    const showSysSrv = await createFileShareServer({
+      port: 0,
+      shareDir: nasDir,
+      accessMode: 'readonly',
+      showSystemFiles: true
+    });
+    try {
+      const listAll = await req(showSysSrv.port, '/api/list');
+      const allNames = JSON.parse(listAll.buf.toString('utf8')).entries.map((e) => e.name);
+      check('showSystemFiles: true reveals @eaDir and OS metadata while still hiding .tmp-/.part-',
+        listAll.status === 200 &&
+        allNames.includes('@eaDir') &&
+        allNames.includes('#recycle') &&
+        allNames.includes('.DS_Store') &&
+        !allNames.includes('.part-upload1') &&
+        !allNames.includes('.tmp-upload1'));
+    } finally {
+      await showSysSrv.close();
+    }
+
     // 3. Revoked / closed server refuses connections
     const afterRevoke = await req(closedPort, '/api/list').then(() => false).catch(() => true);
     check('closed/revoked file share rejects new requests', afterRevoke);
