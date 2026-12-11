@@ -15,6 +15,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { handleWebDavOptionsRoot, handleWebDavPropfindRoot, handleWebDavRequest } = require('./webdav');
 const { sanitizeLanDirectPayload } = require('./lan-direct');
+const { createIgnoreMatcher } = require('./ignore');
 
 const DEFAULT_MAX_FILE_BYTES = 4096 * 1024 * 1024;
 const DEFAULT_DAILY_QUOTA_BYTES = 20480 * 1024 * 1024;
@@ -112,17 +113,17 @@ function sha256File(filePath) {
   });
 }
 
-function collectFilesRecursive(dirReal, prefix = '') {
+function collectFilesRecursive(dirReal, prefix = '', isIgnored = null) {
   const out = [];
   for (const entry of fs.readdirSync(dirReal, { withFileTypes: true })) {
-    if (entry.name.startsWith('.tmp-')) continue;
+    if (isIgnored ? isIgnored(entry.name) : (entry.name.startsWith('.tmp-') || entry.name.startsWith('.part-'))) continue;
     const full = path.join(dirReal, entry.name);
     let st;
     try { st = fs.lstatSync(full); } catch { continue; }
     if (st.isSymbolicLink()) continue;
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (st.isDirectory()) {
-      out.push(...collectFilesRecursive(full, rel));
+      out.push(...collectFilesRecursive(full, rel, isIgnored));
     } else if (st.isFile()) {
       out.push({ full, rel, size: st.size });
     }
@@ -560,6 +561,10 @@ async function createFileShareServer(options = {}) {
   const maxFileBytes = rawMaxFileBytes === 0 ? Infinity : rawMaxFileBytes;
   const dailyQuotaBytes = rawDailyQuotaBytes === 0 ? Infinity : rawDailyQuotaBytes;
   const port = options.port !== undefined ? Number(options.port) : 18894;
+  const isIgnoredEntry = createIgnoreMatcher({
+    showSystemFiles: options.showSystemFiles,
+    ignoreNames: options.ignoreNames
+  });
 
   let quotaDay = new Date().toISOString().slice(0, 10);
   let dailyUsedBytes = 0;
@@ -664,6 +669,7 @@ async function createFileShareServer(options = {}) {
           rawPathname,
           getState: () => ({ shareReal, accessMode, inboxEnabled, canManage, maxFileBytes, shareLabel }),
           resolveInRoot,
+          isIgnoredEntry,
           checkDailyQuota,
           addDailyUsedBytes: (n) => { dailyUsedBytes += Number(n || 0); },
           recordTransfer
@@ -704,7 +710,7 @@ async function createFileShareServer(options = {}) {
         const items = await fsp.readdir(dir, { withFileTypes: true });
         const entries = [];
         for (const e of items) {
-          if (e.name.startsWith('.tmp-') || e.name.startsWith('.part-')) continue;
+          if (isIgnoredEntry(e.name)) continue;
           const full = path.join(dir, e.name);
           let st;
           try { st = await fsp.lstat(full); } catch { continue; }
@@ -783,7 +789,7 @@ async function createFileShareServer(options = {}) {
           sendJson(res, 403, { ok: false, error: 'NOT_A_DIRECTORY' });
           return;
         }
-        const files = collectFilesRecursive(dirPath);
+        const files = collectFilesRecursive(dirPath, '', isIgnoredEntry);
         const zipName = (rel ? path.basename(dirPath) : 'beam-share') + '.zip';
         const zipBuf = buildStoredZip(files);
         recordTransfer('download-zip', rel || '/', zipBuf.length, null);

@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { isIgnoredEntry: defaultIsIgnoredEntry } = require('./ignore');
 
 const DAV_PREFIX = '/dav';
 
@@ -289,8 +290,9 @@ async function handleWebDavRequest(req, res, url, ctx) {
     entriesXml.push(buildPropResponseXml(encodeHrefPath(rel, lst.isDirectory(), prefix), rootDisplay, lst, state.inboxEnabled, quotaXml));
 
     if (lst.isDirectory() && depth === 1) {
+      const isIgnored = typeof ctx.isIgnoredEntry === 'function' ? ctx.isIgnoredEntry : defaultIsIgnoredEntry;
       const dirItems = (await fsp.readdir(target, { withFileTypes: true }))
-        .filter((ent) => !ent.name.startsWith('.tmp-') && !ent.name.startsWith('.part-'));
+        .filter((ent) => !isIgnored(ent.name));
       const BATCH_SIZE = 32;
       for (let i = 0; i < dirItems.length; i += BATCH_SIZE) {
         const batch = dirItems.slice(i, i + BATCH_SIZE);

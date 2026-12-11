@@ -13,6 +13,8 @@ All notable changes to `p2pbeam` are documented in this file.
   - `Network Drive (Fast)` mounts `rclone` with `--network-mode` so Windows Explorer skips heavy ID3/thumbnail scans on large media/NAS folders; `Local Drive (Compat)` omits `--network-mode` for apps that refuse Network Drives.
 - **Clear Logs Button (`Peer Client Logs` & `Client Logs`):**
   - Added `POST /api/logs/clear` (`console-client.js`) and proxy `POST /api/peer-client/logs/clear` (`console-server.js`) with a **Clear Logs** button in `ui/server-console.html` and `ui/client-console.html`.
+- **Android (`v0.6.18-slim`, `versionCode = 75`):**
+  - Synced embedded Node runtime assets (`lib/ignore.js`, `lib/fileshare.js`, `lib/webdav.js`, `lib/airdrive.js`, `console-client.js`, `ui/client-console.html`) so Phone Air-Drive also filters NAS/OS metadata clutter (`@eaDir`, `#recycle`, `.DS_Store`, `Thumbs.db`).
 
 ### Improved
 - **Air-Drive Cache Tuning (`lib/airdrive.js`):** Increased Windows `rclone mount` `--dir-cache-time` to `5m` and `--attr-timeout` to `1m` for smoother repeat folder navigation.

@@ -797,8 +797,8 @@ async function createClientConsole(options = {}) {
             activeConnections: t.session.activeConnections,
             listening: await probeTcpPort(t.localPort),
             mount: m
-              ? { mounted: true, target: m.target, method: m.method }
-              : { mounted: false, target: null, method: null }
+              ? { mounted: true, target: m.target, method: m.method, mountMode: m.mountMode || 'network' }
+              : { mounted: false, target: null, method: null, mountMode: null }
           };
         }));
 
@@ -834,6 +834,12 @@ async function createClientConsole(options = {}) {
           logs,
           persisted: readRecentLogs(stateDir, 120)
         });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/logs/clear') {
+        logs = [];
+        sendJson(res, 200, { ok: true, logs });
         return;
       }
 
@@ -1033,6 +1039,7 @@ async function createClientConsole(options = {}) {
             localPort: tunnel.localPort,
             target: existing.target,
             method: existing.method,
+            mountMode: existing.mountMode || 'network',
             davUrl: existing.davUrl
           });
           return;
@@ -1040,6 +1047,7 @@ async function createClientConsole(options = {}) {
         const mRes = await mountWebDav({
           localPort: tunnel.localPort,
           target: body.target || undefined,
+          mountMode: body.mountMode || undefined,
           openExplorer: body.openExplorer !== false,
           dryRun: Boolean(body.dryRun),
           onExit: ({ child, target }) => {
@@ -1061,13 +1069,14 @@ async function createClientConsole(options = {}) {
         }
         if (!body.dryRun) {
           airDriveMounts.set(tunnel.localPort, mRes);
-          pushLog(`Air-Drive mounted (${mRes.method}) on ${mRes.target} -> ${mRes.davUrl}`);
+          pushLog(`Air-Drive mounted (${mRes.method}, ${mRes.mountMode || 'network'}) on ${mRes.target} -> ${mRes.davUrl}`);
         }
         sendJson(res, 200, {
           ok: true,
           localPort: tunnel.localPort,
           target: mRes.target,
           method: mRes.method,
+          mountMode: mRes.mountMode || 'network',
           davUrl: mRes.davUrl,
           dryRun: Boolean(body.dryRun)
         });

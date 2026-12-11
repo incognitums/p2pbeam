@@ -92,7 +92,10 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
   </section>
 
   <section class="card">
-    <h2>Client Logs</h2>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.5rem">
+      <h2 style="margin:0">Client Logs</h2>
+      <button id="clear-logs-btn" class="ghost">Clear Logs</button>
+    </div>
     <pre id="logs-box">Waiting…</pre>
   </section>
 </main>
@@ -102,6 +105,30 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
 const KEY = 'p2pbeam.client.token';
 let token = null;
 let airDriveCapBusy = false;
+const selectedDriveLetters = new Map();
+
+function createDriveSelect(driveLetters, selectedVal, onChange) {
+  const sel = document.createElement('select');
+  sel.className = 'drive-select';
+  sel.setAttribute('aria-label', 'Drive letter');
+  sel.style.cssText = 'width:auto;padding:.38rem .5rem;font:inherit;background:#0e1627;color:var(--fg);border:1px solid var(--line);border-radius:9px';
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = 'Auto';
+  sel.appendChild(autoOpt);
+  let validSelected = '';
+  for (const item of driveLetters) {
+    const opt = document.createElement('option');
+    opt.value = item.letter;
+    opt.textContent = item.free ? item.letter : (item.letter + ' (in use)');
+    opt.disabled = !item.free;
+    if (item.free && selectedVal === item.letter) validSelected = item.letter;
+    sel.appendChild(opt);
+  }
+  sel.value = validSelected;
+  sel.addEventListener('change', () => onChange(sel.value));
+  return sel;
+}
 
 function el(id) { return document.getElementById(id); }
 function esc(v) {
@@ -267,13 +294,44 @@ async function refresh() {
       `;
       const mountBtn = row.querySelector('.mount-btn');
       if (mountBtn) {
+        if (s.airDrive && Array.isArray(s.airDrive.driveLetters) && s.airDrive.driveLetters.length > 0) {
+          const sel = createDriveSelect(
+            s.airDrive.driveLetters,
+            selectedDriveLetters.get(t.localPort) || '',
+            (val) => {
+              if (val) selectedDriveLetters.set(t.localPort, val);
+              else selectedDriveLetters.delete(t.localPort);
+            }
+          );
+          mountBtn.parentNode.insertBefore(sel, mountBtn);
+        }
+        let modeSel = null;
+        if (s.airDrive && s.airDrive.platform === 'win32') {
+          modeSel = document.createElement('select');
+          modeSel.className = 'drive-select';
+          modeSel.title = 'Network Drive: faster folder browsing for media. Local Drive: use if an app refuses Network Drives.';
+          const savedMode = (() => { try { return localStorage.getItem('p2pbeam.airdrive.mountMode') === 'local' ? 'local' : 'network'; } catch { return 'network'; } })();
+          modeSel.innerHTML = '<option value="network">Network Drive (Fast)</option><option value="local">Local Drive (Compat)</option>';
+          modeSel.value = savedMode;
+          modeSel.addEventListener('change', () => {
+            try { localStorage.setItem('p2pbeam.airdrive.mountMode', modeSel.value); } catch {}
+          });
+          mountBtn.parentNode.insertBefore(modeSel, mountBtn);
+        }
         mountBtn.addEventListener('click', async () => {
           mountBtn.disabled = true;
           mountBtn.textContent = 'Mounting…';
           el('pair-msg').textContent = 'Mapping Air-Drive…';
+          const chosen = selectedDriveLetters.get(t.localPort) || '';
+          const mountMode = modeSel ? modeSel.value : undefined;
           try {
-            const r = await api('POST', '/api/airdrive/mount', { localPort: t.localPort, openExplorer: true });
-            el('pair-msg').textContent = `Mounted Air-Drive (${r.method}) at ${r.target}`;
+            const r = await api('POST', '/api/airdrive/mount', {
+              localPort: t.localPort,
+              target: chosen || undefined,
+              mountMode,
+              openExplorer: true
+            });
+            el('pair-msg').textContent = `Mounted Air-Drive (${r.method}, ${r.mountMode === 'local' ? 'Local' : 'Network'}) at ${r.target}`;
             await refresh();
           } catch (e) {
             el('pair-msg').textContent = 'Mount error: ' + e.message;
@@ -331,6 +389,15 @@ async function boot() {
     el('login-err').textContent = e.message;
   }
 }
+
+el('clear-logs-btn').addEventListener('click', async () => {
+  try {
+    await api('POST', '/api/logs/clear', {});
+    el('logs-box').textContent = 'No logs yet.';
+  } catch (e) {
+    el('pair-msg').textContent = e.message;
+  }
+});
 
 el('token-save').addEventListener('click', async () => {
   const val = el('token-input').value.trim();
