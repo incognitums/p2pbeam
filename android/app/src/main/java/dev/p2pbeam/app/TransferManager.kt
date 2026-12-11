@@ -45,6 +45,7 @@ data class TransferJob(
     val sourceUrl: String = "",
     val fileShareUrl: String = "",
     val remoteDir: String = "",
+    val relativeSubdir: String = "",
     val stagedFilePath: String = "",
     val state: TransferState = TransferState.QUEUED,
     val bytesDone: Long = 0L,
@@ -133,7 +134,7 @@ object TransferManager {
         }
     }
 
-    fun enqueueDownload(context: Context, urlStr: String): TransferJob {
+    fun enqueueDownload(context: Context, urlStr: String, relativeSubdir: String = ""): TransferJob {
         val appContext = context.applicationContext
         cleanupOrphanTempFiles(appContext)
         val safeName = deriveDownloadName(urlStr)
@@ -143,8 +144,9 @@ object TransferManager {
             direction = TransferDirection.DOWNLOAD,
             fileName = safeName,
             sourceUrl = urlStr,
+            relativeSubdir = relativeSubdir,
             state = TransferState.QUEUED,
-            statusText = "Queued download: $safeName",
+            statusText = if (relativeSubdir.isBlank()) "Queued download: $safeName" else "Queued: $relativeSubdir/$safeName",
         )
         synchronized(lock) {
             jobs.add(InternalJob(job))
@@ -570,7 +572,12 @@ object TransferManager {
             urlStr
         }
         val digest = MessageDigest.getInstance("SHA-256")
-        val target = LocalStorageManager.openDownloadTarget(appContext, safeName, isApk)
+        val target = LocalStorageManager.openDownloadTarget(
+            appContext,
+            safeName,
+            isApk,
+            item.snapshot.relativeSubdir,
+        )
         val finalName = target.finalName
         val savedLabel = target.savedLabel
         var apkFile: File? = null

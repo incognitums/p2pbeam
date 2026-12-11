@@ -613,29 +613,58 @@ async function createClientConsole(options = {}) {
           }
         });
 
+        let listenPort = target.localPort;
         let router;
         try {
-          router = await createSmartLoopbackRouter({
-            p2pPort,
-            localPort: target.localPort,
-            onProxyError: (err, stage) => {
-              pushLog(`proxy error on ${target.name} (${stage}): ${(err && (err.code || err.message)) || 'unknown'}`);
-            },
-            onFallback: () => {
-              if (tunnelEntry) {
-                tunnelEntry.transport = 'p2p';
-                tunnelEntry.lanHost = null;
+          try {
+            router = await createSmartLoopbackRouter({
+              p2pPort,
+              localPort: listenPort,
+              onProxyError: (err, stage) => {
+                pushLog(`proxy error on ${target.name} (${stage}): ${(err && (err.code || err.message)) || 'unknown'}`);
+              },
+              onFallback: () => {
+                if (tunnelEntry) {
+                  tunnelEntry.transport = 'p2p';
+                  tunnelEntry.lanHost = null;
+                }
+                pushLog(`LAN Direct dropped on ${target.name}; fell back to P2P`);
+                if (tunnelEntry && enableLanDirect && !tunnelEntry.closed && !tunnelEntry.lanRetryTimer) {
+                  tunnelEntry.lanRetryTimer = setTimeout(() => {
+                    tunnelEntry.lanRetryTimer = null;
+                    tryUpgradeTunnelLanDirect(tunnelEntry, false).catch(() => {});
+                  }, 10_000);
+                  if (tunnelEntry.lanRetryTimer.unref) tunnelEntry.lanRetryTimer.unref();
+                }
               }
-              pushLog(`LAN Direct dropped on ${target.name}; fell back to P2P`);
-              if (tunnelEntry && enableLanDirect && !tunnelEntry.closed && !tunnelEntry.lanRetryTimer) {
-                tunnelEntry.lanRetryTimer = setTimeout(() => {
-                  tunnelEntry.lanRetryTimer = null;
-                  tryUpgradeTunnelLanDirect(tunnelEntry, false).catch(() => {});
-                }, 10_000);
-                if (tunnelEntry.lanRetryTimer.unref) tunnelEntry.lanRetryTimer.unref();
+            });
+          } catch (bindErr) {
+            if (!bindErr || bindErr.code !== 'EADDRINUSE') throw bindErr;
+            const freePort = await findFreeLoopbackPort();
+            pushLog(`port ${listenPort} is already in use; binding ${target.name} to 127.0.0.1:${freePort}`);
+            listenPort = freePort;
+            router = await createSmartLoopbackRouter({
+              p2pPort,
+              localPort: listenPort,
+              onProxyError: (err, stage) => {
+                pushLog(`proxy error on ${target.name} (${stage}): ${(err && (err.code || err.message)) || 'unknown'}`);
+              },
+              onFallback: () => {
+                if (tunnelEntry) {
+                  tunnelEntry.transport = 'p2p';
+                  tunnelEntry.lanHost = null;
+                }
+                pushLog(`LAN Direct dropped on ${target.name}; fell back to P2P`);
+                if (tunnelEntry && enableLanDirect && !tunnelEntry.closed && !tunnelEntry.lanRetryTimer) {
+                  tunnelEntry.lanRetryTimer = setTimeout(() => {
+                    tunnelEntry.lanRetryTimer = null;
+                    tryUpgradeTunnelLanDirect(tunnelEntry, false).catch(() => {});
+                  }, 10_000);
+                  if (tunnelEntry.lanRetryTimer.unref) tunnelEntry.lanRetryTimer.unref();
+                }
               }
-            }
-          });
+            });
+          }
         } catch (routerErr) {
           try { await session.close(); } catch {}
           throw routerErr;
@@ -643,14 +672,14 @@ async function createClientConsole(options = {}) {
 
         tunnelEntry = {
           name: target.name,
-          localPort: target.localPort,
+          localPort: listenPort,
           p2pPort,
           router,
           transport: 'p2p',
           lanHost: null,
           closed: false,
           lanRetryTimer: null,
-          url: `http://127.0.0.1:${target.localPort}`,
+          url: `http://127.0.0.1:${listenPort}`,
           session,
           everMuxActive: false,
           probingDrop: false,

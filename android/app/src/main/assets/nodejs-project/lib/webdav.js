@@ -346,6 +346,25 @@ async function handleWebDavRequest(req, res, url, ctx) {
       'Cache-Control': 'no-store'
     };
 
+    const trackStreamDownload = (rs, startOffset) => {
+      if (method !== 'GET' || total <= 0) return;
+      let recorded = false;
+      let sentBytes = 0;
+      const threshold = Math.min(total, 512 * 1024);
+      const tryRecord = (completed) => {
+        if (recorded) return;
+        if (completed ? (startOffset === 0 && sentBytes >= total) : (sentBytes > threshold)) {
+          recorded = true;
+          ctx.recordTransfer('download', rel, total, null);
+        }
+      };
+      rs.on('data', (chunk) => {
+        sentBytes += chunk.length;
+        tryRecord(false);
+      });
+      rs.on('end', () => tryRecord(true));
+    };
+
     const rangeHdr = String(req.headers.range || '');
     const m = rangeHdr.match(/^bytes=(\d+)-(\d*)$/i);
     if (m && total > 0) {
@@ -357,23 +376,23 @@ async function handleWebDavRequest(req, res, url, ctx) {
         return;
       }
       const len = end - start + 1;
-      if (method === 'GET' && start === 0) ctx.recordTransfer('download', rel, total, null);
       res.writeHead(206, Object.assign({}, commonHeaders, {
         'Content-Range': `bytes ${start}-${end}/${total}`,
         'Content-Length': len
       }));
       if (method === 'HEAD') { res.end(); return; }
       const rs = fs.createReadStream(target, { start, end });
+      trackStreamDownload(rs, start);
       rs.on('error', () => { if (!res.headersSent) res.writeHead(500); res.end(); });
       res.on('close', () => rs.destroy());
       rs.pipe(res);
       return;
     }
 
-    if (method === 'GET' && total > 0) ctx.recordTransfer('download', rel, total, null);
     res.writeHead(200, Object.assign({}, commonHeaders, { 'Content-Length': total }));
     if (method === 'HEAD' || total === 0) { res.end(); return; }
     const rs = fs.createReadStream(target);
+    trackStreamDownload(rs, 0);
     rs.on('error', () => { if (!res.headersSent) res.writeHead(500); res.end(); });
     res.on('close', () => rs.destroy());
     rs.pipe(res);

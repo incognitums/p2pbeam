@@ -31,11 +31,13 @@
 
 ---
 
-## Key Highlights (`v0.6.16` CLI / `v0.6.16-slim` Android)
+## Key Highlights (`v0.6.17` CLI / `v0.6.17-slim` Android)
 
-- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** Connects across the internet via end-to-end encrypted `HyperDHT` E2EE, automatically upgrades same-LAN traffic to a direct **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + 256-bit token)** fast path, and falls back seamlessly to P2P when switching networks — with hardened auth error classification (prevents false lockouts on transient timeouts), serialized tunnel recovery (`EADDRINUSE`-safe on concurrent auto-recovery), and hop-by-hop proxy hardening.
-- **Air-Drive (WebDAV `/dav/` & Windows Drive Selector `Auto` / `Z:`–`D:`):** Mount any PC or NAS folder on your phone or desktop, or mount your phone's storage in Windows Explorer with one click — featuring a **custom drive-letter selector (`Auto` + `Z:`–`D:` with immediate busy-drive detection)**, **real RFC 4331 disk quota** (shows actual free/total GB in Windows Explorer instead of `1.00 PB`), **`🚀 Enable Unlimited (rclone)`** (auto-managed `rclone` + `WinFsp`, 4-stream chunked read with timeout/retry/write-back resilience & clean exit unmount), **`🔓 Unlock 4 GB`**, persistent `SmartLoopbackRouter` (`localPort` & static `p2pPort` preserved across Phone→PC LAN↔P2P failover, proactive LAN IP/port hot-swap, and stale P2P tunnel auto-reconnect), and bounded-concurrency `PROPFIND` directory listing.
-- **Native Android App (`v0.6.16-slim`, ~17.9 MB, `arm64-v8a`):**
+- **Server Console "Connect to Peer" Tab (Windows ↔ Linux):** Paste `B2.` / `BEAM1.` / `BEAM1E.` pairing codes or load `.p2pbeam` bundles directly inside the main Server Console (`18889`) to connect to another PC/NAS/phone without launching a separate client UI — with automatic free loopback port fallback on `EADDRINUSE`, one-click Web Share, and Air-Drive mount.
+- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** Connects across the internet via end-to-end encrypted `HyperDHT` E2EE, automatically upgrades same-LAN traffic to a direct **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + 256-bit token)** fast path, and falls back seamlessly to P2P when switching networks — with hardened auth error classification, serialized tunnel recovery, loopback P2P `keepAlive: false` (eliminates stale `ECONNRESET` retries), and client-cancel log filtering.
+- **Air-Drive (WebDAV `/dav/` & Windows Drive Selector `Auto` / `Z:`–`D:`):** Mount any PC or NAS folder on your phone or desktop, or mount your phone's storage in Windows Explorer with one click — featuring a **custom drive-letter selector (`Auto` + `Z:`–`D:` with immediate busy-drive detection)**, **real RFC 4331 disk quota**, **`🚀 Enable Unlimited (rclone)`** (`rclone` + `WinFsp` tuned with `--vfs-read-chunk-streams=1`, `--vfs-read-chunk-size=256K` scaling to `64M`, `--buffer-size=0`, `--dir-cache-time=30s` so media folders open fast without pre-fetching 32 MB per file), **`🔓 Unlock 4 GB`**, persistent `SmartLoopbackRouter`, and real transfer-size WebDAV download logging (`> 512 KB` or full file).
+- **Native Android App (`v0.6.17-slim`, ~17.9 MB, `arm64-v8a`):**
+  - **Recursive Folder Download (No `.zip`):** Tap **Download Folder** on any remote folder to queue all files and subfolders directly into `ALL_FILES`, `SAF_TREE`, or `MediaStore` while preserving the full directory hierarchy — ideal for large folders without `.zip` RAM limits.
   - **Unicode / Thai Filename Downloads & Unified Dark-Navy Dialogs:** Full RFC 5987 `filename*` download/ZIP headers with `/dav/`-first non-ASCII fallback (works even against `<= v0.6.14` servers), safe UTF-8 filename sanitization & short `.part` temp names, opt-in **`🐞 Debug Logging`** (1 MB rotating log, redacted sharing/export, and always-on `crash.log`), and consistent dark-navy AlertDialogs & text inputs.
   - Distinct **Emerald-Green Download (`#16A34A`)** and **Sky-Blue Upload (`#0EA5E9`)** tray icons across List / Compact / Details views, Transfer Queue, In-App Previewer, and Web File Share.
   - Zero-dependency native **Background Audio Player** (`MediaSession` Lock Screen controls, persistent Mini-Player bar, **full-screen swipeable Player ↔ Playlist**, long-press/handle **drag-and-drop track reordering**, Shuffle/Repeat, Speed `0.75x–2x` & Sleep Timer pickers, auto-resume) and **Full-Screen Video Player** (edge-to-edge dark cutout support, `-10s/+10s` double-tap seek, speed picker, rotation toggle, screen lock).
@@ -57,7 +59,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### Android App (`v0.6.16-slim`)
+### Android App (`v0.6.17-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -73,7 +75,7 @@
 
 ### Prerequisites
 - **PC / Server:** `Node.js >= 20` (on Windows, install **WinFsp** if you want unlimited-size drive mounts via `rclone`)
-- **Android:** Download `p2pbeam-android-0.6.16-slim.apk` (`arm64-v8a`) from [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **Android:** Download `p2pbeam-android-0.6.17-slim.apk` (`arm64-v8a`) from [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### Installation (Windows / Linux / macOS / NAS / Termux)
 ```sh
@@ -167,7 +169,7 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.16-slim`)
+## 4. Android App (`v0.6.17-slim`)
 
 - **Color-Coded Transfer Actions & Unified Dark-Navy UI:** Consistent **Green Download (`#16A34A` / `#10B981`)** and **Sky-Blue Upload (`#0EA5E9` / `#0284C7`)** tray icons across List / Compact / Details views, Bottom Sheet, Transfer Queue, Previewer (`Save`), and Web File Share — paired with unified dark-navy cards & styled inputs across all dialogs and **RFC 5987 Unicode/Thai filename downloads** (`/dav/`-first non-ASCII fallback).
 - **Clean 3-Tab Home UI & Opt-In Debug Logging:** Organized into **Connect** / **Share** / **Files** (retaining your last browsed Local folder when switching tabs) plus **⚙ Settings** (Device Public Key, Full Storage Access, custom Download folder, Preview Cache cleanup, Background & Battery setup, and opt-in **`🐞 Debug Logging`** with 1 MB rotation, `crash.log`, automatic secret redaction & `.log` share/export) and live **`· ⚡ LAN`** route badges.

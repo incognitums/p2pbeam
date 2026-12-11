@@ -55,6 +55,7 @@ const {
   defaultLockoutStatePath
 } = require('./lib/clients');
 const { createFileShareServer } = require('./lib/fileshare');
+const { createClientConsole } = require('./console-client');
 const {
   createToken,
   readJsonBody,
@@ -380,6 +381,95 @@ async function createServerConsole(options = {}) {
   const gateProc = new ManagedProcess('p2pgate', (stream, line) => appendLog(stateDir, `gate:${stream}`, line));
   let fileShareHandle = null;
   let fileShareLanDirect = null;
+  let peerClientPromise = null;
+  let peerClientInstance = null;
+
+  async function ensurePeerClient() {
+    if (peerClientInstance) return peerClientInstance;
+    if (!peerClientPromise) {
+      peerClientPromise = createClientConsole({
+        port: 0,
+        stateDir: path.join(stateDir, 'peer-client'),
+        enableLanDirect,
+        allowLoopbackLanDirect
+      }).then((inst) => {
+        peerClientInstance = inst;
+        return inst;
+      }).catch((err) => {
+        peerClientPromise = null;
+        throw err;
+      });
+    }
+    return peerClientPromise;
+  }
+
+  function readRawBodyLimited(req, maxBytes = 256 * 1024) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let total = 0;
+      req.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          req.destroy();
+          reject(new Error('REQUEST_BODY_TOO_LARGE'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => resolve(Buffer.concat(chunks)));
+      req.on('error', reject);
+    });
+  }
+
+  async function forwardPeerClientApi(req, res, targetPath, { requireLocal = false } = {}) {
+    if (requireLocal && allowRemote) {
+      sendJson(res, 403, { ok: false, error: 'LOCAL_ONLY' });
+      return;
+    }
+    const pc = await ensurePeerClient();
+    const bodyBuf = req.method === 'GET' || req.method === 'HEAD'
+      ? null
+      : await readRawBodyLimited(req, 256 * 1024);
+    const headers = {
+      authorization: 'Bearer ' + pc.token,
+      connection: 'close'
+    };
+    if (bodyBuf && bodyBuf.length > 0) {
+      headers['content-type'] = req.headers['content-type'] || 'application/json';
+      headers['content-length'] = String(bodyBuf.length);
+    }
+    await new Promise((resolve) => {
+      const proxyReq = http.request({
+        hostname: '127.0.0.1',
+        port: pc.port,
+        path: targetPath,
+        method: req.method,
+        headers
+      }, (proxyRes) => {
+        const resChunks = [];
+        proxyRes.on('data', (c) => resChunks.push(c));
+        proxyRes.on('end', () => {
+          const payload = Buffer.concat(resChunks);
+          res.writeHead(proxyRes.statusCode || 502, {
+            'content-type': proxyRes.headers['content-type'] || 'application/json; charset=utf-8',
+            'cache-control': 'no-store'
+          });
+          res.end(payload);
+          resolve();
+        });
+      });
+      proxyReq.on('error', (err) => {
+        if (!res.headersSent) {
+          sendJson(res, 502, { ok: false, error: 'PEER_CLIENT_UNREACHABLE: ' + err.message });
+        }
+        resolve();
+      });
+      if (bodyBuf && bodyBuf.length > 0) {
+        proxyReq.write(bodyBuf);
+      }
+      proxyReq.end();
+    });
+  }
 
   async function stopFileShareLanDirect() {
     if (fileShareLanDirect) {
@@ -1048,6 +1138,41 @@ async function createServerConsole(options = {}) {
     }
 
     if (!pathname.startsWith('/api/')) {
+      if (req.method === 'GET' && pathname === '/api/peer-client/status') {
+        await forwardPeerClientApi(req, res, '/api/status');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/preview') {
+        await forwardPeerClientApi(req, res, '/api/preview');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/connect') {
+        await forwardPeerClientApi(req, res, '/api/connect');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/disconnect') {
+        await forwardPeerClientApi(req, res, '/api/disconnect');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/identity/reset') {
+        await forwardPeerClientApi(req, res, '/api/identity/reset');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/airdrive/mount') {
+        await forwardPeerClientApi(req, res, '/api/airdrive/mount', { requireLocal: true });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/airdrive/unmount') {
+        await forwardPeerClientApi(req, res, '/api/airdrive/unmount', { requireLocal: true });
+        return;
+      }
+
       sendJson(res, 404, { ok: false, error: 'NOT_FOUND' });
       return;
     }
@@ -1506,6 +1631,41 @@ async function createServerConsole(options = {}) {
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/peer-client/status') {
+        await forwardPeerClientApi(req, res, '/api/status');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/preview') {
+        await forwardPeerClientApi(req, res, '/api/preview');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/connect') {
+        await forwardPeerClientApi(req, res, '/api/connect');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/disconnect') {
+        await forwardPeerClientApi(req, res, '/api/disconnect');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/identity/reset') {
+        await forwardPeerClientApi(req, res, '/api/identity/reset');
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/airdrive/mount') {
+        await forwardPeerClientApi(req, res, '/api/airdrive/mount', { requireLocal: true });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-client/airdrive/unmount') {
+        await forwardPeerClientApi(req, res, '/api/airdrive/unmount', { requireLocal: true });
+        return;
+      }
+
       sendJson(res, 404, { ok: false, error: 'NOT_FOUND' });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err.message || String(err) });
@@ -1526,6 +1686,16 @@ async function createServerConsole(options = {}) {
   writeJsonPrivate(runtimePath, { pid: process.pid, host, allowRemote, port: actualPort, token });
 
   async function closeAll() {
+    if (peerClientInstance) {
+      try { await peerClientInstance.close(); } catch {}
+      peerClientInstance = null;
+    } else if (peerClientPromise) {
+      try {
+        const inst = await peerClientPromise;
+        await inst.close();
+      } catch {}
+    }
+    peerClientPromise = null;
     await closeAllPeerSessions();
     gateProc.stop();
     await stopFileShareLanDirect();

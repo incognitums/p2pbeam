@@ -1,6 +1,6 @@
 {
   "name": "p2pbeam",
-  "version": "0.6.16",
+  "version": "0.6.17",
   "description": "Direct P2P file sharing over p2pgate on loopback (zero Cloud, zero Tailscale)",
   "license": "Apache-2.0",
   "author": "incognitums",

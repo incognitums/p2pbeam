@@ -7,11 +7,75 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
-function pickFreeDriveLetter() {
-  for (const letter of ['Z:', 'Y:', 'X:', 'W:', 'V:', 'U:', 'P:', 'M:']) {
+const WINDOWS_DRIVE_LETTERS = [
+  'Z:', 'Y:', 'X:', 'W:', 'V:', 'U:', 'T:', 'S:', 'R:', 'Q:', 'P:', 'O:',
+  'N:', 'M:', 'L:', 'K:', 'J:', 'I:', 'H:', 'G:', 'F:', 'E:', 'D:',
+];
+
+function parseWindowsDrivesOutput(stdout) {
+  const used = new Set();
+  const re = /\b([A-Za-z]):\\/g;
+  let m;
+  while ((m = re.exec(String(stdout || ''))) !== null) {
+    used.add(m[1].toUpperCase() + ':');
+  }
+  return used;
+}
+
+function buildDriveLettersList(usedSet) {
+  return WINDOWS_DRIVE_LETTERS.map((letter) => ({
+    letter,
+    free: !usedSet.has(letter),
+  }));
+}
+
+function listWindowsDriveLettersFallback() {
+  const out = [];
+  for (const letter of WINDOWS_DRIVE_LETTERS) {
+    let free = true;
     try {
-      if (!fs.existsSync(letter + '\\')) return letter;
+      free = !fs.existsSync(letter + '\\');
     } catch {}
+    out.push({ letter, free });
+  }
+  return out;
+}
+
+function listWindowsDriveLetters(platform = process.platform) {
+  if (platform !== 'win32') return null;
+  if (process.platform !== 'win32') {
+    return WINDOWS_DRIVE_LETTERS.map((letter) => ({ letter, free: true }));
+  }
+  try {
+    const res = spawnSync(winSystemBin('fsutil.exe'), ['fsinfo', 'drives'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 2000,
+    });
+    if (res && res.status === 0 && res.stdout) {
+      return buildDriveLettersList(parseWindowsDrivesOutput(res.stdout));
+    }
+  } catch {}
+  return listWindowsDriveLettersFallback();
+}
+
+async function listWindowsDriveLettersAsync(platform = process.platform) {
+  if (platform !== 'win32') return null;
+  if (process.platform !== 'win32') {
+    return WINDOWS_DRIVE_LETTERS.map((letter) => ({ letter, free: true }));
+  }
+  const res = await runCmdAsync(winSystemBin('fsutil.exe'), ['fsinfo', 'drives'], { timeoutMs: 2000 });
+  if (res && res.status === 0 && res.stdout) {
+    return buildDriveLettersList(parseWindowsDrivesOutput(res.stdout));
+  }
+  return listWindowsDriveLettersFallback();
+}
+
+function pickFreeDriveLetter() {
+  const list = listWindowsDriveLetters('win32') || [];
+  const freeSet = new Set(list.filter((d) => d.free).map((d) => d.letter));
+  for (const letter of ['Z:', 'Y:', 'X:', 'W:', 'V:', 'U:', 'P:', 'M:']) {
+    if (freeSet.has(letter)) return letter;
   }
   return 'Z:';
 }
@@ -190,12 +254,27 @@ async function ensureWindowsWebClientRunning({ platform = process.platform } = {
   return { running: false, startedBy: 'failed' };
 }
 
+const activeRcloneHandles = new Set();
+let rcloneExitHookInstalled = false;
+
+function registerRcloneHandle(handle) {
+  activeRcloneHandles.add(handle);
+  if (rcloneExitHookInstalled) return;
+  rcloneExitHookInstalled = true;
+  process.once('exit', () => {
+    for (const h of Array.from(activeRcloneHandles)) {
+      unmountWebDav(h);
+    }
+  });
+}
+
 async function mountWebDav({
   localPort,
   target,
   openExplorer = true,
   dryRun = false,
   platform = process.platform,
+  onExit = null,
 } = {}) {
   const port = Number(localPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -234,6 +313,13 @@ async function mountWebDav({
   }
 
   if (platform === 'win32') {
+    if (target) {
+      const letters = await listWindowsDriveLettersAsync('win32');
+      const hit = Array.isArray(letters) ? letters.find((d) => d.letter === resolvedTarget) : null;
+      if (hit && !hit.free) {
+        return { ok: false, error: `Drive ${resolvedTarget} is already in use`, davUrl: davDisplayUrl };
+      }
+    }
     const rclonePath = await findRcloneBinary({ platform });
     const winfspInstalled = hasWinFsp({ platform });
     if (rclonePath && winfspInstalled) {
@@ -247,10 +333,17 @@ async function mountWebDav({
           '--webdav-vendor=other',
           '--vfs-cache-mode=writes',
           '--vfs-cache-max-age=5s',
-          '--dir-cache-time=5s',
-          '--vfs-read-chunk-streams=4',
-          '--vfs-read-chunk-size=4M',
-          '--buffer-size=32M',
+          '--vfs-write-back=2s',
+          '--dir-cache-time=30s',
+          '--attr-timeout=5s',
+          '--vfs-read-chunk-streams=1',
+          '--vfs-read-chunk-size=256K',
+          '--vfs-read-chunk-size-limit=64M',
+          '--buffer-size=0',
+          '--contimeout=10s',
+          '--timeout=30s',
+          '--low-level-retries=5',
+          '--retries=3',
           '--volname=p2pbeam',
         ],
         { stdio: 'ignore', windowsHide: true }
@@ -266,8 +359,7 @@ async function mountWebDav({
         }
       }
       if (mounted) {
-        if (openExplorer) openWindowsExplorer(resolvedTarget);
-        return {
+        const handle = {
           ok: true,
           method: 'rclone',
           target: resolvedTarget,
@@ -275,6 +367,15 @@ async function mountWebDav({
           davUrl: davDisplayUrl,
           unlimited: true,
         };
+        registerRcloneHandle(handle);
+        child.once('exit', (code, signal) => {
+          activeRcloneHandles.delete(handle);
+          if (typeof onExit === 'function') {
+            try { onExit({ code, signal, target: resolvedTarget, child }); } catch {}
+          }
+        });
+        if (openExplorer) openWindowsExplorer(resolvedTarget);
+        return handle;
       }
       try { child.kill('SIGTERM'); } catch {}
       if (child.pid) {
@@ -327,18 +428,38 @@ async function mountWebDav({
     fs.mkdirSync(resolvedTarget, { recursive: true });
     const child = spawn(
       rcloneBin,
-      ['mount', ':webdav:', resolvedTarget, '--webdav-url=' + davDisplayUrl, '--webdav-vendor=other', '--vfs-cache-mode=writes'],
+      [
+        'mount',
+        ':webdav:',
+        resolvedTarget,
+        '--webdav-url=' + davDisplayUrl,
+        '--webdav-vendor=other',
+        '--vfs-cache-mode=writes',
+        '--vfs-write-back=2s',
+        '--contimeout=10s',
+        '--timeout=30s',
+        '--low-level-retries=5',
+        '--retries=3',
+      ],
       { stdio: 'ignore' }
     );
     await waitMs(800);
     if (child.exitCode === null) {
-      return {
+      const handle = {
         ok: true,
         method: 'rclone',
         target: resolvedTarget,
         child,
         davUrl: davDisplayUrl,
       };
+      registerRcloneHandle(handle);
+      child.once('exit', (code, signal) => {
+        activeRcloneHandles.delete(handle);
+        if (typeof onExit === 'function') {
+          try { onExit({ code, signal, target: resolvedTarget, child }); } catch {}
+        }
+      });
+      return handle;
     }
   }
 
@@ -365,6 +486,7 @@ async function mountWebDav({
 
 function unmountWebDav(handle) {
   if (!handle) return;
+  activeRcloneHandles.delete(handle);
   try {
     if (handle.method === 'windows-net-use' && handle.target) {
       spawnSync(winSystemBin('net.exe'), ['use', handle.target, '/delete', '/y'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
@@ -394,6 +516,7 @@ function unmountWebDav(handle) {
  */
 async function unmountWebDavAsync(handle) {
   if (!handle) return;
+  activeRcloneHandles.delete(handle);
   try {
     if (handle.method === 'windows-net-use' && handle.target) {
       await runCmdAsync(winSystemBin('net.exe'), ['use', handle.target, '/delete', '/y'], { timeoutMs: 10000 });
@@ -545,6 +668,9 @@ async function getAirDriveCapabilities({ platform = process.platform, forceRefre
   const now = Date.now();
   const cached = capabilityCache.get(platform);
   if (!forceRefresh && cached && now - cached.at < CAPABILITY_CACHE_TTL_MS) {
+    if (platform === 'win32') {
+      return Object.assign({}, cached.value, { driveLetters: await listWindowsDriveLettersAsync(platform) });
+    }
     return cached.value;
   }
 
@@ -585,6 +711,7 @@ async function getAirDriveCapabilities({ platform = process.platform, forceRefre
       needsUnlock,
       canOneClickUnlimited,
       summaryLabel,
+      driveLetters: await listWindowsDriveLettersAsync(platform),
     };
     capabilityCache.set(platform, { at: now, value });
     return value;
@@ -605,6 +732,7 @@ async function getAirDriveCapabilities({ platform = process.platform, forceRefre
     needsUnlock: false,
     canOneClickUnlimited: false,
     summaryLabel: rclonePath ? 'Unlimited (rclone)' : 'Standard (WebDAV)',
+    driveLetters: null,
   };
   capabilityCache.set(platform, { at: now, value });
   return value;
@@ -742,6 +870,9 @@ async function installWindowsRclone({ dryRun = false, platform = process.platfor
 
 module.exports = {
   pickFreeDriveLetter,
+  parseWindowsDrivesOutput,
+  listWindowsDriveLetters,
+  listWindowsDriveLettersAsync,
   normalizeMountTarget,
   findFreeLoopbackPort,
   canMountLocally,

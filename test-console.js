@@ -1570,6 +1570,94 @@ async function main() {
       bridge.client.startClient = savedStartClient3;
       await cliRace.close();
     }
+
+    // 12. Server Console embedded Connect-to-Peer (/api/peer-client/*)
+    const peerCliSrvDir = path.join(tmpDir, 'srv-peer-cli');
+    const peerCliSrv = await createServerConsole({
+      port: 0,
+      stateDir: peerCliSrvDir,
+      autoStart: false,
+      allowRemote: false
+    });
+    const peerCliRemoteSrv = await createServerConsole({
+      port: 0,
+      stateDir: path.join(tmpDir, 'srv-peer-cli-remote'),
+      autoStart: false,
+      allowRemote: true
+    });
+    try {
+      const stRes = await requestJson(peerCliSrv.port, '/api/peer-client/status', { token: peerCliSrv.token });
+      const prevRes = await requestJson(peerCliSrv.port, '/api/peer-client/preview', {
+        method: 'POST',
+        token: peerCliSrv.token,
+        body: { input: pairStr }
+      });
+      const resetRes = await requestJson(peerCliSrv.port, '/api/peer-client/identity/reset', {
+        method: 'POST',
+        token: peerCliSrv.token,
+        body: { stopShare: false }
+      });
+      const remoteMountRes = await requestJson(peerCliRemoteSrv.port, '/api/peer-client/airdrive/mount', {
+        method: 'POST',
+        token: peerCliRemoteSrv.token,
+        headers: { origin: `http://127.0.0.1:${peerCliRemoteSrv.port}` },
+        body: {}
+      });
+      check('Server Console /api/peer-client/* proxies status, preview, key reset, and enforces LOCAL_ONLY on Air-Drive',
+        stRes.status === 200 &&
+        Boolean(stRes.json && stRes.json.ok && /^[0-9a-f]{64}$/i.test(stRes.json.publicKeyHex)) &&
+        prevRes.status === 200 &&
+        Boolean(prevRes.json && prevRes.json.ok && prevRes.json.hostName === 'test-host' && prevRes.json.targets.length === 2) &&
+        resetRes.status === 200 &&
+        Boolean(resetRes.json && resetRes.json.ok && resetRes.json.publicKeyHex !== stRes.json.publicKeyHex) &&
+        remoteMountRes.status === 403 &&
+        remoteMountRes.json &&
+        remoteMountRes.json.error === 'LOCAL_ONLY');
+
+      // 12b. Connect fallback when target.localPort is already occupied (EADDRINUSE)
+      const blockerSrv = http.createServer((req, res) => res.end('ok'));
+      await new Promise((resolve) => blockerSrv.listen(0, '127.0.0.1', resolve));
+      const busyPort = blockerSrv.address().port;
+      const busyPair = encodePair({
+        masterSecret: SECRET,
+        password: 'pw',
+        target: 'files',
+        localPort: busyPort,
+        name: 'busy-host'
+      });
+      const savedStartClientBusy = bridge.client.startClient;
+      bridge.client.startClient = async (cfg) => {
+        const up = http.createServer((req, res) => res.end('ok'));
+        await new Promise((resolve) => up.listen(cfg.localPort, '127.0.0.1', resolve));
+        return {
+          muxActive: true,
+          activeConnections: 0,
+          close: async () => { try { await new Promise((r) => up.close(r)); } catch {} }
+        };
+      };
+      try {
+        const connRes = await requestJson(peerCliSrv.port, '/api/peer-client/connect', {
+          method: 'POST',
+          token: peerCliSrv.token,
+          body: { input: busyPair }
+        });
+        const assignedPort = connRes.json && connRes.json.tunnels && connRes.json.tunnels[0] && connRes.json.tunnels[0].localPort;
+        check('Connect falls back to free loopback port when target.localPort is already in use (EADDRINUSE)',
+          connRes.status === 200 &&
+          Boolean(connRes.json && connRes.json.ok && assignedPort && assignedPort !== busyPort));
+        await requestJson(peerCliSrv.port, '/api/peer-client/disconnect', {
+          method: 'POST',
+          token: peerCliSrv.token,
+          body: {}
+        });
+      } finally {
+        bridge.client.startClient = savedStartClientBusy;
+        await new Promise((resolve) => blockerSrv.close(resolve));
+      }
+    } finally {
+      await peerCliSrv.close();
+      await peerCliRemoteSrv.close();
+    }
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }

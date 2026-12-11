@@ -2132,6 +2132,71 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         Toast.makeText(this, "Queued: ${job.fileName}", Toast.LENGTH_SHORT).show()
     }
 
+    private fun queueRemoteFolderDownload(remoteRelPath: String, displayFolderName: String) {
+        val baseUrl = fileShareUrl.trimEnd('/')
+        if (baseUrl.isBlank()) {
+            Toast.makeText(this, "Not connected to file share", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val rootFolder = displayFolderName.trim().ifBlank { "folder" }
+        Toast.makeText(this, "Scanning $rootFolder...", Toast.LENGTH_SHORT).show()
+        thread {
+            val queuedItems = ArrayList<Pair<String, String>>()
+            val maxFiles = 2000
+            val maxDepth = 12
+            val queue = ArrayDeque<Triple<String, String, Int>>()
+            queue.add(Triple(remoteRelPath.trim('/'), rootFolder, 0))
+            var scanErr: String? = null
+
+            while (queue.isNotEmpty() && queuedItems.size < maxFiles) {
+                val (curRemote, curSubdir, depth) = queue.removeFirst()
+                val entries = try {
+                    LibraryUi.fetchRemoteListEntries(baseUrl, curRemote)
+                } catch (e: Exception) {
+                    if (scanErr == null) scanErr = e.message ?: "Scan error"
+                    continue
+                }
+                for (entry in entries) {
+                    if (entry.name == "." || entry.name == "..") continue
+                    val nextRemote = joinRel(curRemote, entry.name)
+                    if (entry.type == "dir") {
+                        if (depth < maxDepth) {
+                            queue.add(Triple(nextRemote, joinRel(curSubdir, entry.name), depth + 1))
+                        }
+                    } else {
+                        val dlUrl = "$baseUrl/api/download?path=" + Uri.encode(nextRemote)
+                        queuedItems.add(dlUrl to curSubdir)
+                        if (queuedItems.size >= maxFiles) break
+                    }
+                }
+            }
+
+            if (queuedItems.isNotEmpty()) {
+                for ((dlUrl, subdir) in queuedItems) {
+                    TransferManager.enqueueDownload(applicationContext, dlUrl, subdir)
+                }
+            }
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when {
+                    queuedItems.isEmpty() && scanErr != null -> {
+                        Toast.makeText(this, "Folder scan failed: $scanErr", Toast.LENGTH_SHORT).show()
+                    }
+                    queuedItems.isEmpty() -> {
+                        Toast.makeText(this, "No files found in $rootFolder", Toast.LENGTH_SHORT).show()
+                    }
+                    queuedItems.size >= maxFiles -> {
+                        Toast.makeText(this, "Queued first $maxFiles file(s) from $rootFolder", Toast.LENGTH_LONG).show()
+                    }
+                    else -> {
+                        Toast.makeText(this, "Queued ${queuedItems.size} file(s) from $rootFolder", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
     private fun updateTransferUi(jobs: List<TransferJob>, activeJob: TransferJob?) {
         val pendingCount = jobs.count { !it.isTerminal() }
         val qRadius = FileViewUi.dp(this, 11).toFloat()
@@ -5114,6 +5179,18 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                             Toast.LENGTH_SHORT,
                         ).show()
                     },
+                ),
+            )
+            actions.add(
+                SheetAction(
+                    icon = "📁",
+                    iconResId = R.drawable.ic_download_tray,
+                    iconBgHex = "#2563EB",
+                    title = "Download Folder",
+                    subtitle = "Download all files & subfolders (no .zip)",
+                    accentHex = "#0B1D39",
+                    strokeHex = "#3B82F6",
+                    onClick = { queueRemoteFolderDownload(rel, entry.name) },
                 ),
             )
             actions.add(

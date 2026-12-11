@@ -695,14 +695,94 @@ object LocalStorageManager {
         return outFile to sha
     }
 
-    fun openDownloadTarget(context: Context, safeName: String, isApk: Boolean): DownloadTarget {
+    private fun sanitizeSubdirSegments(relativeSubdir: String): List<String> {
+        if (relativeSubdir.isBlank()) return emptyList()
+        val out = mutableListOf<String>()
+        for (rawSeg in relativeSubdir.split('/', '\\')) {
+            val cleaned = rawSeg
+                .trim()
+                .replace(Regex("[\\x00-\\x1f<>:\"|?*]"), "_")
+                .trim('.')
+                .trim()
+            if (cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
+                out.add(cleaned)
+            }
+        }
+        return out
+    }
+
+    private fun resolveOrCreateSafSubdir(
+        context: Context,
+        treeUri: Uri,
+        rootDocId: String,
+        segments: List<String>,
+    ): String {
+        var curDocId = rootDocId
+        for (seg in segments) {
+            var foundId: String? = null
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, curDocId)
+            try {
+                context.contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (c.moveToNext()) {
+                        val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+                        val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                        val id = if (idIdx >= 0) c.getString(idIdx) else null
+                        if (id != null && name != null &&
+                            mime == DocumentsContract.Document.MIME_TYPE_DIR &&
+                            name.equals(seg, ignoreCase = true)
+                        ) {
+                            foundId = id
+                            break
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            curDocId = foundId ?: run {
+                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, curDocId)
+                val created = DocumentsContract.createDocument(
+                    context.contentResolver,
+                    parentUri,
+                    DocumentsContract.Document.MIME_TYPE_DIR,
+                    seg,
+                ) ?: throw IllegalStateException("Cannot create subfolder $seg")
+                DocumentsContract.getDocumentId(created)
+            }
+        }
+        return curDocId
+    }
+
+    fun openDownloadTarget(
+        context: Context,
+        safeName: String,
+        isApk: Boolean,
+        relativeSubdir: String = "",
+    ): DownloadTarget {
         val appContext = context.applicationContext
         val dest = getActiveDestination(appContext)
         val mime = guessMimeType(safeName, isApk)
+        val subdirSegments = sanitizeSubdirSegments(relativeSubdir)
+        val subdirSuffix = if (subdirSegments.isEmpty()) "" else "/" + subdirSegments.joinToString("/")
 
         when (dest.backend) {
             LocalBackend.ALL_FILES -> {
-                val dir = (dest.fileDir ?: defaultAllFilesDir()).apply { mkdirs() }
+                var dir = (dest.fileDir ?: defaultAllFilesDir()).apply { mkdirs() }
+                for (seg in subdirSegments) {
+                    dir = File(dir, seg).apply { mkdirs() }
+                }
                 val finalFile = resolveUniqueFile(dir, safeName)
                 val stream = finalFile.outputStream()
                 val label = "${formatAllFilesDisplayPath(dir)}/${finalFile.name}"
@@ -720,7 +800,12 @@ object LocalStorageManager {
             }
             LocalBackend.SAF_TREE -> {
                 val tree = dest.treeUri ?: throw IllegalStateException("SAF folder unavailable")
-                val docId = dest.docId ?: throw IllegalStateException("SAF docId unavailable")
+                val rootDocId = dest.docId ?: throw IllegalStateException("SAF docId unavailable")
+                val docId = if (subdirSegments.isEmpty()) {
+                    rootDocId
+                } else {
+                    resolveOrCreateSafSubdir(appContext, tree, rootDocId, subdirSegments)
+                }
                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
                 val existing = listSafChildNames(appContext, tree, docId)
                 val uniqueName = resolveUniqueNameAgainst(safeName) { candidate ->
@@ -742,7 +827,7 @@ object LocalStorageManager {
                     } catch (_: Exception) {}
                     throw e
                 }
-                val label = "${dest.displayPath.trimEnd('/')}/$actualName"
+                val label = "${dest.displayPath.trimEnd('/')}$subdirSuffix/$actualName"
                 return DownloadTarget(
                     outputStream = stream,
                     finalName = actualName,
@@ -759,7 +844,12 @@ object LocalStorageManager {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     throw IllegalStateException("MediaStore requires Android 10+")
                 }
-                val rel = normalizeMediaRelPath(dest.mediaRelPath)
+                val baseRel = normalizeMediaRelPath(dest.mediaRelPath)
+                val rel = if (subdirSegments.isEmpty()) {
+                    baseRel
+                } else {
+                    normalizeMediaRelPath("$baseRel/${subdirSegments.joinToString("/")}")
+                }
                 val finalName = resolveUniqueMediaName(appContext, rel, safeName)
                 val cv = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, finalName)

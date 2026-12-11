@@ -90,6 +90,7 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
     <nav class="nav">
       <button class="nav-btn active" data-tab="fileshare"><span>File Share</span><span class="pill" id="nav-fs-pill">Off</span></button>
       <button class="nav-btn" data-tab="pairing"><span>Pairing &amp; QR</span></button>
+      <button class="nav-btn" data-tab="connect"><span>Connect to Peer</span><span class="pill" id="nav-peer-cli-pill">Idle</span></button>
       <button class="nav-btn" data-tab="devices"><span>Clients &amp; Security</span><span class="pill" id="nav-dev-count">0 online</span></button>
       <button class="nav-btn" data-tab="logs"><span>Live Logs</span></button>
     </nav>
@@ -333,6 +334,55 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
         </div>
       </section>
 
+      <!-- TAB: CONNECT TO PEER -->
+      <section id="tab-connect" class="hidden">
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap">
+            <div>
+              <h2 style="margin-bottom:.25rem">This PC Client Public Key (Ed25519)</h2>
+              <div class="muted">Share this key with the peer host if their server is set to <b>Approved Devices Only</b>.</div>
+            </div>
+            <div class="actions">
+              <button id="peer-cli-copy-key" class="ghost">Copy Key</button>
+              <button id="peer-cli-reset-key" class="danger">Reset Key</button>
+            </div>
+          </div>
+          <div id="peer-cli-pubkey" class="mono" style="margin-top:.55rem;padding:.55rem .7rem;border-radius:8px;background:#0f172a;border:1px solid var(--border);word-break:break-all">loading…</div>
+          <div id="peer-cli-key-msg" class="muted" style="margin-top:.4rem"></div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.6rem">
+            <h2 style="margin:0">Connect to Remote Peer (Windows / Linux / Android)</h2>
+            <span class="pill" id="peer-cli-state-pill">Idle</span>
+          </div>
+          <div class="muted" style="margin-bottom:.5rem">Paste a Pairing Code (<code>B2.…</code>, <code>BEAM1.…</code>, <code>BEAM1E.…</code>) or load a <code>.p2pbeam</code> file from another computer or phone.</div>
+          <textarea id="peer-pair-input" rows="3" placeholder="Paste B2.xxxx, BEAM1.xxxx, BEAM1E.xxxx, or .p2pbeam JSON here…"></textarea>
+          <div style="display:flex;gap:.55rem;flex-wrap:wrap;align-items:center;margin-top:.65rem">
+            <input id="peer-passphrase" type="password" placeholder="Passphrase (only for BEAM1E / .p2pbeam)" style="max-width:260px">
+            <label class="ghost" style="display:inline-flex;align-items:center;padding:.5rem .75rem;border:1px solid var(--border);border-radius:8px;cursor:pointer;font-size:.86rem">
+              Load .p2pbeam File
+              <input id="peer-file-input" type="file" accept=".p2pbeam,.json,.txt" class="hidden">
+            </label>
+            <button id="peer-cli-preview-btn" class="ghost">Preview</button>
+            <button id="peer-cli-connect-btn" class="green">Connect</button>
+            <button id="peer-cli-disconnect-btn" class="danger hidden">Disconnect</button>
+          </div>
+          <div id="peer-cli-preview" class="hidden" style="margin-top:.7rem;padding:.65rem .8rem;border-radius:8px;background:#0f172a;border:1px solid var(--border)"></div>
+          <div id="peer-cli-msg" class="muted" style="margin-top:.55rem"></div>
+        </div>
+
+        <div class="card">
+          <h2>Connected Peer Tunnels</h2>
+          <div id="peer-cli-tunnels" class="muted">Not connected to any peer yet.</div>
+        </div>
+
+        <div class="card">
+          <h2>Peer Client Logs</h2>
+          <pre id="peer-cli-logs">Waiting…</pre>
+        </div>
+      </section>
+
       <!-- TAB: LOGS -->
       <section id="tab-logs" class="hidden">
         <div class="card">
@@ -347,7 +397,7 @@ pre{background:#060a12;border:1px solid var(--line);border-radius:10px;padding:.
 <script>
 'use strict';
 const KEY = 'p2pbeam.server.token';
-const TITLES = { fileshare:'File Share', pairing:'Pairing & QR', devices:'Clients & Security', logs:'Live Logs' };
+const TITLES = { fileshare:'File Share', pairing:'Pairing & QR', connect:'Connect to Peer', devices:'Clients & Security', logs:'Live Logs' };
 let token = null;
 let lastStatus = null;
 let lastEncryptedBundle = null;
@@ -425,15 +475,18 @@ async function api(method, path, body) {
   return data;
 }
 
+function switchTab(tab) {
+  if (!TITLES[tab]) tab = 'fileshare';
+  activeTab = tab;
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  Object.keys(TITLES).forEach((k) => el('tab-' + k).classList.toggle('hidden', k !== tab));
+  el('page-title').textContent = TITLES[tab];
+  if (tab === 'devices') refreshClients().catch(() => {});
+  if (tab === 'connect') refreshPeerClient().catch(() => {});
+}
+
 document.querySelectorAll('.nav-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const tab = btn.dataset.tab;
-    activeTab = tab;
-    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
-    Object.keys(TITLES).forEach((k) => el('tab-' + k).classList.toggle('hidden', k !== tab));
-    el('page-title').textContent = TITLES[tab];
-    if (tab === 'devices') refreshClients().catch(() => {});
-  });
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
 function renderTrustedDevices(devices, { showActions = true } = {}) {
@@ -1108,6 +1161,9 @@ async function refresh() {
   } else {
     renderTrustedDevices(s.devices || []);
   }
+  if (activeTab === 'connect') {
+    await refreshPeerClient().catch(() => {});
+  }
 
   const logs = await api('GET', '/api/logs');
   const combined = Array.isArray(logs.gate) ? logs.gate.map((l) => '[gate] ' + l) : [];
@@ -1115,11 +1171,17 @@ async function refresh() {
 }
 
 async function boot() {
+  const hashTabMatch = location.hash.match(/[#&]tab=([a-z]+)/);
+  const queryTab = new URLSearchParams(location.search).get('tab');
+  const requestedTab = (hashTabMatch && hashTabMatch[1]) || queryTab;
   const fromHash = readHashToken();
   if (fromHash) { token = fromHash; sessionStorage.setItem(KEY, token); history.replaceState(null, '', location.pathname); }
   else { token = sessionStorage.getItem(KEY); }
   if (!token) { el('login').classList.remove('hidden'); return; }
   try {
+    if (requestedTab && TITLES[requestedTab]) {
+      switchTab(requestedTab);
+    }
     await refresh();
     el('login').classList.add('hidden');
     el('app').classList.remove('hidden');
@@ -1303,6 +1365,231 @@ el('dev-approve').addEventListener('click', async () => {
     await refresh();
   } catch (e) {
     el('dev-msg').textContent = e.message;
+  }
+});
+
+let lastPeerCliStatus = null;
+const selectedPeerCliDrives = new Map();
+
+function renderPeerCliTunnels(s) {
+  const wrap = el('peer-cli-tunnels');
+  const tunnels = Array.isArray(s && s.tunnels) ? s.tunnels : [];
+  if (!tunnels.length) {
+    wrap.textContent = 'Not connected to any peer yet.';
+    return;
+  }
+  wrap.innerHTML = '';
+  const ad = s && s.airDrive ? s.airDrive : null;
+  const isWin = ad && ad.platform === 'win32';
+  const letters = isWin && Array.isArray(ad.availableLetters) ? ad.availableLetters : [];
+
+  for (const t of tunnels) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.style.flexWrap = 'wrap';
+    row.style.gap = '.65rem';
+
+    const left = document.createElement('div');
+    const title = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = t.name || 'File Share';
+    title.appendChild(b);
+    const badge = document.createElement('span');
+    badge.className = 'pill ' + (t.listening ? 'ok' : 'warn');
+    badge.style.marginLeft = '.45rem';
+    badge.textContent = t.listening ? (t.transport === 'lan-direct' ? 'LAN Direct' : 'P2P Ready') : 'Starting…';
+    title.appendChild(badge);
+    left.appendChild(title);
+
+    const sub = document.createElement('div');
+    sub.className = 'muted mono';
+    sub.textContent = (t.url || ('http://127.0.0.1:' + t.localPort + '/')) +
+      (t.mount && t.mount.mounted ? (' · Mounted ' + t.mount.target) : '');
+    left.appendChild(sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+
+    const openBtn = document.createElement('button');
+    openBtn.textContent = 'Open Web Share';
+    openBtn.addEventListener('click', () => {
+      const targetUrl = t.url || ('http://127.0.0.1:' + t.localPort + '/');
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    });
+    actions.appendChild(openBtn);
+
+    if (s && s.canMount) {
+      if (t.mount && t.mount.mounted) {
+        const unBtn = document.createElement('button');
+        unBtn.className = 'danger';
+        unBtn.textContent = 'Unmount ' + (t.mount.target || 'Drive');
+        unBtn.addEventListener('click', async () => {
+          unBtn.disabled = true;
+          try {
+            await api('POST', '/api/peer-client/airdrive/unmount', { localPort: t.localPort });
+            await refreshPeerClient();
+          } catch (e) {
+            el('peer-cli-msg').textContent = e.message;
+          } finally {
+            unBtn.disabled = false;
+          }
+        });
+        actions.appendChild(unBtn);
+      } else {
+        let driveSel = null;
+        if (letters.length) {
+          driveSel = document.createElement('select');
+          driveSel.style.width = 'auto';
+          const autoOpt = document.createElement('option');
+          autoOpt.value = '';
+          autoOpt.textContent = 'Auto Drive';
+          driveSel.appendChild(autoOpt);
+          for (const l of letters) {
+            const opt = document.createElement('option');
+            opt.value = l;
+            opt.textContent = l;
+            driveSel.appendChild(opt);
+          }
+          driveSel.value = selectedPeerCliDrives.get(t.localPort) || '';
+          driveSel.addEventListener('change', () => {
+            selectedPeerCliDrives.set(t.localPort, driveSel.value);
+          });
+          actions.appendChild(driveSel);
+        }
+        const mBtn = document.createElement('button');
+        mBtn.className = 'ghost';
+        mBtn.textContent = 'Mount Air-Drive';
+        mBtn.addEventListener('click', async () => {
+          mBtn.disabled = true;
+          el('peer-cli-msg').textContent = 'Mounting Air-Drive…';
+          try {
+            const target = driveSel ? (driveSel.value || undefined) : undefined;
+            const res = await api('POST', '/api/peer-client/airdrive/mount', {
+              localPort: t.localPort,
+              target,
+              openExplorer: true
+            });
+            el('peer-cli-msg').textContent = 'Mounted Air-Drive on ' + (res.target || 'drive');
+            await refreshPeerClient();
+          } catch (e) {
+            el('peer-cli-msg').textContent = e.message;
+          } finally {
+            mBtn.disabled = false;
+          }
+        });
+        actions.appendChild(mBtn);
+      }
+    }
+
+    row.appendChild(left);
+    row.appendChild(actions);
+    wrap.appendChild(row);
+  }
+}
+
+async function refreshPeerClient() {
+  const s = await api('GET', '/api/peer-client/status');
+  lastPeerCliStatus = s;
+  el('peer-cli-pubkey').textContent = s.publicKeyHex || '(unavailable)';
+
+  const st = s.state || 'idle';
+  const navPill = el('nav-peer-cli-pill');
+  const stPill = el('peer-cli-state-pill');
+  const label = st === 'connected' ? 'Connected' : (st === 'connecting' ? 'Connecting' : 'Idle');
+  const cls = 'pill ' + (st === 'connected' ? 'ok' : (st === 'connecting' ? 'warn' : ''));
+  if (navPill) { navPill.textContent = label; navPill.className = cls; }
+  if (stPill) { stPill.textContent = label; stPill.className = cls; }
+
+  const connected = st === 'connected' || st === 'connecting' || (Array.isArray(s.tunnels) && s.tunnels.length > 0);
+  el('peer-cli-disconnect-btn').classList.toggle('hidden', !connected);
+  if (s.authError || s.lastError) {
+    el('peer-cli-msg').textContent = s.authError || s.lastError;
+  }
+  renderPeerCliTunnels(s);
+  el('peer-cli-logs').textContent = Array.isArray(s.logs) && s.logs.length
+    ? s.logs.slice(-80).join('\n')
+    : 'No peer client logs yet.';
+}
+
+el('peer-cli-copy-key').addEventListener('click', () => {
+  copyText(el('peer-cli-pubkey').textContent || '', el('peer-cli-key-msg'), 'Public key');
+});
+
+el('peer-cli-reset-key').addEventListener('click', async () => {
+  if (!confirm('Generate a new client Ed25519 key? Remote servers that approved the old key will require re-approval.')) return;
+  try {
+    const r = await api('POST', '/api/peer-client/identity/reset', { stopShare: false });
+    el('peer-cli-key-msg').textContent = 'New public key generated: ' + shortKey(r.publicKeyHex);
+    await refreshPeerClient();
+  } catch (e) {
+    el('peer-cli-key-msg').textContent = e.message;
+  }
+});
+
+el('peer-file-input').addEventListener('change', async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  try {
+    el('peer-pair-input').value = await file.text();
+    el('peer-cli-msg').textContent = 'Loaded ' + file.name;
+  } catch (e) {
+    el('peer-cli-msg').textContent = 'Cannot read file: ' + (e.message || e);
+  }
+  ev.target.value = '';
+});
+
+el('peer-cli-preview-btn').addEventListener('click', async () => {
+  const box = el('peer-cli-preview');
+  box.classList.add('hidden');
+  box.textContent = '';
+  try {
+    const r = await api('POST', '/api/peer-client/preview', {
+      input: el('peer-pair-input').value.trim(),
+      passphrase: el('peer-passphrase').value || undefined
+    });
+    box.classList.remove('hidden');
+    if (r.needsPassphrase) {
+      box.textContent = 'Encrypted pairing bundle — enter passphrase and click Preview or Connect.';
+      return;
+    }
+    const targetsTxt = Array.isArray(r.targets)
+      ? r.targets.map((t) => (t.name || 'target') + ' (:' + t.localPort + ')').join(', ')
+      : '-';
+    box.textContent = 'Peer: ' + (r.hostName || 'Unnamed Server') + ' · Targets: ' + targetsTxt;
+  } catch (e) {
+    el('peer-cli-msg').textContent = e.message;
+  }
+});
+
+el('peer-cli-connect-btn').addEventListener('click', async () => {
+  const btn = el('peer-cli-connect-btn');
+  btn.disabled = true;
+  el('peer-cli-msg').textContent = 'Connecting to peer…';
+  try {
+    const r = await api('POST', '/api/peer-client/connect', {
+      input: el('peer-pair-input').value.trim(),
+      passphrase: el('peer-passphrase').value || undefined
+    });
+    el('peer-cli-msg').textContent = 'Connected (' + (r.tunnels ? r.tunnels.length : 0) + ' tunnel(s) ready).';
+    await refreshPeerClient();
+  } catch (e) {
+    el('peer-cli-msg').textContent = 'Connect failed: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+el('peer-cli-disconnect-btn').addEventListener('click', async () => {
+  const btn = el('peer-cli-disconnect-btn');
+  btn.disabled = true;
+  try {
+    await api('POST', '/api/peer-client/disconnect', {});
+    el('peer-cli-msg').textContent = 'Disconnected.';
+    await refreshPeerClient();
+  } catch (e) {
+    el('peer-cli-msg').textContent = e.message;
+  } finally {
+    btn.disabled = false;
   }
 });
 
