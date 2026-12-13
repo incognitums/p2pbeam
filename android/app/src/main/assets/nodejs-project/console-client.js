@@ -12,8 +12,10 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const bridge = require('./lib/p2pgate-bridge');
+const { resolveP2pGateCommand, resolveP2pGateTransport, buildGateTransportArgs } = bridge;
 const { startQuickShare } = require('./lib/share');
 const {
   decodePair,
@@ -177,6 +179,8 @@ async function createClientConsole(options = {}) {
   }
   let activeShare = null;
   let shareLogs = [];
+  const defaultTransport = resolveP2pGateTransport(options.transport);
+  const p2pgateBinOverride = options.p2pgateBin;
   const enableLanDirect = options.enableLanDirect !== undefined ? Boolean(options.enableLanDirect) : true;
   const allowLoopbackLanDirect = Boolean(options.allowLoopbackLanDirect);
   let lanHostsHint = [];
@@ -417,7 +421,13 @@ async function createClientConsole(options = {}) {
       state = 'recovering';
       pushLog(`local listener down; auto-recovery attempt ${recoveryAttempts}/5`);
       try {
-        await connectFromPair(lastSpec.pair, lastSpec.credential, { keepSpec: true, forceReconnect: true });
+        await connectFromPair(lastSpec.pair, lastSpec.credential, {
+          keepSpec: true,
+          forceReconnect: true,
+          transport: lastSpec.transport,
+          remote: lastSpec.remote,
+          remoteAddr: lastSpec.remoteAddr
+        });
         recoveryAttempts = 0;
         pushLog('auto-recovery succeeded');
       } catch (err) {
@@ -443,7 +453,13 @@ async function createClientConsole(options = {}) {
     state = 'recovering';
     pushLog(`stale tunnel detected (${reason}); auto-reconnecting`);
     try {
-      await connectFromPair(lastSpec.pair, lastSpec.credential, { keepSpec: true, forceReconnect: true });
+      await connectFromPair(lastSpec.pair, lastSpec.credential, {
+        keepSpec: true,
+        forceReconnect: true,
+        transport: lastSpec.transport,
+        remote: lastSpec.remote,
+        remoteAddr: lastSpec.remoteAddr
+      });
       recoveryAttempts = 0;
       pushLog('stale tunnel auto-reconnect succeeded');
     } catch (err) {
@@ -488,11 +504,142 @@ async function createClientConsole(options = {}) {
     return withTunnelLock(() => disconnectAllUnlocked(clearSpec, opts));
   }
 
+  function startIrohClientSession(cfg, sessionOpts = {}) {
+    return new Promise((resolve, reject) => {
+      const targetName = sessionOpts.target || cfg.target || 'files';
+      const irohCfgPath = path.join(stateDir, `iroh-client.${targetName}.${cfg.localPort}.json`);
+      writeJsonPrivate(irohCfgPath, cfg);
+
+      const p2p = resolveP2pGateCommand(p2pgateBinOverride, { transport: 'iroh' });
+      const transportArgs = buildGateTransportArgs({
+        transport: 'iroh',
+        remote: sessionOpts.remote,
+        remoteAddr: sessionOpts.remoteAddr
+      });
+      const childArgs = p2p.prefix.concat(
+        ['client', '--config', irohCfgPath, '--target', targetName, '--port', String(cfg.localPort), '--mux'],
+        transportArgs,
+        ['--pin-stdin']
+      );
+
+      const logFn = typeof sessionOpts.log === 'function' ? sessionOpts.log : () => {};
+      const child = spawn(p2p.bin, childArgs, {
+        cwd: __dirname,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+
+      let settled = false;
+      let stdoutBuf = '';
+      let stderrBuf = '';
+      const session = {
+        muxActive: false,
+        activeConnections: 0,
+        transport: 'iroh',
+        pid: child.pid,
+        close: async () => {
+          if (child.exitCode === null && !child.killed) {
+            if (process.platform === 'win32' && child.pid) {
+              try {
+                const taskkillBin = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+                spawn(taskkillBin, ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+              } catch {
+                try { child.kill('SIGTERM'); } catch {}
+              }
+            } else {
+              try { child.kill('SIGTERM'); } catch {}
+            }
+          }
+          try { if (fs.existsSync(irohCfgPath)) fs.unlinkSync(irohCfgPath); } catch {}
+        }
+      };
+
+      const startupTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          void session.close();
+          reject(new Error(`iroh QUIC client startup timed out${stderrBuf.trim() ? ': ' + stderrBuf.trim() : ''}`));
+        }
+      }, 15_000);
+      if (startupTimer.unref) startupTimer.unref();
+
+      child.stdout.on('data', (chunk) => {
+        stdoutBuf += String(chunk);
+        const lines = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = lines.pop();
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          logFn(trimmed);
+          if (!settled && trimmed.startsWith('{')) {
+            try {
+              const parsed = JSON.parse(trimmed);
+              if (parsed && parsed.ok) {
+                settled = true;
+                clearTimeout(startupTimer);
+                session.muxActive = true;
+                logFn(`TUNNEL READY (iroh QUIC -> 127.0.0.1:${parsed.localPort || cfg.localPort})`);
+                resolve(session);
+              }
+            } catch {}
+          }
+        }
+      });
+
+      child.stderr.on('data', (chunk) => {
+        const text = String(chunk);
+        stderrBuf += text;
+        for (const line of text.split(/\r?\n/).filter(Boolean)) {
+          logFn(line);
+        }
+      });
+
+      child.on('error', (err) => {
+        session.muxActive = false;
+        if (!settled) {
+          settled = true;
+          clearTimeout(startupTimer);
+          void session.close();
+          reject(err);
+        }
+      });
+
+      child.on('exit', (code) => {
+        session.muxActive = false;
+        if (!settled) {
+          settled = true;
+          clearTimeout(startupTimer);
+          void session.close();
+          const detail = stderrBuf.trim() || `exited with code ${code}`;
+          reject(new Error(detail));
+        }
+      });
+
+      if (sessionOpts.credential) {
+        try { child.stdin.write(String(sessionOpts.credential) + '\n'); } catch {}
+      }
+      try { child.stdin.end(); } catch {}
+    });
+  }
+
   async function connectFromPairUnlocked(pair, overridePassword, opts = {}) {
+    const effectiveTransport = resolveP2pGateTransport(
+      opts.transport !== undefined
+        ? opts.transport
+        : (pair.transport !== undefined ? pair.transport : defaultTransport)
+    );
+    const effectiveRemote = (opts.remote && String(opts.remote).trim())
+      || pair.irohEndpointId
+      || undefined;
+    const effectiveRemoteAddr = (opts.remoteAddr && String(opts.remoteAddr).trim())
+      || pair.irohDirectAddr
+      || undefined;
+
     const sameHost = Boolean(
       lastSpec &&
       lastSpec.pair &&
-      lastSpec.pair.masterSecret === pair.masterSecret
+      lastSpec.pair.masterSecret === pair.masterSecret &&
+      (lastSpec.transport || 'hyperdht') === effectiveTransport
     );
     if (sameHost && state === 'connected' && activeTunnels.length > 0 && !opts.forceReconnect) {
       let allHealthy = true;
@@ -505,7 +652,7 @@ async function createClientConsole(options = {}) {
       if (allHealthy) {
         if (pair.name) hostName = pair.name;
         if (activeShare) syncPeerShareNow().catch(() => {});
-        pushLog(`reused active tunnel for ${hostName || 'peer'}`);
+        pushLog(`reused active tunnel for ${hostName || 'peer'} (${effectiveTransport})`);
         return;
       }
     }
@@ -516,7 +663,13 @@ async function createClientConsole(options = {}) {
     hostName = pair.name || null;
 
     const credential = overridePassword || pair.password || undefined;
-    lastSpec = { pair, credential };
+    lastSpec = {
+      pair,
+      credential,
+      transport: effectiveTransport,
+      remote: effectiveRemote,
+      remoteAddr: effectiveRemoteAddr
+    };
     const started = [];
 
     try {
@@ -573,45 +726,56 @@ async function createClientConsole(options = {}) {
         cfg.target = target.name;
 
         let tunnelEntry = null;
-        pushLog(`starting mux tunnel target=${target.name} -> 127.0.0.1:${target.localPort}`);
-        const session = await bridge.client.startClient(cfg, {
-          target: target.name,
-          credential,
-          mux: true,
-          log: (line) => {
-            pushLog(`[${target.name}] ${line}`);
-            const text = String(line || '');
-            if (/\b(TARGET |COMPRESS |MUX |TUNNEL )/.test(text) && !/not available|failed|error/i.test(text)) {
-              authError = null;
-              if (state === 'declined') state = 'connected';
-              if (tunnelEntry) {
-                tunnelEntry.consecutiveDialFailures = 0;
-                if (enableLanDirect && tunnelEntry.transport !== 'lan-direct' && !tunnelEntry.lanRetryTimer && !tunnelEntry.closed) {
-                  tunnelEntry.lanRetryTimer = setTimeout(() => {
-                    tunnelEntry.lanRetryTimer = null;
-                    tryUpgradeTunnelLanDirect(tunnelEntry, false).catch(() => {});
-                  }, 1500);
-                  if (tunnelEntry.lanRetryTimer.unref) tunnelEntry.lanRetryTimer.unref();
-                }
-              }
-            }
-            if (text.includes('tunnel failed after trying slots') && tunnelEntry && !tunnelEntry.closed) {
-              tunnelEntry.consecutiveDialFailures = (tunnelEntry.consecutiveDialFailures || 0) + 1;
-              if (tunnelEntry.consecutiveDialFailures >= 2) {
-                void triggerAutoRecovery(`repeated dial failure on ${target.name}`);
-              }
-            }
-            const detected = classifyClientAuthLog(text);
-            if (detected) {
-              authError = { ...detected, raw: text, at: new Date().toISOString() };
-              lastError = detected.message;
-              if (['REVOKED', 'NOT_APPROVED', 'EXPIRED', 'LOCKED_TEMP'].includes(detected.code)) {
-                state = 'declined';
-                stopRecoveryMonitor();
+        const baseTransportLabel = effectiveTransport === 'iroh' ? 'iroh' : 'p2p';
+        const onSessionLog = (line) => {
+          pushLog(`[${target.name}] ${line}`);
+          const text = String(line || '');
+          if (/\b(TARGET |COMPRESS |MUX |TUNNEL )/.test(text) && !/not available|failed|error/i.test(text)) {
+            authError = null;
+            if (state === 'declined') state = 'connected';
+            if (tunnelEntry) {
+              tunnelEntry.consecutiveDialFailures = 0;
+              if (enableLanDirect && tunnelEntry.transport !== 'lan-direct' && !tunnelEntry.lanRetryTimer && !tunnelEntry.closed) {
+                tunnelEntry.lanRetryTimer = setTimeout(() => {
+                  tunnelEntry.lanRetryTimer = null;
+                  tryUpgradeTunnelLanDirect(tunnelEntry, false).catch(() => {});
+                }, 1500);
+                if (tunnelEntry.lanRetryTimer.unref) tunnelEntry.lanRetryTimer.unref();
               }
             }
           }
-        });
+          if (text.includes('tunnel failed after trying slots') && tunnelEntry && !tunnelEntry.closed) {
+            tunnelEntry.consecutiveDialFailures = (tunnelEntry.consecutiveDialFailures || 0) + 1;
+            if (tunnelEntry.consecutiveDialFailures >= 2) {
+              void triggerAutoRecovery(`repeated dial failure on ${target.name}`);
+            }
+          }
+          const detected = classifyClientAuthLog(text);
+          if (detected) {
+            authError = { ...detected, raw: text, at: new Date().toISOString() };
+            lastError = detected.message;
+            if (['REVOKED', 'NOT_APPROVED', 'EXPIRED', 'LOCKED_TEMP'].includes(detected.code)) {
+              state = 'declined';
+              stopRecoveryMonitor();
+            }
+          }
+        };
+
+        pushLog(`starting mux tunnel target=${target.name} transport=${effectiveTransport} -> 127.0.0.1:${target.localPort}`);
+        const session = effectiveTransport === 'iroh'
+          ? await startIrohClientSession(cfg, {
+              target: target.name,
+              credential,
+              remote: effectiveRemote,
+              remoteAddr: effectiveRemoteAddr,
+              log: onSessionLog
+            })
+          : await bridge.client.startClient(cfg, {
+              target: target.name,
+              credential,
+              mux: true,
+              log: onSessionLog
+            });
 
         let listenPort = target.localPort;
         let router;
@@ -625,10 +789,10 @@ async function createClientConsole(options = {}) {
               },
               onFallback: () => {
                 if (tunnelEntry) {
-                  tunnelEntry.transport = 'p2p';
+                  tunnelEntry.transport = baseTransportLabel;
                   tunnelEntry.lanHost = null;
                 }
-                pushLog(`LAN Direct dropped on ${target.name}; fell back to P2P`);
+                pushLog(`LAN Direct dropped on ${target.name}; fell back to ${baseTransportLabel}`);
                 if (tunnelEntry && enableLanDirect && !tunnelEntry.closed && !tunnelEntry.lanRetryTimer) {
                   tunnelEntry.lanRetryTimer = setTimeout(() => {
                     tunnelEntry.lanRetryTimer = null;
@@ -651,10 +815,10 @@ async function createClientConsole(options = {}) {
               },
               onFallback: () => {
                 if (tunnelEntry) {
-                  tunnelEntry.transport = 'p2p';
+                  tunnelEntry.transport = baseTransportLabel;
                   tunnelEntry.lanHost = null;
                 }
-                pushLog(`LAN Direct dropped on ${target.name}; fell back to P2P`);
+                pushLog(`LAN Direct dropped on ${target.name}; fell back to ${baseTransportLabel}`);
                 if (tunnelEntry && enableLanDirect && !tunnelEntry.closed && !tunnelEntry.lanRetryTimer) {
                   tunnelEntry.lanRetryTimer = setTimeout(() => {
                     tunnelEntry.lanRetryTimer = null;
@@ -675,7 +839,7 @@ async function createClientConsole(options = {}) {
           localPort: listenPort,
           p2pPort,
           router,
-          transport: 'p2p',
+          transport: baseTransportLabel,
           lanHost: null,
           closed: false,
           lanRetryTimer: null,
@@ -807,6 +971,8 @@ async function createClientConsole(options = {}) {
           state,
           hostName,
           publicKeyHex,
+          defaultTransport,
+          activeTransport: lastSpec ? lastSpec.transport : null,
           lastError,
           authError,
           canMount: canMountLocally(),
@@ -856,13 +1022,17 @@ async function createClientConsole(options = {}) {
           return;
         }
         const pair = encrypted ? decryptPairBundle(input, body.passphrase) : decodePair(input);
+        const previewTransport = resolveP2pGateTransport(pair.transport || defaultTransport);
         sendJson(res, 200, {
           ok: true,
           encrypted,
           needsPassphrase: false,
           hostName: pair.name || 'Unnamed Server',
           targets: pair.targets,
-          hasPassword: Boolean(pair.password)
+          hasPassword: Boolean(pair.password),
+          transport: previewTransport,
+          irohEndpointId: pair.irohEndpointId || null,
+          irohDirectAddr: pair.irohDirectAddr || null
         });
         return;
       }
@@ -878,14 +1048,20 @@ async function createClientConsole(options = {}) {
           ? decryptPairBundle(input, body.passphrase)
           : decodePair(input);
 
-        await connectFromPair(pair, body.password || null);
+        await connectFromPair(pair, body.password || null, {
+          transport: body.transport !== undefined && body.transport !== '' ? body.transport : undefined,
+          remote: body.remote !== undefined && body.remote !== '' ? body.remote : undefined,
+          remoteAddr: body.remoteAddr !== undefined && body.remoteAddr !== '' ? body.remoteAddr : undefined
+        });
         sendJson(res, 200, {
           ok: true,
           state,
+          transport: lastSpec ? lastSpec.transport : defaultTransport,
           tunnels: activeTunnels.map((t) => ({
             name: t.name,
             localPort: t.localPort,
-            url: t.url
+            url: t.url,
+            transport: t.transport || 'p2p'
           }))
         });
         return;
@@ -966,6 +1142,8 @@ async function createClientConsole(options = {}) {
         startedRef = await startQuickShare({
           dir,
           accessMode: body.accessMode || 'readonly',
+          transport: body.transport || defaultTransport,
+          p2pgateBin: p2pgateBinOverride,
           hostName: (body.hostName && String(body.hostName).trim()) || os.hostname(),
           ephemeral: freshCode,
           stateDir: freshCode ? undefined : phoneShareStateDir,

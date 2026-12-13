@@ -606,14 +606,20 @@ async function cmdShare(args) {
 }
 
 async function cmdClientUi(args) {
+  const transport = args.transport !== undefined && args.transport !== true
+    ? resolveP2pGateTransport(args.transport)
+    : undefined;
   const c = await createClientConsole({
     port: args.port ? Number(args.port) : undefined,
-    stateDir: args['state-dir'] || undefined
+    stateDir: args['state-dir'] || undefined,
+    transport,
+    p2pgateBin: args.p2pgate !== undefined && args.p2pgate !== true ? String(args.p2pgate) : undefined
   });
   out('p2pbeam Client Console (loopback only)');
   out('  UI        : ' + c.url);
   out('  PIN       : ' + c.pin + '  (6-digit login if opening http://127.0.0.1:' + c.port + ')');
   out('  PublicKey : ' + c.publicKeyHex);
+  if (transport) out('  Transport : ' + transport);
   if (args.open) {
     openExternalTarget(c.openUrl || c.url, { isUrl: true });
   }

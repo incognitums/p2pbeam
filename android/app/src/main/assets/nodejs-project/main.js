@@ -9,6 +9,10 @@ process.env.P2PGATE_SRC = path.join(__dirname, 'node_modules', 'p2pgate', 'src')
 
 const nativeLibDir = process.env.P2PBEAM_NATIVE_LIB_DIR;
 if (nativeLibDir) {
+  const rsNativeCandidate = path.join(nativeLibDir, 'libp2pgate_rs.so');
+  if (!process.env.P2PGATE_BIN && fs.existsSync(rsNativeCandidate)) {
+    process.env.P2PGATE_BIN = rsNativeCandidate;
+  }
   const origDlopen = process.dlopen;
   process.dlopen = function patchedDlopen(moduleObj, filename, flags) {
     let target = filename;

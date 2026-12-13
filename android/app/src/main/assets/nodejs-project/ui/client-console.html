@@ -68,6 +68,17 @@ video{width:100%;max-height:280px;border-radius:10px;background:#000;margin-top:
       <input id="passphrase" type="password" aria-label="Bundle passphrase" placeholder="Bundle passphrase (if encrypted)">
       <input id="file-input" type="file" aria-label="Select pairing bundle file" accept=".p2pbeam,.json,.txt">
     </div>
+    <div style="display:grid;gap:.5rem;grid-template-columns:1fr 1fr;margin-top:.5rem">
+      <select id="transport-select" aria-label="P2P Transport" style="font:inherit;background:#0e1627;color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:.5rem .65rem;width:100%">
+        <option value="">Transport: Auto (from pairing)</option>
+        <option value="hyperdht">HyperDHT (DHT Sidecar)</option>
+        <option value="iroh">Iroh (Native Rust QUIC)</option>
+      </select>
+      <input id="iroh-remote-addr" type="text" class="mono" aria-label="Iroh direct address" placeholder="Iroh direct addr (optional, e.g. 127.0.0.1:54321)">
+    </div>
+    <div id="iroh-extra-row" class="hidden" style="margin-top:.5rem">
+      <input id="iroh-remote-id" type="text" class="mono" aria-label="Iroh Endpoint ID" placeholder="Iroh Endpoint ID (64-hex, optional if embedded in BEAM1)">
+    </div>
     <div class="actions">
       <button id="btn-connect">Connect (--mux)</button>
       <button id="btn-scan" class="ghost">Scan QR</button>
@@ -271,7 +282,11 @@ async function refresh() {
       const mnt = t.mount || { mounted: false, target: null };
       const mMode = mnt.method === 'rclone' ? 'Unlimited' : 'WebClient';
       const drivePill = mnt.mounted ? ` <span class="pill ok">💿 Drive ${esc(mnt.target)} (${mMode})</span>` : '';
-      const lanPill = t.transport === 'lan-direct' ? ` <span class="pill ok">⚡ LAN Direct (${esc(t.lanHost || 'LAN')})</span>` : '';
+      const transportPill = t.transport === 'lan-direct'
+        ? ` <span class="pill ok">⚡ LAN Direct (${esc(t.lanHost || 'LAN')})</span>`
+        : t.transport === 'iroh'
+          ? ` <span class="pill ok">🚀 Iroh QUIC</span>`
+          : '';
       const mountBtnHtml = s.canMount !== false
         ? (mnt.mounted
             ? `<button class="danger unmount-btn">⏏ Unmount ${esc(mnt.target)}</button>`
@@ -281,7 +296,7 @@ async function refresh() {
       row.className = 'row';
       row.innerHTML = `
         <div>
-          <div><b>${esc(t.name)}</b> <span class="pill ${t.listening ? 'ok' : 'err'}">${t.listening ? 'listening' : 'down'}</span>${lanPill}${drivePill}</div>
+          <div><b>${esc(t.name)}</b> <span class="pill ${t.listening ? 'ok' : 'err'}">${t.listening ? 'listening' : 'down'}</span>${transportPill}${drivePill}</div>
           <div class="mono muted">${esc(url)}/</div>
           <div class="mono muted">WebDAV: ${esc(davUrl)}</div>
         </div>
@@ -435,10 +450,19 @@ el('reset-pubkey').addEventListener('click', async () => {
   }
 });
 
+function syncIrohInputsVisibility(detectedTransport) {
+  const chosen = el('transport-select').value || detectedTransport || '';
+  el('iroh-extra-row').classList.toggle('hidden', chosen !== 'iroh');
+}
+
+el('transport-select').addEventListener('change', () => {
+  syncIrohInputsVisibility();
+});
+
 async function previewPairingInput() {
   const raw = el('pair-input').value.trim();
   const box = el('pair-preview');
-  if (!raw) { box.classList.add('hidden'); return; }
+  if (!raw) { box.classList.add('hidden'); syncIrohInputsVisibility(''); return; }
   try {
     const p = await api('POST', '/api/preview', {
       input: raw,
@@ -449,8 +473,19 @@ async function previewPairingInput() {
       el('preview-detail').innerHTML = 'Encrypted bundle detected. Enter <b>passphrase</b> above, then click Connect.';
       return;
     }
-    const targetsHtml = p.targets.map((t) => `<code>${t.name}</code> (:${t.localPort})`).join(', ');
-    el('preview-detail').innerHTML = `Connect to server <b>${p.hostName}</b>?<br>Targets: ${targetsHtml}<br>Auth: ${p.hasPassword ? 'Password embedded' : 'Trusted device / PIN'}`;
+    if (p.irohEndpointId && !el('iroh-remote-id').value.trim()) {
+      el('iroh-remote-id').value = p.irohEndpointId;
+    }
+    if (p.irohDirectAddr && !el('iroh-remote-addr').value.trim()) {
+      el('iroh-remote-addr').value = p.irohDirectAddr;
+    }
+    syncIrohInputsVisibility(p.transport);
+    const effectiveTr = el('transport-select').value || p.transport || 'hyperdht';
+    const trLabel = effectiveTr === 'iroh'
+      ? `<code>iroh</code> (QUIC${p.irohDirectAddr ? ' · ' + esc(p.irohDirectAddr) : ''})`
+      : '<code>hyperdht</code>';
+    const targetsHtml = p.targets.map((t) => `<code>${esc(t.name)}</code> (:${t.localPort})`).join(', ');
+    el('preview-detail').innerHTML = `Connect to server <b>${esc(p.hostName)}</b>?<br>Targets: ${targetsHtml}<br>Transport: ${trLabel} · Auth: ${p.hasPassword ? 'Password embedded' : 'Trusted device / PIN'}`;
     el('pair-msg').textContent = '';
   } catch (e) {
     box.classList.add('hidden');
@@ -468,16 +503,25 @@ el('file-input').addEventListener('change', async (ev) => {
 el('pair-input').addEventListener('input', () => { previewPairingInput(); });
 el('btn-cancel-preview').addEventListener('click', () => {
   el('pair-input').value = '';
+  el('iroh-remote-id').value = '';
+  el('iroh-remote-addr').value = '';
   el('pair-preview').classList.add('hidden');
   el('pair-msg').textContent = '';
+  syncIrohInputsVisibility('');
 });
 
 async function doConnect() {
   el('pair-msg').textContent = 'Connecting…';
   try {
+    const transport = el('transport-select').value || undefined;
+    const remote = el('iroh-remote-id').value.trim() || undefined;
+    const remoteAddr = el('iroh-remote-addr').value.trim() || undefined;
     await api('POST', '/api/connect', {
       input: el('pair-input').value.trim(),
-      passphrase: el('passphrase').value || undefined
+      passphrase: el('passphrase').value || undefined,
+      transport,
+      remote,
+      remoteAddr
     });
     el('pair-preview').classList.add('hidden');
     el('pair-msg').textContent = 'Connected!';
