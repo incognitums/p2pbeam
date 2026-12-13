@@ -31,17 +31,17 @@
 
 ---
 
-## จุดเด่นหลัก (`v0.6.18` CLI / `v0.6.18-slim` Android)
+## จุดเด่นหลัก (`v0.6.19` CLI / `v0.6.19-slim` Android)
 
-- **แท็บ "Connect to Peer" ใน Server Console (Windows ↔ Linux):** วาง Pairing Code (`B2.` / `BEAM1.` / `BEAM1E.`) หรือโหลดไฟล์ `.p2pbeam` จาก PC/NAS/มือถือเครื่องอื่นได้โดยตรงจากหน้า Server Console (`18889`) ไม่ต้องเปิด client UI แยก — พร้อมระบบสลับไปใช้ free loopback port อัตโนมัติเมื่อพอร์ต `18894` ชน, ปุ่มเปิด Web Share, Mount Air-Drive และปุ่ม **Clear Logs**
-- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย — พร้อมตัวคัดกรอง Auth error แบบ strict whitelist, serialized tunnel recovery, loopback P2P `keepAlive: false` (แก้ปัญหา stale `ECONNRESET`) และการกรอง log เมื่อฝั่ง client ยกเลิก request เอง
-- **Air-Drive (WebDAV `/dav/`, ตัวเลือกอักษรไดรฟ์ `Auto` / `Z:`–`D:` และโหมด `Network` / `Local`):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:`)**, **ตัวเลือกโหมดไดรฟ์บน Windows (`Network Drive (Fast)` ผ่าน `--network-mode` เพื่อเปิดโฟลเดอร์สื่อ/NAS เร็วขึ้นไม่ค้างสแกน ID3 และ `Local Drive (Compat)` สำหรับแอปที่ไม่รองรับ Network Drive)**, **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331**, **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp` ปรับจูน `--vfs-read-chunk-streams=1`, `--vfs-read-chunk-size=256K` ขยายอัตโนมัติถึง `64M`, `--buffer-size=0`, `--dir-cache-time=5m`, `--attr-timeout=1m`), **`🔓 Unlock 4 GB`**, `SmartLoopbackRouter` และการบันทึก WebDAV `download` เฉพาะเมื่อมีการส่งข้อมูลจริง (`> 512 KB` หรือจบทั้งไฟล์)
+- **แท็บ "Connect to Peer" ใน Server Console (Windows ↔ Linux):** วาง Pairing Code (`B2.` / `BEAM1.` / `BEAM1E.`) หรือโหลดไฟล์ `.p2pbeam` จาก PC/NAS/มือถือเครื่องอื่นได้โดยตรงจากหน้า Server Console (`18889`) ไม่ต้องเปิด client UI แยก — พร้อมระบบสลับไปใช้ free loopback port อัตโนมัติเมื่อพอร์ต `18894` ชน, ปุ่มเปิด Web Share, Mount Air-Drive, การ์ดสถานะซิงก์ VFS cache และปุ่ม **Clear Logs**
+- **Direct P2P + Encrypted LAN Direct (`⚡ LAN`) + ทางเลือก Iroh QUIC (`--transport iroh`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE (ค่าเริ่มต้น) และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย — พร้อมตัวคัดกรอง Auth error แบบ strict whitelist, serialized tunnel recovery, loopback P2P `keepAlive: false` (แก้ปัญหา stale `ECONNRESET`), การกรอง log เมื่อฝั่ง client ยกเลิก request เอง และรองรับ `--transport iroh` เสริมผ่าน `p2pgate-rs`
+- **Air-Drive (WebDAV `/dav/`, ตัวเลือกอักษรไดรฟ์ `Auto` / `Z:`–`D:`, โหมด `Network` / `Local` และการ์ดสถานะซิงก์ VFS Cache):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:`)**, **ตัวเลือกโหมดไดรฟ์บน Windows (`Network Drive (Fast)` ผ่าน `--network-mode` เพื่อเปิดโฟลเดอร์สื่อ/NAS เร็วขึ้นไม่ค้างสแกน ID3 และ `Local Drive (Compat)` สำหรับแอปที่ไม่รองรับ Network Drive)**, **การ์ดสถานะการซิงก์ไฟล์จาก VFS cache (`⏳ Syncing cache → device` / `✓ Cache synced`) พร้อมแจ้งเตือนก่อนถอดไดรฟ์** ผ่าน loopback `rclone --rc` (ทั้งใน Console และ Windows Tray), **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331**, **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp` ปรับจูน `--vfs-read-chunk-streams=1`, `--vfs-read-chunk-size=256K` ขยายอัตโนมัติถึง `64M`, `--buffer-size=0`, `--dir-cache-time=5m`, `--attr-timeout=1m`), **`🔓 Unlock 4 GB`**, `SmartLoopbackRouter` และการบันทึก WebDAV `download` เฉพาะเมื่อมีการส่งข้อมูลจริง (`> 512 KB` หรือจบทั้งไฟล์)
 - **กรองไฟล์/โฟลเดอร์ระบบ NAS และ OS อัตโนมัติ:** ซ่อนโฟลเดอร์และไฟล์เมทาดาต้าอย่าง `@eaDir`, `#recycle`, `#snapshot`, `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini` อัตโนมัติทั้งหน้า Web UI, การดาวน์โหลดโฟลเดอร์เป็น `.zip` และ WebDAV Air-Drive (ปิดตัวกรองได้ด้วย `P2PBEAM_SHOW_SYSTEM_FILES=1` หรือเพิ่มชื่อเองผ่าน `P2PBEAM_IGNORE_NAMES`)
-- **Android App (`v0.6.18-slim`, ~17.9 MB, `arm64-v8a`):**
+- **Android App (`v0.6.19-slim`, ~22.8 MB, `arm64-v8a` — รวม `p2pgate-rs` Iroh QUIC engine เสริมในตัว):**
   - **ดาวน์โหลดทั้งโฟลเดอร์แบบรักษาโครงสร้าง (ไม่ต้อง `.zip`):** กด **Download Folder** ที่โฟลเดอร์เพื่อคิวดาวน์โหลดไฟล์และโฟลเดอร์ย่อยทั้งหมดลง `ALL_FILES`, `SAF_TREE` หรือ `MediaStore` โดยคงลำดับชั้นโฟลเดอร์เดิมไว้ทั้งหมด (รองรับโฟลเดอร์ขนาดใหญ่โดยไม่ติดข้อจำกัด RAM ของ `.zip`)
   - **รองรับดาวน์โหลดชื่อไฟล์ภาษาไทย/Unicode และหน้าต่าง Dark-Navy ทั้งแอป:** ส่ง Header แบบ RFC 5987 `filename*` ทั้ง `/api/download` และ `/api/download-zip` พร้อมใช้ `/dav/` เป็นหลักสำหรับชื่อไฟล์ non-ASCII (ทำงานร่วมกับเซิร์ฟเวอร์รุ่น `<= v0.6.14` ได้), ตัดชื่อไฟล์ temp `.part` กันชน 255 bytes, เพิ่มสวิตช์ **`🐞 Debug Logging`** แบบเลือกเปิดเอง (rotation 1 MB, `crash.log`, เซ็นเซอร์คีย์ลับก่อนแชร์/ส่งออก `.log`) และปรับหน้าต่าง Dialog/ช่องกรอกข้อความเป็นธีม Dark Navy ทั้งหมด
   - ปุ่ม **Download สีเขียว (`#16A34A`)** และ **Upload สีฟ้า (`#0EA5E9`)** พร้อมไอคอนลูกศรเข้า-ออกถาดที่ชัดเจนเหมือนกันทั้งในแอปและหน้า Web View
-  - **เครื่องเล่นเสียงพื้นหลังและเครื่องเล่นวิดีโอเต็มจอในตัว** (ไม่เพิ่มไลบรารีภายนอก) รองรับ **ปัดซ้าย-ขวาเต็มจอระหว่าง Player ↔ Playlist**, **กดค้างหรือจับ `⠿` ลากจัดลำดับเพลง**, Lock Screen `MediaStyle`, Mini-Player bar, เลือกความเร็ว/ตั้งเวลาปิด, วิดีโอเต็มจอไร้ขอบบน notch พร้อม `-10s/+10s` และจำตำแหน่งล่าสุด
+  - **เครื่องเล่นเสียงพื้นหลังและเครื่องเล่นวิดีโอเต็มจอในตัว** (ไม่เพิ่มไลบรารีภายนอก) รองรับ **transition เสียง fade-out/fade-in และ animation เปลี่ยนเพลงที่นุ่มนวล**, **แสดงภาพปกอัลบั้มที่ฝังในไฟล์เพลง** (Full Player, Mini-Player และ Lock Screen), **ปัดซ้าย-ขวาเต็มจอระหว่าง Player ↔ Playlist**, **กดค้างหรือจับ `⠿` ลากจัดลำดับเพลง**, Lock Screen `MediaStyle`, Mini-Player bar, เลือกความเร็ว/ตั้งเวลาปิด, วิดีโอเต็มจอไร้ขอบบน notch พร้อม `-10s/+10s` และจำตำแหน่งล่าสุด
   - **Bookmark / History โฟลเดอร์และ Custom Playlists เต็มจอ** (เปิด Browse เลือกไฟล์/โฟลเดอร์ทั้ง Local และ Remote จากใน Playlist ได้ตรง ๆ, แถบเพิ่มทั้งโฟลเดอร์ใน 1 แตะ, เรียงลำดับแบบ Natural Sort และลากย้ายลำดับ), แท็บ **Files** จำโฟลเดอร์ล่าสุดข้ามแท็บ, พรีวิวรูปภาพ/PDF/Office/Text และ **Phone Air-Drive** พร้อม **Biometric / Device Credential Security**
 - **Quick Terminal Share (`p2pbeam share`):** แชร์ด่วนจาก Terminal ในโปรเซสเดียว แสดงรหัสสั้น **`B2.`** และ **QR 33×33** ทันที
 - **Linux Headless / Docker / Synology NAS:** รองรับรันบนเซิร์ฟเวอร์หรือ NAS ไม่มีหน้าจอ ดูขั้นตอนที่ [docs/DOCKER_NAS.md](docs/DOCKER_NAS.md)
@@ -60,7 +60,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### แอป Android (`v0.6.18-slim`)
+### แอป Android (`v0.6.19-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -76,7 +76,7 @@
 
 ### สิ่งที่ต้องมี
 - **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
-- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.18-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.19-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### ติดตั้ง (PC / Linux / macOS / NAS / Termux)
 ```sh
@@ -170,11 +170,11 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.18-slim`)
+## 4. Android App (`v0.6.19-slim`)
 
 - **Distinct Color-Coded Icons & Unified Dark-Navy UI:** แยก **Download (สีเขียว `#16A34A` / `#10B981`)** กับ **Upload (สีฟ้า `#0EA5E9` / `#0284C7`)** พร้อมไอคอนถาดลูกศรเหมือนกันทั้งหน้า List / Compact / Details, Bottom Sheet, Transfer Queue, ตัวพรีวิว (`Save`) และ Web File Share — พร้อมธีม Dialog และช่องกรอกข้อความ Dark Navy เข้าชุดกันทั้งแอป รวมถึงระบบ **ดาวน์โหลดชื่อไฟล์ภาษาไทย/Unicode** (RFC 5987 + `/dav/`-first)
 - **Clean 3-Tab Home UI & Opt-In Debug Logging:** แบ่งหน้าหลักเป็น **Connect** / **Share** / **Files** (แท็บ Files จำโฟลเดอร์ล่าสุดที่เปิดค้างไว้เมื่อสลับไปมาข้ามแท็บ) พร้อม **⚙ Settings** (ดู Device Public Key, ตั้งค่า Full Storage Access, โฟลเดอร์ดาวน์โหลด, ล้าง Preview Cache, ตั้งค่า Background & Battery และสวิตช์ **`🐞 Debug Logging`** เก็บ log หมุนเวียน 1 MB, `crash.log` อัตโนมัติ, เซ็นเซอร์ข้อมูลลับก่อนดู/แชร์/ส่งออก `.log`) และป้าย **`· ⚡ LAN`** เมื่อเดินท่อผ่าน LAN Direct
-- **Native Background Audio Player:** เครื่องเล่นเสียงในตัว (`MediaPlayer` + `MediaSession`) เล่นได้ทั้งไฟล์ในเครื่องและสตรีม `/dav/` — **ปัดซ้าย-ขวาเต็มจอสลับระหว่าง Player กับ Playlist ที่แก้ไขสดได้**, **กดค้างหรือจับ `⠿` ลากย้ายลำดับเพลง**, **เรียงลำดับอัตโนมัติ**, มีปุ่มควบคุมหน้า **Lock Screen / Quick Settings (`MediaStyle`)**, แถบ **Mini-Player** (กดเปลี่ยนเพลงต่อในแถบเล็กได้โดยไม่เด้งเต็มจอ), Shuffle/Repeat, หน้าเลือก **ความเร็วเล่น (`0.75x–2x`)** และ **Sleep Timer**, พร้อมจำเวลาที่ฟังค้างไว้
+- **Native Background Audio Player:** เครื่องเล่นเสียงในตัว (`MediaPlayer` + `MediaSession`) เล่นได้ทั้งไฟล์ในเครื่องและสตรีม `/dav/` — **transition เสียง fade-out/fade-in พร้อม animation เปลี่ยนเพลง**, **ดึงภาพปกอัลบั้มที่ฝังในไฟล์เพลงมาแสดงบน Full Player, Mini-Player และ Lock Screen**, **ปัดซ้าย-ขวาเต็มจอสลับระหว่าง Player กับ Playlist ที่แก้ไขสดได้**, **กดค้างหรือจับ `⠿` ลากย้ายลำดับเพลง**, **เรียงลำดับอัตโนมัติ**, มีปุ่มควบคุมหน้า **Lock Screen / Quick Settings (`MediaStyle`)**, แถบ **Mini-Player** (กดเปลี่ยนเพลงต่อในแถบเล็กได้โดยไม่เด้งเต็มจอ), Shuffle/Repeat, หน้าเลือก **ความเร็วเล่น (`0.75x–2x`)** และ **Sleep Timer**, พร้อมจำเวลาที่ฟังค้างไว้
 - **Native Full-Screen Video Player:** เล่นวิดีโอในตัว (`MP4` / `WebM` / `MKV` / `MOV` ทั้ง Local และสตรีม `/dav/`) แบบเต็มจอสีมืดกลืนถึงขอบ camera cutout, ปุ่มลอยซ่อนอัตโนมัติ, แตะสองครั้ง `-10s/+10s`, เลือกความเร็ว, หมุนจอ, ล็อกหน้าจอ, คิววิดีโอในโฟลเดอร์, จำตำแหน่งล่าสุด และปุ่มเปิดแอปภายนอกสำรอง
 - **Folder Bookmarks, Recent History & Full-Screen Custom Playlists:** ปักหมุดโฟลเดอร์ที่ใช้บ่อยทั้ง Remote และ Local, เรียกดูประวัติโฟลเดอร์จากแถบ path, เปิด **Custom Playlists แบบเต็มจอ** ที่กด **`+ Add`** เพื่อ Browse เลือกไฟล์/ทั้งโฟลเดอร์จาก Local (Internal/SD Card) และ Remote ได้ทันที พร้อมแถบ **`+ Playlist`** ในโฟลเดอร์เสียง, เมนูโฟลเดอร์ `⋮ → Add Folder to Playlist`, **Sort** (`ชื่อ A→Z/Z→A`, `ขนาดไฟล์`, `กลับลำดับ`) และลากสลับลำดับเพลงได้อิสระ
 - **1-Screen Phone Air-Drive & Internal/SD Card Switcher:** เลือกโฟลเดอร์ (`📱 Internal Storage` / `💾 SD Card` / `📁 This Folder` / `📥 Downloads` / `📷 Camera` / `📂 More…`), สิทธิ์ (`Read-Only` / `+ Upload` / `Full`) และเวลาหยุดอัตโนมัติ (`15m / 30m / 1h / Manual`) พร้อมตรวจจับ **SD Card / USB OTG**, แปลง `SAF → Path` อัตโนมัติ, ตัวหมุน animation **`STARTING…`** ระหว่างรอเปิดแชร์ก่อนขึ้น **`LIVE`**, และส่งข้อมูลพื้นที่ว่างจริงของมือถือผ่าน WebDAV

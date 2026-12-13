@@ -2,6 +2,25 @@
 
 All notable changes to `p2pbeam` are documented in this file.
 
+## [0.6.19] - 2026-12-14
+
+### Added
+- **Air-Drive VFS Cache Sync Status Card & Windows Tray Indicator:**
+  - Added real-time upload/sync progress tracking (`⏳ Syncing cache → device` / `✓ Cache synced`) in Client Console (`ui/client-console.html`), Server Console (`ui/server-console.html`), and Windows Tray popup (`tray/p2pbeam-tray.ps1`) via loopback `rclone --rc` (`lib/airdrive.js`, `console-client.js`, `console-server.js`).
+  - Added unmount confirmation warning when pending files are still flushing from the local VFS cache to the remote device, preventing premature disconnect during background uploads.
+- **Android (`v0.6.19-slim`, `versionCode = 76`) — Smooth Audio Transitions & Embedded Cover Art:**
+  - Added smooth audio fade-out (`260 ms`), fade-in (`360 ms`), and resume ramp (`180 ms`) in `AudioPlayerManager.kt`, paired with animated cover/title slide-fade-scale transitions in `AudioPlayerUi.kt`.
+  - Added embedded album cover art extraction via `MediaMetadataRetriever.getEmbeddedPicture()` (downsampled `<= 512px`, `LruCache(12)`) across Full Player, Mini-Player, `MediaSession`, and Lock Screen notifications (`BeamService.kt`).
+- **Optional Iroh QUIC Fallback Transport (`--transport iroh` via `p2pgate-rs`):**
+  - Added optional `--transport iroh` support across `share`, `console`, `pair`, `mount`, `doctor`, and Client Console UI (`Auto` / `HyperDHT` / `Iroh`), keeping `HyperDHT` as the default primary transport.
+  - Extended compact `B2.` pairing format (`COMPACT_FLAG_IROH = 0x10`, optional `0x20`/`0x40`) producing ultra-compact `37×37` QR codes for Iroh Quick Share.
+  - `findP2pGateRsBin()` in `lib/p2pgate-bridge.js` now searches `PATH`, `/usr/local/bin/p2pgate-rs`, `/usr/bin/p2pgate-rs`, and `~/.cargo/bin/`.
+  - Android APK bundles static `aarch64-unknown-linux-musl` `libp2pgate_rs.so` (`p2pgate-rs v0.1.1`) for `arm64-v8a`.
+
+### Fixed
+- **Android Asset Re-Extraction (`NodeRuntimeBridge.kt`):**
+  - Updated extraction marker to `.extracted-vc-$versionCode-$lastUpdateTime` so APK reinstalls and upgrades always refresh bundled `assets/nodejs-project/` files.
+
 ## [0.6.18] - 2026-12-11
 
 ### Added
