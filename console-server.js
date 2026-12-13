@@ -206,6 +206,7 @@ function serverConsoleOptionsFromArgs(args = {}) {
     token: args.token !== undefined && args.token !== true ? String(args.token) : undefined,
     stateDir: args['state-dir'] !== undefined && args['state-dir'] !== true ? String(args['state-dir']) : undefined,
     p2pgateBin: args.p2pgate !== undefined && args.p2pgate !== true ? String(args.p2pgate) : undefined,
+    transport: args.transport !== undefined && args.transport !== true ? String(args.transport) : undefined,
     hostName: args.name !== undefined && args.name !== true ? String(args.name) : undefined,
     autoStart: args['auto-start'] !== undefined ? parseBoolFlag(args['auto-start'], true) : undefined,
     shareDir: args['share-dir'] !== undefined && args['share-dir'] !== true ? String(args['share-dir']) : undefined,
@@ -378,7 +379,19 @@ async function createServerConsole(options = {}) {
     });
   }
 
-  const gateProc = new ManagedProcess('p2pgate', (stream, line) => appendLog(stateDir, `gate:${stream}`, line));
+  const transport = bridge.resolveP2pGateTransport(options.transport);
+  let gateStartupInfo = null;
+  const gateProc = new ManagedProcess('p2pgate', (stream, line) => {
+    appendLog(stateDir, `gate:${stream}`, line);
+    if (stream === 'out' && String(line || '').trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(String(line).trim());
+        if (parsed && parsed.ok && parsed.transport) {
+          gateStartupInfo = parsed;
+        }
+      } catch {}
+    }
+  });
   let fileShareHandle = null;
   let fileShareLanDirect = null;
   let peerClientPromise = null;
@@ -987,12 +1000,15 @@ async function createServerConsole(options = {}) {
       target: chosen[0].name,
       localPort: chosen[0].clientPort,
       targets: chosen.map((t) => ({ name: t.name, localPort: t.clientPort })),
-      name: hostName
+      name: hostName,
+      transport: transport !== 'hyperdht' ? transport : undefined,
+      irohEndpointId: (gateStartupInfo && gateStartupInfo.irohEndpointId) || undefined,
+      irohDirectAddr: (gateStartupInfo && gateStartupInfo.irohDirectAddr) || undefined
     };
 
     const compactString = encodeCompactPair(payload);
     const legacyPairString = encodePair(payload);
-    const pairString = opts.compact ? compactString : legacyPairString;
+    const pairString = (opts.compact && transport === 'hyperdht') ? compactString : legacyPairString;
     const qrSvg = renderPairQrSvg(pairString, { margin: 2 });
     const qrTerminal = opts.includeTerminalQr ? renderPairQrTerminal(pairString) : undefined;
     let encryptedBundle = null;
@@ -1020,8 +1036,10 @@ async function createServerConsole(options = {}) {
       await startFileShare();
     }
     syncGateConfig();
-    const cmd = bridge.resolveP2pGateCommand(options.p2pgateBin);
-    return gateProc.start(cmd.bin, cmd.prefix.concat(['server', '--config', state.gateCfgPath]), {
+    gateStartupInfo = null;
+    const cmd = bridge.resolveP2pGateCommand(options.p2pgateBin, { transport });
+    const transportArgs = bridge.buildGateTransportArgs({ transport });
+    return gateProc.start(cmd.bin, cmd.prefix.concat(['server', '--config', state.gateCfgPath], transportArgs), {
       cwd: __dirname
     });
   }
@@ -1196,6 +1214,11 @@ async function createServerConsole(options = {}) {
           allowRemote,
           filesOnly: true,
           stateDir,
+          transport,
+          iroh: gateStartupInfo ? {
+            endpointId: gateStartupInfo.irohEndpointId || null,
+            directAddr: gateStartupInfo.irohDirectAddr || null
+          } : null,
           gate: gateProc.status(),
           fileShare: {
             running: Boolean(fileShareHandle),
@@ -1747,6 +1770,8 @@ async function createServerConsole(options = {}) {
     url: `http://${displayHost}:${actualPort}/#t=${token}`,
     openUrl: `http://${displayHost}:${actualPort}/open?code=${initialTicket}`,
     stateDir,
+    transport,
+    getGateInfo: () => gateStartupInfo,
     pairing: initialPairing,
     getPairing,
     close: closeAll

@@ -130,6 +130,55 @@ try {
     !trayOut.includes('launch-tray.vbs') &&
     !trayOut.includes('Bypass'),
     'exit=' + trayDry.status);
+
+  // --- iroh transport integration checks ----------------------------------
+  const irohEndpointId = 'b'.repeat(64);
+  const irohDirectAddr = '127.0.0.1:54321';
+  const pairIroh = cli.encodePair({
+    masterSecret: SECRET,
+    password: 'pw',
+    target: 'files',
+    localPort: 18894,
+    name: 'iroh-host',
+    transport: 'iroh',
+    irohEndpointId,
+    irohDirectAddr
+  });
+  const decIroh = cli.decodePair(pairIroh);
+  check('encodePair/decodePair preserves iroh transport, endpointId and directAddr',
+    decIroh.transport === 'iroh' &&
+    decIroh.irohEndpointId === irohEndpointId &&
+    decIroh.irohDirectAddr === irohDirectAddr,
+    `tr=${decIroh.transport} addr=${decIroh.irohDirectAddr}`);
+
+  const pairIrohDry = runCli(['pair', pairIroh, '--dry-run', '--p2pgate', process.execPath], emptyHome);
+  const pairIrohOut = pairIrohDry.stdout || '';
+  check('pair --dry-run propagates --transport iroh, --remote, and --remote-addr',
+    pairIrohDry.status === 0 &&
+    pairIrohOut.includes('--transport iroh') &&
+    pairIrohOut.includes('--remote ' + irohEndpointId) &&
+    pairIrohOut.includes('--remote-addr ' + irohDirectAddr),
+    'exit=' + pairIrohDry.status);
+
+  const mountIrohDry = runCli(['mount', b2, 'Z:', '--transport', 'iroh', '--remote', irohEndpointId, '--remote-addr', irohDirectAddr, '--dry-run', '--p2pgate', process.execPath], emptyHome);
+  const mountIrohOut = mountIrohDry.stdout || '';
+  check('mount --transport iroh --dry-run includes iroh transport arguments',
+    mountIrohDry.status === 0 &&
+    mountIrohOut.includes('[iroh]') &&
+    mountIrohOut.includes('--transport iroh') &&
+    mountIrohOut.includes('--remote ' + irohEndpointId) &&
+    mountIrohOut.includes('--remote-addr ' + irohDirectAddr),
+    'exit=' + mountIrohDry.status);
+
+  const doctorIroh = runCli(['doctor', '--transport', 'iroh', '--p2pgate', process.execPath], emptyHome);
+  check('doctor --transport iroh reports transport=iroh',
+    doctorIroh.status === 0 && (doctorIroh.stdout || '').includes('transport: iroh'),
+    'exit=' + doctorIroh.status);
+
+  const { serverConsoleOptionsFromArgs } = require('./console-server.js');
+  const srvOptsIroh = serverConsoleOptionsFromArgs({ transport: 'iroh', port: '18889' });
+  check('serverConsoleOptionsFromArgs parses --transport iroh',
+    srvOptsIroh.transport === 'iroh' && srvOptsIroh.port === 18889);
 } finally {
   try { fs.rmSync(emptyHome, { recursive: true, force: true }); } catch { }
 }

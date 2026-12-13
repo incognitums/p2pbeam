@@ -35,7 +35,7 @@ const {
   renderPairQrTerminal
 } = require('./lib/pairing');
 const bridge = require('./lib/p2pgate-bridge');
-const { resolveP2pGateCommand } = bridge;
+const { resolveP2pGateCommand, resolveP2pGateTransport, buildGateTransportArgs } = bridge;
 const {
   createServerConsole,
   serverConsoleOptionsFromArgs,
@@ -118,8 +118,23 @@ function buildClientConfig(pair, localPort) {
   };
 }
 
-function p2pgateCmd(args) {
-  return resolveP2pGateCommand(args.p2pgate);
+function p2pgateCmd(args, transport) {
+  return resolveP2pGateCommand(args.p2pgate, { transport });
+}
+
+function resolveClientTransportOpts(args, pair) {
+  const transport = resolveP2pGateTransport(
+    args.transport !== undefined ? args.transport : (pair && pair.transport)
+  );
+  const remote = (args.remote && args.remote !== true ? String(args.remote).trim() : null)
+    || (pair && pair.irohEndpointId)
+    || undefined;
+  const remoteAddr = (args['remote-addr'] && args['remote-addr'] !== true
+    ? String(args['remote-addr']).trim()
+    : (args.addr && args.addr !== true ? String(args.addr).trim() : null))
+    || (pair && pair.irohDirectAddr)
+    || undefined;
+  return { transport, remote, remoteAddr };
 }
 
 function runP2p(p2p, argv, opts) {
@@ -129,16 +144,25 @@ function runP2p(p2p, argv, opts) {
 
 function httpHealth(port) {
   const http = require('node:http');
-  const probe = (p) => new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: p, timeout: 4000 }, (res) => {
+  const probe = (p, okStatuses) => new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: p, timeout: 4000, headers: { connection: 'close' } }, (res) => {
       let body = '';
       res.on('data', (c) => { body += c.toString(); });
-      res.on('end', () => resolve({ ok: res.statusCode === 200 || res.statusCode === 401, reason: 'status ' + res.statusCode, body }));
+      res.on('end', () => resolve({
+        ok: okStatuses.includes(res.statusCode),
+        statusCode: res.statusCode,
+        path: p,
+        reason: 'status ' + res.statusCode,
+        body
+      }));
     });
-    req.on('timeout', () => { req.destroy(); resolve({ ok: false, reason: 'timed out' }); });
-    req.on('error', (e) => resolve({ ok: false, reason: e.code || e.message }));
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, path: p, reason: 'timed out' }); });
+    req.on('error', (e) => resolve({ ok: false, path: p, reason: e.code || e.message }));
   });
-  return probe('/healthz').then((r) => (r.ok ? r : probe('/health')));
+  return probe('/healthz', [200, 401])
+    .then((r) => (r.ok ? r : probe('/health', [200, 401])))
+    .then((r) => (r.ok ? r : probe('/', [200, 207, 401, 403])))
+    .then((r) => (r.ok ? r : probe('/dav/', [200, 207, 401, 403])));
 }
 
 function portAnswers(port) {
@@ -191,24 +215,32 @@ async function cmdPair(args) {
   }
   step('client config ' + (dry ? '-> ' + clientCfgPath : 'written (600): ' + clientCfgPath));
 
-  const p2p = p2pgateCmd(args);
+  const tOpts = resolveClientTransportOpts(args, pair);
+  const transportArgs = buildGateTransportArgs(tOpts);
+  const p2p = p2pgateCmd(args, tOpts.transport);
   const version = runP2p(p2p, ['--version']);
   if (!version.ok) {
     fail('cannot run ' + p2p.display + ' --version' + (version.stderr ? ': ' + version.stderr : ''));
     return 2;
   }
-  info(version.stdout.split('\n')[0]);
+  info(version.stdout.split('\n')[0] + (tOpts.transport !== 'hyperdht' ? ` (transport=${tOpts.transport})` : ''));
+
+  const baseClientArgs = ['client', '--config', clientCfgPath, '--target', pair.target, '--port', String(localPort), '--mux'].concat(transportArgs);
 
   if (dry) {
-    info('would start: ' + p2p.display + ' client --config ' + clientCfgPath + ' --target ' + pair.target + ' --port ' + localPort + ' --mux');
+    info('would start: ' + p2p.display + ' ' + baseClientArgs.join(' '));
     return 0;
   }
 
-  const child = spawn(p2p.bin, p2p.prefix.concat(['client', '--config', clientCfgPath, '--target', pair.target, '--port', String(localPort), '--mux', '--pin-stdin']), {
+  const child = spawn(p2p.bin, p2p.prefix.concat(baseClientArgs, ['--pin-stdin']), {
     detached: true,
-    stdio: ['pipe', 'ignore', 'ignore']
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true
   });
+  if (child.stdout) { child.stdout.resume(); if (child.stdout.unref) child.stdout.unref(); }
+  if (child.stderr) { child.stderr.resume(); if (child.stderr.unref) child.stderr.unref(); }
   if (effectivePassword) { try { child.stdin.write(effectivePassword + '\n'); } catch {} }
+  try { child.stdin.end(); if (child.stdin.unref) child.stdin.unref(); } catch {}
   child.unref();
 
   let listening = false;
@@ -277,9 +309,15 @@ async function cmdMount(args) {
 
   const davUrl = `http://127.0.0.1:${localPort}/dav`;
   const davDisplayUrl = davUrl + '/';
+  const tOpts = resolveClientTransportOpts(args, pair);
+  const transportArgs = buildGateTransportArgs(tOpts);
   head('p2pbeam mount (Air-Drive)');
-  step(`peer "${pair.name || 'unnamed'}" -> ${davDisplayUrl}`);
+  step(`peer "${pair.name || 'unnamed'}" -> ${davDisplayUrl}${tOpts.transport !== 'hyperdht' ? ` [${tOpts.transport}]` : ''}`);
   if (dry) {
+    if (tOpts.transport !== 'hyperdht') {
+      const p2p = p2pgateCmd(args, tOpts.transport);
+      info(`transport: ${tOpts.transport} via ${p2p.display} ${transportArgs.join(' ')}`);
+    }
     if (process.platform === 'win32') {
       info(`would mount drive ${mountTarget} via: net use ${mountTarget} ${davUrl} /persistent:no`);
     } else {
@@ -314,16 +352,44 @@ async function cmdMount(args) {
 
   let session;
   try {
-    session = await bridge.client.startClient(cfg, {
-      target: cfg.target,
-      credential,
-      mux: true,
-      log: (line) => {
-        if (/^(AUTH |MUX |TUNNEL |ERROR |REJECT|DENIED|REVOKED|LOCKED)/i.test(String(line || ''))) {
-          info(String(line));
+    if (tOpts.transport === 'iroh') {
+      const mountCfgPath = path.join(stateDir, `mount.${cfg.target}.json`);
+      writeJsonPrivate(mountCfgPath, cfg);
+      const p2p = p2pgateCmd(args, tOpts.transport);
+      const childArgs = p2p.prefix.concat(
+        ['client', '--config', mountCfgPath, '--target', cfg.target, '--port', String(localPort), '--mux'],
+        transportArgs,
+        ['--pin-stdin']
+      );
+      const child = spawn(p2p.bin, childArgs, {
+        stdio: ['pipe', 'ignore', 'pipe'],
+        windowsHide: true
+      });
+      child.stderr.on('data', (c) => {
+        for (const line of String(c).split(/\r?\n/).filter(Boolean)) {
+          info(line);
         }
+      });
+      if (credential) {
+        try { child.stdin.write(credential + '\n'); } catch {}
       }
-    });
+      session = {
+        close: async () => {
+          try { child.kill(); } catch {}
+        }
+      };
+    } else {
+      session = await bridge.client.startClient(cfg, {
+        target: cfg.target,
+        credential,
+        mux: true,
+        log: (line) => {
+          if (/^(AUTH |MUX |TUNNEL |ERROR |REJECT|DENIED|REVOKED|LOCKED)/i.test(String(line || ''))) {
+            info(String(line));
+          }
+        }
+      });
+    }
   } catch (err) {
     fail('tunnel failed: ' + (err.message || String(err)));
     return 1;
@@ -407,7 +473,9 @@ async function cmdDoctor(args) {
     }
   }
 
-  const p2p = p2pgateCmd(args);
+  const transport = resolveP2pGateTransport(args.transport);
+  step('transport: ' + transport);
+  const p2p = p2pgateCmd(args, transport);
   const version = runP2p(p2p, ['--version']);
   if (version.ok) step(version.stdout.split('\n')[0]);
   else warn('cannot run ' + p2p.display + ' --version');
@@ -482,9 +550,12 @@ async function cmdShare(args) {
     out(`  [${scope}] ${text}`);
   };
 
+  const transport = resolveP2pGateTransport(args.transport);
   const s = await startQuickShare({
     dir,
     accessMode,
+    transport,
+    p2pgateBin: args.p2pgate && args.p2pgate !== true ? String(args.p2pgate) : undefined,
     hostName: args.name && args.name !== true ? String(args.name) : undefined,
     ttl: args.ttl && args.ttl !== true ? String(args.ttl) : undefined,
     maxFileMb: args['max-file-mb'] !== undefined && args['max-file-mb'] !== true ? Number(args['max-file-mb']) : undefined,
@@ -495,7 +566,7 @@ async function cmdShare(args) {
     password: args.password && args.password !== true ? String(args.password) : undefined,
     stateDir: args['state-dir'] && args['state-dir'] !== true ? String(args['state-dir']) : undefined,
     ephemeral: args.ephemeral ? true : (args.persist || args['state-dir'] ? false : true),
-    compact: !args.beam1,
+    compact: !args.beam1 && transport === 'hyperdht',
     ansi: !args['no-color'] && !process.env.NO_COLOR,
     onLog: formatLog,
     onClose: (reason) => {
@@ -504,10 +575,13 @@ async function cmdShare(args) {
   });
 
   out('p2pbeam Quick Share (no Web Console)');
-  out('  Folder : ' + s.shareDir);
-  out('  Mode   : ' + s.accessMode);
-  out('  Name   : ' + s.hostName);
-  out('  Session: ' + (s.ephemeral ? 'ephemeral (new key; auto-cleaned on exit)' : 'persistent (' + s.stateDir + ')'));
+  out('  Folder   : ' + s.shareDir);
+  out('  Mode     : ' + s.accessMode);
+  out('  Name     : ' + s.hostName);
+  out('  Transport: ' + (s.transport || transport));
+  if (s.irohEndpointId) out('  Iroh ID  : ' + s.irohEndpointId);
+  if (s.irohDirectAddr) out('  Iroh Addr: ' + s.irohDirectAddr);
+  out('  Session  : ' + (s.ephemeral ? 'ephemeral (new key; auto-cleaned on exit)' : 'persistent (' + s.stateDir + ')'));
   if (s.ttlMs) out('  TTL    : ' + Math.round(s.ttlMs / 1000) + 's');
   out('');
   out('  Pairing Code:');
@@ -589,12 +663,12 @@ async function cmdTray(args) {
 const HELP = `p2pbeam v${PKG_VERSION} - Direct P2P File Sharing (zero Cloud, zero Tailscale)
 
   p2pbeam share     [dir] [--readonly|--upload|--full] [--name <label>] [--ttl 30m]
-                    [--ephemeral|--persist] [--state-dir <dir>] [--passphrase <pw>]
-                    [--beam1] [--no-color] [--no-qr]
+                    [--transport hyperdht|iroh] [--ephemeral|--persist] [--state-dir <dir>]
+                    [--passphrase <pw>] [--beam1] [--no-color] [--no-qr]
       terminal-only: share a folder directly over P2P and print QR (zero Web Console)
 
   p2pbeam console   [--host 127.0.0.1] [--port 18889] [--state-dir ~/.p2pbeam]
-                    [--token <secret>] [--name <label>] [--auto-start]
+                    [--transport hyperdht|iroh] [--token <secret>] [--name <label>] [--auto-start]
                     [--share-dir <dir>] [--access-mode readonly|upload|full]
                     [--print-pairing] [--allowed-hosts <csv>] [--open]
       server side: Web Console UI for File Share, pairing & device security
@@ -608,13 +682,15 @@ const HELP = `p2pbeam v${PKG_VERSION} - Direct P2P File Sharing (zero Cloud, zer
   p2pbeam qr        <B2.xxx|BEAM1.xxx|URL> [--open]
       render QR code in terminal (and open with termux-open on Android if --open)
 
-  p2pbeam pair      <B2.xxx|BEAM1.xxx> | --from-file <path> [--passphrase <pw>] [--port 18894] [--dry-run]
+  p2pbeam pair      <B2.xxx|BEAM1.xxx> | --from-file <path> [--passphrase <pw>] [--port 18894]
+                    [--transport hyperdht|iroh] [--remote <endpointId>] [--remote-addr <ip:port>] [--dry-run]
       client side: writes the p2pgate client config, starts the tunnel, prints local File Share & WebDAV URL
 
-  p2pbeam mount     <B2.xxx|BEAM1.xxx> [Z:|/mnt/phone] [--from-file <path>] [--passphrase <pw>] [--port 18894] [--dry-run]
+  p2pbeam mount     <B2.xxx|BEAM1.xxx> [Z:|/mnt/phone] [--from-file <path>] [--passphrase <pw>] [--port 18894]
+                    [--transport hyperdht|iroh] [--remote <endpointId>] [--remote-addr <ip:port>] [--dry-run]
       Air-Drive: mounts the remote shared folder as a local WebDAV network drive (Windows Z: / Linux)
 
-  p2pbeam doctor
+  p2pbeam doctor    [--transport hyperdht|iroh]
       what is configured and what is answering on this machine
 
   p2pbeam --version
