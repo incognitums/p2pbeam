@@ -215,6 +215,42 @@ try {
     decB2Iroh.irohEndpointId === irohEndpointId &&
     decB2Iroh.irohDirectAddr === irohDirectAddr,
     `b2=${b2Iroh.length} beam1=${pairIroh.length}`);
+
+  // --- B1: optionalDependencies + npm p2pgate-rs binary resolution ----------
+  const pkgJson = require('./package.json');
+  check('package.json declares p2pgate-rs in optionalDependencies',
+    Boolean(pkgJson.optionalDependencies && typeof pkgJson.optionalDependencies['p2pgate-rs'] === 'string'));
+
+  const mockNodeModules = path.join(emptyHome, 'mock_node_modules');
+  const mockPkgBinDir = path.join(mockNodeModules, 'p2pgate-rs', 'bin');
+  const mockBinPath = path.join(mockPkgBinDir, process.platform === 'win32' ? 'fake-p2pgate-rs.exe' : 'fake-p2pgate-rs');
+  fs.mkdirSync(mockPkgBinDir, { recursive: true });
+  fs.writeFileSync(mockBinPath, 'fake-bin', 'utf8');
+  fs.writeFileSync(path.join(mockPkgBinDir, 'p2pgate-rs.js'),
+    `module.exports = { resolveBinaryPath: () => ${JSON.stringify(mockBinPath)} };\n`, 'utf8');
+  const bridgePath = path.join(__dirname, 'lib', 'p2pgate-bridge.js');
+  const npmResolveRun = spawnSync(
+    process.execPath,
+    ['-e', `console.log(require(${JSON.stringify(bridgePath)}).findP2pGateRsBin() || '')`],
+    {
+      encoding: 'utf8',
+      env: Object.assign({}, process.env, { NODE_PATH: mockNodeModules, PATH: '' })
+    }
+  );
+  check('findP2pGateRsBin resolves npm p2pgate-rs package binary before PATH',
+    npmResolveRun.status === 0 && (npmResolveRun.stdout || '').trim() === mockBinPath,
+    (npmResolveRun.stdout || '').trim() || (npmResolveRun.stderr || '').trim());
+
+  // --- B5: Android shared runtime sync guard ------------------------------
+  const { verifyAndroidAssetsSync, SYNC_FILES } = require('./scripts/sync-android.js');
+  const syncCheck = verifyAndroidAssetsSync(__dirname);
+  const androidHttpUiPath = path.join(__dirname, 'android', 'app', 'src', 'main', 'assets', 'nodejs-project', 'lib', 'http-ui.js');
+  const rootHttpUiPath = path.join(__dirname, 'lib', 'http-ui.js');
+  const androidHttpUiPreserved = fs.existsSync(androidHttpUiPath) &&
+    Buffer.compare(fs.readFileSync(androidHttpUiPath), fs.readFileSync(rootHttpUiPath)) !== 0;
+  check(`Android shared runtime assets match root byte-for-byte (${SYNC_FILES.length} files) and preserve Android lib/http-ui.js`,
+    syncCheck.ok && androidHttpUiPreserved,
+    syncCheck.ok ? 'all synced' : ('mismatched: ' + syncCheck.mismatched.join(', ')));
 } finally {
   try { fs.rmSync(emptyHome, { recursive: true, force: true }); } catch { }
 }

@@ -60,6 +60,19 @@ function requireGate(name) {
 }
 
 function findP2pGateRsBin() {
+  try {
+    const rsWrapperPath = require.resolve('p2pgate-rs/bin/p2pgate-rs.js');
+    const rsWrapper = require(rsWrapperPath);
+    if (rsWrapper && typeof rsWrapper.resolveBinaryPath === 'function') {
+      const resolved = rsWrapper.resolveBinaryPath();
+      if (resolved && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        return resolved;
+      }
+    }
+  } catch {
+    // Ignore when optional p2pgate-rs npm package or platform binary is not installed.
+  }
+
   const exeName = process.platform === 'win32' ? 'p2pgate-rs.exe' : 'p2pgate-rs';
   const candidates = [
     path.resolve(__dirname, '..', '..', 'p2pgate-rs', 'target', 'release', exeName),
@@ -100,6 +113,16 @@ function resolveP2pGateTransport(override) {
   throw new Error(`unsupported transport "${raw}" (expected hyperdht or iroh)`);
 }
 
+function parseCommandTokens(str) {
+  const tokens = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    tokens.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]));
+  }
+  return tokens;
+}
+
 function resolveP2pGateCommand(override, opts = {}) {
   if (override && String(override).trim()) {
     const raw = String(override).trim();
@@ -109,7 +132,7 @@ function resolveP2pGateCommand(override, opts = {}) {
       if (closeIdx > 1) {
         const bin = raw.slice(1, closeIdx);
         const rest = raw.slice(closeIdx + 1).trim();
-        return { bin, prefix: rest ? rest.split(/\s+/).filter(Boolean) : [], display: raw };
+        return { bin, prefix: rest ? parseCommandTokens(rest) : [], display: raw };
       }
     }
     const parts = raw.split(/\s+/).filter(Boolean);

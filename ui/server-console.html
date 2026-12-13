@@ -1461,9 +1461,30 @@ function renderPeerCliTunnels(s) {
     b.textContent = t.name || 'File Share';
     title.appendChild(b);
     const badge = document.createElement('span');
-    badge.className = 'pill ' + (t.listening ? 'ok' : 'warn');
     badge.style.marginLeft = '.45rem';
-    badge.textContent = t.listening ? (t.transport === 'lan-direct' ? 'LAN Direct' : 'P2P Ready') : 'Starting…';
+    if (!t.listening) {
+      badge.className = 'pill warn';
+      badge.textContent = 'Starting…';
+    } else if (t.transport === 'lan-direct') {
+      badge.className = 'pill ok';
+      badge.textContent = '⚡ LAN Direct (' + (t.lanHost || 'LAN') + ')';
+    } else if (t.transport === 'iroh' || (s && s.activeTransport === 'iroh')) {
+      const route = s && s.irohRoute;
+      const rttStr = route && Number.isFinite(Number(route.rttMs)) ? (' (' + Number(route.rttMs).toFixed(1) + 'ms)') : '';
+      if (route && route.kind === 'DIRECT') {
+        badge.className = 'pill ok';
+        badge.textContent = '🚀 Iroh DIRECT' + rttStr;
+      } else if (route && route.kind === 'RELAY') {
+        badge.className = 'pill warn';
+        badge.textContent = '☁️ Iroh RELAY' + rttStr;
+      } else {
+        badge.className = 'pill info';
+        badge.textContent = '🚀 Iroh QUIC';
+      }
+    } else {
+      badge.className = 'pill ok';
+      badge.textContent = 'P2P Ready';
+    }
     title.appendChild(badge);
     left.appendChild(title);
 

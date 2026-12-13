@@ -2,6 +2,26 @@
 
 All notable changes to `p2pbeam` are documented in this file.
 
+## [0.6.20] - 2026-12-14
+
+### Added
+- **Bundled `p2pgate-rs` via `optionalDependencies` (`package.json`, `lib/p2pgate-bridge.js`):**
+  - Added `"p2pgate-rs": "^0.1.6"` to `optionalDependencies` and taught `findP2pGateRsBin()` to resolve the npm `p2pgate-rs` binary wrapper before falling back to `PATH` (preserving `P2PGATE_BIN` priority for Android).
+- **Web Share Drag-and-Drop Folder Upload (`lib/fileshare.js`):**
+  - Added `#drop-zone` in `SHARE_HTML` using `webkitGetAsEntry()` recursive directory traversal (with `dataTransfer.files` fallback and zero `innerHTML` sinks) so dropping desktop folders uploads nested subfolders directly.
+- **Iroh Route Status Badges (`🚀 Iroh DIRECT` / `☁️ Iroh RELAY`):**
+  - Parsed `[iroh] client route=DIRECT|RELAY ... rtt=...ms` and `upgraded route=DIRECT` from `p2pgate-rs` stderr in `console-client.js`, exposed `irohRoute` via `/api/status` and `/api/peer-client/status`, and rendered live badges in `ui/client-console.html` and `ui/server-console.html`.
+- **Android Asset Sync Script & Guard (`scripts/sync-android.js`, `test-cli.js`):**
+  - Added `npm run sync:android` to sync shared runtime assets into `android/app/src/main/assets/nodejs-project/` while preserving Android-specific `lib/http-ui.js`, plus a byte-for-byte sync verification check in `test-cli.js`.
+- **Automated CI npm Publishing (`.github/workflows/npm-publish.yml`):**
+  - Added tag-triggered (`v*`) GitHub Actions workflow to verify tests and publish `p2pbeam` with `--provenance --access public`.
+
+### Changed
+- **Constant-RAM Streaming ZIP Downloads (`lib/fileshare.js`):**
+  - Replaced `fs.readFileSync()` + `Buffer.concat()` in `GET /api/download-zip` with `fs.createReadStream()` + streaming CRC-32 + ZIP Data Descriptors (`flag 0x0808`) and backpressure handling for multi-GB folders.
+- **Slimmer Android APK (`v0.6.20-slim`, `versionCode = 77`):**
+  - Updated bundled `arm64-v8a/libp2pgate_rs.so` to size-optimized `p2pgate-rs v0.1.6` (`opt-level = "z"`, `5.77 MB` vs `10.23 MB`), reducing APK size by ~4.3 MB while adding hourly rolling-slot rotation on `iroh`.
+
 ## [0.6.19] - 2026-12-14
 
 ### Added

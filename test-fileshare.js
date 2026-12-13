@@ -17,7 +17,59 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { createFileShareServer, sanitizeFilename, sanitizeRelativePath } = require('./lib/fileshare');
+const { createFileShareServer, sanitizeFilename, sanitizeRelativePath, createCrc32 } = require('./lib/fileshare');
+
+function parseStreamingZip(buf) {
+  let off = 0;
+  const localEntries = [];
+  while (off + 4 <= buf.length && buf.readUInt32LE(off) === 0x04034b50) {
+    const flags = buf.readUInt16LE(off + 6);
+    const method = buf.readUInt16LE(off + 8);
+    const localCrc = buf.readUInt32LE(off + 14);
+    const localComp = buf.readUInt32LE(off + 18);
+    const localUncomp = buf.readUInt32LE(off + 22);
+    const nameLen = buf.readUInt16LE(off + 26);
+    const extraLen = buf.readUInt16LE(off + 28);
+    const name = buf.subarray(off + 30, off + 30 + nameLen).toString('utf8');
+    const dataStart = off + 30 + nameLen + extraLen;
+    let cursor = dataStart;
+    let foundDesc = false;
+    while (cursor + 16 <= buf.length) {
+      if (buf.readUInt32LE(cursor) === 0x08074b50) {
+        const descCrc = buf.readUInt32LE(cursor + 4);
+        const descComp = buf.readUInt32LE(cursor + 8);
+        const descUncomp = buf.readUInt32LE(cursor + 12);
+        const payload = buf.subarray(dataStart, cursor);
+        if (descComp === payload.length && descUncomp === payload.length) {
+          localEntries.push({ name, flags, method, localCrc, localComp, localUncomp, descCrc, descComp, descUncomp, payload });
+          off = cursor + 16;
+          foundDesc = true;
+          break;
+        }
+      }
+      cursor += 1;
+    }
+    if (!foundDesc) throw new Error('missing data descriptor for ' + name);
+  }
+  const centralEntries = [];
+  while (off + 4 <= buf.length && buf.readUInt32LE(off) === 0x02014b50) {
+    const flags = buf.readUInt16LE(off + 8);
+    const crc = buf.readUInt32LE(off + 16);
+    const comp = buf.readUInt32LE(off + 20);
+    const uncomp = buf.readUInt32LE(off + 24);
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commentLen = buf.readUInt16LE(off + 32);
+    const name = buf.subarray(off + 46, off + 46 + nameLen).toString('utf8');
+    centralEntries.push({ name, flags, crc, comp, uncomp });
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  if (off + 22 > buf.length || buf.readUInt32LE(off) !== 0x06054b50) {
+    throw new Error('missing EOCD');
+  }
+  const totalEntries = buf.readUInt16LE(off + 10);
+  return { localEntries, centralEntries, totalEntries };
+}
 
 const results = [];
 function check(name, ok, detail) {
@@ -119,6 +171,36 @@ async function main() {
       check('Thai folder download-zip returns 200 PKZIP with RFC 5987 Content-Disposition',
         thaiZip.status === 200 && thaiZip.buf.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) &&
         cdZip.includes(`filename*=UTF-8''${encodeURIComponent(thaiDir + '.zip')}`));
+
+      // B2. Streaming ZIP with Data Descriptor (flag 0x0808) + CRC32 + medium binary & Thai files
+      const medZipDir = path.join(shareDir, 'zip-stream-test');
+      const medNestedDir = path.join(medZipDir, 'โฟลเดอร์ย่อย');
+      fs.mkdirSync(medNestedDir, { recursive: true });
+      const medBin = crypto.randomBytes(512 * 1024 + 137);
+      const thaiDocName = 'รายงานผลการทดสอบ.txt';
+      const thaiDocBuf = Buffer.from('ข้อมูลภาษาไทยสำหรับทดสอบ Streaming ZIP Data Descriptor\n'.repeat(64), 'utf8');
+      fs.writeFileSync(path.join(medZipDir, 'medium-blob.bin'), medBin);
+      fs.writeFileSync(path.join(medNestedDir, thaiDocName), thaiDocBuf);
+
+      const streamZipRes = await req(ro.port, '/api/download-zip?path=zip-stream-test');
+      const parsedZip = parseStreamingZip(streamZipRes.buf);
+      const binEntry = parsedZip.localEntries.find((e) => e.name === 'medium-blob.bin');
+      const thaiEntry = parsedZip.localEntries.find((e) => e.name === `โฟลเดอร์ย่อย/${thaiDocName}`);
+      const binCentral = parsedZip.centralEntries.find((e) => e.name === 'medium-blob.bin');
+      const thaiCentral = parsedZip.centralEntries.find((e) => e.name === `โฟลเดอร์ย่อย/${thaiDocName}`);
+      const expectedBinCrc = createCrc32().update(medBin).digest();
+      const expectedThaiCrc = createCrc32().update(thaiDocBuf).digest();
+      check('Streaming ZIP uses Data Descriptor (0x0808) and preserves exact CRC32 + content for medium & Thai files',
+        streamZipRes.status === 200 &&
+        parsedZip.totalEntries === 2 &&
+        Boolean(binEntry && thaiEntry && binCentral && thaiCentral) &&
+        (binEntry.flags & 0x0808) === 0x0808 &&
+        binEntry.localCrc === 0 && binEntry.localComp === 0 && binEntry.localUncomp === 0 &&
+        binEntry.descCrc === expectedBinCrc && binCentral.crc === expectedBinCrc &&
+        binEntry.payload.equals(medBin) &&
+        (thaiEntry.flags & 0x0808) === 0x0808 &&
+        thaiEntry.descCrc === expectedThaiCrc && thaiCentral.crc === expectedThaiCrc &&
+        thaiEntry.payload.equals(thaiDocBuf));
     } finally {
       await ro.close();
     }
@@ -350,6 +432,12 @@ async function main() {
         !shareHtml.includes('.innerHTML') &&
         shareHtml.includes('titleB.textContent') &&
         shareHtml.includes('document.createTextNode'));
+
+      check('SHARE_HTML includes drag-and-drop folder upload via webkitGetAsEntry with files fallback',
+        shareHtml.includes('id="drop-zone"') &&
+        shareHtml.includes('webkitGetAsEntry') &&
+        shareHtml.includes('readEntries') &&
+        shareHtml.includes('dataTransfer.files'));
 
       const badKey = await req(peerSrv.port, '/api/peer-share', {
         method: 'POST',

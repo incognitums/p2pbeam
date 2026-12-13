@@ -1715,6 +1715,77 @@ async function main() {
         bridge.client.startClient = savedStartClientBusy;
         await new Promise((resolve) => blockerSrv.close(resolve));
       }
+
+      // 12c. Iroh DIRECT / RELAY route parsing & UI badge exposure
+      const { parseIrohRouteLine } = require('./console-client.js');
+      const relayParsed = parseIrohRouteLine('[iroh] client route=RELAY remote=https://use1-1.relay.n0.iroh-canary.iroh.link./ rtt=41.6ms');
+      const directUpgradedParsed = parseIrohRouteLine('[iroh] client upgraded route=DIRECT remote=192.168.1.55:51820 rtt=2.3ms');
+      check('parseIrohRouteLine extracts DIRECT/RELAY kind, remote, rttMs, and upgraded flag',
+        Boolean(relayParsed && relayParsed.kind === 'RELAY' && relayParsed.rttMs === 41.6 && !relayParsed.upgraded) &&
+        Boolean(directUpgradedParsed && directUpgradedParsed.kind === 'DIRECT' && directUpgradedParsed.remote === '192.168.1.55:51820' && directUpgradedParsed.rttMs === 2.3 && directUpgradedParsed.upgraded));
+
+      const fakeIrohScript = path.join(tmpDir, 'fake-p2pgate-rs-route.js');
+      fs.writeFileSync(fakeIrohScript, [
+        "'use strict';",
+        "const http = require('node:http');",
+        "const args = process.argv.slice(2);",
+        "const portIdx = args.indexOf('--port');",
+        "const port = portIdx >= 0 ? Number(args[portIdx + 1]) : 0;",
+        "const srv = http.createServer((req, res) => { res.writeHead(200); res.end('ok'); });",
+        "srv.listen(port, '127.0.0.1', () => {",
+        "  process.stderr.write('[iroh] client route=RELAY remote=https://relay.example/ rtt=38.4ms\\n');",
+        "  process.stdout.write(JSON.stringify({ ok: true, localPort: srv.address().port }) + '\\n');",
+        "  setTimeout(() => {",
+        "    process.stderr.write('[iroh] client upgraded route=DIRECT remote=127.0.0.1:54321 rtt=1.4ms\\n');",
+        "  }, 260);",
+        "});",
+        "process.on('SIGTERM', () => { srv.close(() => process.exit(0)); });"
+      ].join('\n'), 'utf8');
+
+      const irohSrvDir = path.join(tmpDir, 'srv-iroh-route');
+      const irohSrv = await createServerConsole({
+        port: 0,
+        stateDir: irohSrvDir,
+        autoStart: false,
+        allowRemote: false,
+        p2pgateBin: `"${process.execPath}" "${fakeIrohScript}"`
+      });
+      try {
+        const irohPair = encodePair({
+          masterSecret: SECRET,
+          password: 'pw',
+          target: 'files',
+          localPort: 18894,
+          name: 'iroh-peer',
+          transport: 'iroh',
+          irohEndpointId: 'c'.repeat(64)
+        });
+        const irohConn = await requestJson(irohSrv.port, '/api/peer-client/connect', {
+          method: 'POST',
+          token: irohSrv.token,
+          body: { input: irohPair }
+        });
+        const stInitial = await requestJson(irohSrv.port, '/api/peer-client/status', { token: irohSrv.token });
+        await new Promise((r) => setTimeout(r, 340));
+        const stUpgraded = await requestJson(irohSrv.port, '/api/peer-client/status', { token: irohSrv.token });
+        await requestJson(irohSrv.port, '/api/peer-client/disconnect', {
+          method: 'POST',
+          token: irohSrv.token,
+          body: {}
+        });
+        const stAfterDisc = await requestJson(irohSrv.port, '/api/peer-client/status', { token: irohSrv.token });
+        const clientUiHtml = fs.readFileSync(path.join(__dirname, 'ui', 'client-console.html'), 'utf8');
+        const serverUiHtml = fs.readFileSync(path.join(__dirname, 'ui', 'server-console.html'), 'utf8');
+        check('Client & Server Consoles expose live irohRoute (RELAY -> DIRECT) and reset on disconnect',
+          irohConn.status === 200 &&
+          Boolean(stInitial.json && stInitial.json.irohRoute && stInitial.json.irohRoute.kind === 'RELAY') &&
+          Boolean(stUpgraded.json && stUpgraded.json.irohRoute && stUpgraded.json.irohRoute.kind === 'DIRECT' && stUpgraded.json.irohRoute.rttMs === 1.4) &&
+          Boolean(stAfterDisc.json && stAfterDisc.json.irohRoute === null) &&
+          clientUiHtml.includes('🚀 Iroh DIRECT') && clientUiHtml.includes('☁️ Iroh RELAY') &&
+          serverUiHtml.includes('🚀 Iroh DIRECT') && serverUiHtml.includes('☁️ Iroh RELAY'));
+      } finally {
+        await irohSrv.close();
+      }
     } finally {
       await peerCliSrv.close();
       await peerCliRemoteSrv.close();

@@ -91,6 +91,20 @@ function probeLocalHealth(localPort, timeoutMs = 20000) {
   });
 }
 
+function parseIrohRouteLine(line) {
+  const text = String(line || '').trim();
+  const m = text.match(/\[iroh\]\s+client\s+(?:(upgraded)\s+)?route=(DIRECT|RELAY)\b(?:\s+remote=(\S+))?(?:\s+rtt=([0-9.]+)ms)?/i);
+  if (!m) return null;
+  const rttNum = m[4] !== undefined ? Number(m[4]) : null;
+  return {
+    kind: m[2].toUpperCase(),
+    remote: m[3] || null,
+    rttMs: Number.isFinite(rttNum) ? rttNum : null,
+    upgraded: Boolean(m[1]),
+    updatedAt: new Date().toISOString()
+  };
+}
+
 function classifyClientAuthLog(line) {
   const text = String(line || '');
   const low = text.toLowerCase();
@@ -168,6 +182,7 @@ async function createClientConsole(options = {}) {
   let authError = null;
   let hostName = null;
   let lastSpec = null;
+  let irohRoute = null;
   let recoveryTimer = null;
   let recovering = false;
   let recoveryAttempts = 0;
@@ -482,6 +497,7 @@ async function createClientConsole(options = {}) {
     unmountAllAirDrives();
     stopRecoveryMonitor();
     authError = null;
+    irohRoute = null;
     if (clearSpec) lastSpec = null;
     const list = activeTunnels;
     activeTunnels = [];
@@ -533,6 +549,7 @@ async function createClientConsole(options = {}) {
       let settled = false;
       let stdoutBuf = '';
       let stderrBuf = '';
+      let stderrLineBuf = '';
       const session = {
         muxActive: false,
         activeConnections: 0,
@@ -590,8 +607,17 @@ async function createClientConsole(options = {}) {
       child.stderr.on('data', (chunk) => {
         const text = String(chunk);
         stderrBuf += text;
-        for (const line of text.split(/\r?\n/).filter(Boolean)) {
-          logFn(line);
+        stderrLineBuf += text;
+        const lines = stderrLineBuf.split(/\r?\n/);
+        stderrLineBuf = lines.pop();
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const parsedRoute = parseIrohRouteLine(trimmed);
+          if (parsedRoute) {
+            irohRoute = parsedRoute;
+          }
+          logFn(trimmed);
         }
       });
 
@@ -661,6 +687,7 @@ async function createClientConsole(options = {}) {
     state = 'connecting';
     lastError = null;
     authError = null;
+    irohRoute = null;
     hostName = pair.name || null;
 
     const credential = overridePassword || pair.password || undefined;
@@ -980,6 +1007,7 @@ async function createClientConsole(options = {}) {
           publicKeyHex,
           defaultTransport,
           activeTransport: lastSpec ? lastSpec.transport : null,
+          irohRoute,
           lastError,
           authError,
           canMount: canMountLocally(),
@@ -1370,4 +1398,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createClientConsole, classifyClientAuthLog };
+module.exports = { createClientConsole, classifyClientAuthLog, parseIrohRouteLine };

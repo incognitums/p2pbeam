@@ -310,11 +310,20 @@ async function refresh() {
       const mMode = mnt.method === 'rclone' ? 'Unlimited' : 'WebClient';
       const drivePill = mnt.mounted ? ` <span class="pill ok">💿 Drive ${esc(mnt.target)} (${mMode})</span>` : '';
       const syncPill = mnt.mounted ? mountSyncBadgeHtml(mnt.syncStatus) : '';
-      const transportPill = t.transport === 'lan-direct'
-        ? ` <span class="pill ok">⚡ LAN Direct (${esc(t.lanHost || 'LAN')})</span>`
-        : t.transport === 'iroh'
-          ? ` <span class="pill ok">🚀 Iroh QUIC</span>`
-          : '';
+      let transportPill = '';
+      if (t.transport === 'lan-direct') {
+        transportPill = ` <span class="pill ok">⚡ LAN Direct (${esc(t.lanHost || 'LAN')})</span>`;
+      } else if (t.transport === 'iroh') {
+        const route = s.irohRoute;
+        const rttStr = route && Number.isFinite(Number(route.rttMs)) ? ` (${Number(route.rttMs).toFixed(1)}ms)` : '';
+        if (route && route.kind === 'DIRECT') {
+          transportPill = ` <span class="pill ok">🚀 Iroh DIRECT${rttStr}</span>`;
+        } else if (route && route.kind === 'RELAY') {
+          transportPill = ` <span class="pill warn">☁️ Iroh RELAY${rttStr}</span>`;
+        } else {
+          transportPill = ` <span class="pill ok">🚀 Iroh QUIC</span>`;
+        }
+      }
       const mountBtnHtml = s.canMount !== false
         ? (mnt.mounted
             ? `<button class="danger unmount-btn">⏏ Unmount ${esc(mnt.target)}</button>`

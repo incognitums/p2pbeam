@@ -404,6 +404,8 @@ async function createServerConsole(options = {}) {
       peerClientPromise = createClientConsole({
         port: 0,
         stateDir: path.join(stateDir, 'peer-client'),
+        transport,
+        p2pgateBin: options.p2pgateBin,
         enableLanDirect,
         allowLoopbackLanDirect
       }).then((inst) => {
