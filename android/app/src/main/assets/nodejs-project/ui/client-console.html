@@ -148,6 +148,33 @@ function esc(v) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let v = n;
+  while (v >= 1024 && idx < units.length - 1) { v /= 1024; idx += 1; }
+  return (idx === 0 ? String(v) : v.toFixed(v >= 10 ? 1 : 2)) + ' ' + units[idx];
+}
+
+function mountSyncBadgeHtml(sync) {
+  if (!sync) return '';
+  const pending = Number(sync.pendingFiles || 0);
+  const active = Number(sync.activeTransfers || 0);
+  const errored = Number(sync.erroredFiles || 0);
+  const bytes = Number(sync.cacheBytesUsed || 0);
+  const speed = Number(sync.speedBytesPerSec || 0);
+  const speedText = speed > 0 ? ` @ ${fmtBytes(speed)}/s` : '';
+  const errBadge = errored > 0
+    ? ` <span class="pill err" title="Some cached uploads failed in rclone">⚠ ${errored} sync error(s)</span>`
+    : '';
+  if (pending > 0 || active > 0) {
+    const countText = pending > 0 ? `${pending} file(s)` : `${active} active`;
+    return ` <span class="pill warn" title="Windows Explorer writes to local cache first. Wait until this reaches 0 before disconnecting network or unmounting.">⏳ Syncing cache → device: ${countText} (${fmtBytes(bytes)})${speedText} — Do not disconnect</span>${errBadge}`;
+  }
+  return ` <span class="pill ok" title="All cached writes have finished uploading to the target device">✓ Cache synced</span>${errBadge}`;
+}
+
 function readHashToken() {
   const m = location.hash.match(/[#&]t=([0-9a-f]{16,128})/);
   return m ? m[1] : null;
@@ -194,7 +221,7 @@ async function refresh() {
       bar.style.borderColor = '#166534';
       bar.style.background = '#091c15';
       pillHtml = '<span class="pill ok">🚀 Air-Drive: Unlimited (rclone + WinFsp)</span>';
-      descText = '<span class="muted">No Windows 48 MB / 4 GB copy limit</span>';
+      descText = '<span class="muted">No Windows 48 MB / 4 GB copy limit · Check ⏳/✓ Cache sync status on each drive before disconnecting</span>';
     } else if (caps.needsUnlock) {
       bar.style.borderColor = '#92400e';
       bar.style.background = '#1f170c';
@@ -282,6 +309,7 @@ async function refresh() {
       const mnt = t.mount || { mounted: false, target: null };
       const mMode = mnt.method === 'rclone' ? 'Unlimited' : 'WebClient';
       const drivePill = mnt.mounted ? ` <span class="pill ok">💿 Drive ${esc(mnt.target)} (${mMode})</span>` : '';
+      const syncPill = mnt.mounted ? mountSyncBadgeHtml(mnt.syncStatus) : '';
       const transportPill = t.transport === 'lan-direct'
         ? ` <span class="pill ok">⚡ LAN Direct (${esc(t.lanHost || 'LAN')})</span>`
         : t.transport === 'iroh'
@@ -296,7 +324,7 @@ async function refresh() {
       row.className = 'row';
       row.innerHTML = `
         <div>
-          <div><b>${esc(t.name)}</b> <span class="pill ${t.listening ? 'ok' : 'err'}">${t.listening ? 'listening' : 'down'}</span>${transportPill}${drivePill}</div>
+          <div><b>${esc(t.name)}</b> <span class="pill ${t.listening ? 'ok' : 'err'}">${t.listening ? 'listening' : 'down'}</span>${transportPill}${drivePill}${syncPill}</div>
           <div class="mono muted">${esc(url)}/</div>
           <div class="mono muted">WebDAV: ${esc(davUrl)}</div>
         </div>
@@ -358,6 +386,14 @@ async function refresh() {
       const unmountBtn = row.querySelector('.unmount-btn');
       if (unmountBtn) {
         unmountBtn.addEventListener('click', async () => {
+          const sync = mnt.syncStatus;
+          const pending = sync ? Number(sync.pendingFiles || 0) : 0;
+          const active = sync ? Number(sync.activeTransfers || 0) : 0;
+          if ((pending > 0 || active > 0) && !window.confirm(
+            `Still syncing ${pending > 0 ? pending + ' file(s)' : active + ' transfer(s)'} (${fmtBytes(Number(sync.cacheBytesUsed || 0))}) from local cache to ${t.name || 'device'}.\n\nUnmounting now may lose unsent files. Unmount anyway?`
+          )) {
+            return;
+          }
           unmountBtn.disabled = true;
           try {
             await api('POST', '/api/airdrive/unmount', { localPort: t.localPort });

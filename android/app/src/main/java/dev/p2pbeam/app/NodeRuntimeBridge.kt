@@ -57,19 +57,20 @@ object NodeRuntimeBridge {
                 val errFile = File(appCtx.filesDir, ".p2pbeam/android-runtime-error.txt")
                 if (errFile.exists()) errFile.delete()
 
-                val versionCode = try {
+                val (versionCode, lastUpdateTime) = try {
                     val pInfo = appCtx.packageManager.getPackageInfo(appCtx.packageName, 0)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         pInfo.longVersionCode
                     } else {
                         @Suppress("DEPRECATION")
                         pInfo.versionCode.toLong()
                     }
+                    vc to pInfo.lastUpdateTime
                 } catch (_: Exception) {
-                    0L
+                    0L to 0L
                 }
                 val projDir = File(appCtx.filesDir, "nodejs-project")
-                val marker = File(projDir, ".extracted-vc-$versionCode")
+                val marker = File(projDir, ".extracted-vc-$versionCode-$lastUpdateTime")
                 if (!marker.exists()) {
                     if (projDir.exists()) projDir.deleteRecursively()
                     copyAssetFolder(appCtx.assets, "nodejs-project", projDir)

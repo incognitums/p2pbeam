@@ -179,6 +179,42 @@ try {
   const srvOptsIroh = serverConsoleOptionsFromArgs({ transport: 'iroh', port: '18889' });
   check('serverConsoleOptionsFromArgs parses --transport iroh',
     srvOptsIroh.transport === 'iroh' && srvOptsIroh.port === 18889);
+
+  const b2IrohMin = cli.encodeCompactPair({
+    masterSecret: SECRET,
+    password: 'pw',
+    target: 'files',
+    localPort: 18894,
+    name: 'ds224-dhamma-readonly',
+    transport: 'iroh'
+  });
+  const decB2IrohMin = cli.decodePair(b2IrohMin);
+  check('compact B2 for iroh without endpointId/addr stays <= 100 chars and round-trips transport=iroh',
+    b2IrohMin.startsWith('B2.') &&
+    b2IrohMin.length <= 100 &&
+    decB2IrohMin.transport === 'iroh' &&
+    decB2IrohMin.irohEndpointId === null &&
+    decB2IrohMin.irohDirectAddr === null,
+    `len=${b2IrohMin.length}`);
+
+  const b2Iroh = cli.encodeCompactPair({
+    masterSecret: SECRET,
+    password: 'pw',
+    target: 'files',
+    localPort: 18894,
+    name: 'ds224-dhamma-readonly',
+    transport: 'iroh',
+    irohEndpointId,
+    irohDirectAddr
+  });
+  const decB2Iroh = cli.decodePair(b2Iroh);
+  check('compact B2 round-trips iroh transport, endpointId, and directAddr shorter than BEAM1',
+    b2Iroh.startsWith('B2.') &&
+    b2Iroh.length < pairIroh.length &&
+    decB2Iroh.transport === 'iroh' &&
+    decB2Iroh.irohEndpointId === irohEndpointId &&
+    decB2Iroh.irohDirectAddr === irohDirectAddr,
+    `b2=${b2Iroh.length} beam1=${pairIroh.length}`);
 } finally {
   try { fs.rmSync(emptyHome, { recursive: true, force: true }); } catch { }
 }

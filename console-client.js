@@ -28,6 +28,7 @@ const {
   mountWebDav,
   unmountWebDav,
   unmountWebDavAsync,
+  getRcloneMountSyncStatus,
   canMountLocally,
   getAirDriveCapabilities,
   unlockWindowsWebClientLimit,
@@ -961,8 +962,14 @@ async function createClientConsole(options = {}) {
             activeConnections: t.session.activeConnections,
             listening: await probeTcpPort(t.localPort),
             mount: m
-              ? { mounted: true, target: m.target, method: m.method, mountMode: m.mountMode || 'network' }
-              : { mounted: false, target: null, method: null, mountMode: null }
+              ? {
+                  mounted: true,
+                  target: m.target,
+                  method: m.method,
+                  mountMode: m.mountMode || 'network',
+                  syncStatus: await getRcloneMountSyncStatus(m)
+                }
+              : { mounted: false, target: null, method: null, mountMode: null, syncStatus: null }
           };
         }));
 

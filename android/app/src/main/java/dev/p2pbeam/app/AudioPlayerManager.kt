@@ -1,18 +1,24 @@
 package dev.p2pbeam.app
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
 
 data class AudioTrack(
     val id: String,
@@ -42,6 +48,7 @@ data class AudioPlayerState(
     val error: String? = null,
     val activePlaylistId: String? = null,
     val activePlaylistName: String? = null,
+    val artworkVersion: Int = 0,
 ) {
     val currentTrack: AudioTrack?
         get() = tracks.getOrNull(currentIndex)
@@ -58,9 +65,18 @@ object AudioPlayerManager {
     private const val SAVE_INTERVAL_TICKS = 10
     private const val PREV_RESTART_THRESHOLD_MS = 4_000
     private const val SEEK_STEP_MS = 15_000
+    private const val FADE_OUT_MS = 260L
+    private const val FADE_IN_MS = 360L
+    private const val RESUME_FADE_IN_MS = 180L
+    private const val FADE_STEP_MS = 20L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArraySet<AudioPlayerListener>()
+    private val artExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "p2pbeam-audio-art").apply { isDaemon = true }
+    }
+    private val artworkCache = LruCache<String, Bitmap>(12)
+    private val noArtworkIds = HashSet<String>()
 
     @Volatile
     private var appContext: Context? = null
@@ -79,6 +95,12 @@ object AudioPlayerManager {
     private var focusRequest: AudioFocusRequest? = null
     private var hasAudioFocus = false
     private var resumeOnFocusGain = false
+    @Volatile
+    private var isDucked = false
+    private var currentVolume = 1.0f
+    private var fadeInRunnable: Runnable? = null
+    private var fadingOutPlayer: MediaPlayer? = null
+    private var fadeOutRunnable: Runnable? = null
 
     private val audioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -98,15 +120,22 @@ object AudioPlayerManager {
                 pauseInternal(ctx)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                isDucked = true
+                cancelFadeIn()
+                currentVolume = 0.25f
                 try {
                     mediaPlayer?.setVolume(0.25f, 0.25f)
                 } catch (_: Exception) {}
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
-                try {
-                    mediaPlayer?.setVolume(1.0f, 1.0f)
-                } catch (_: Exception) {}
+                isDucked = false
+                if (fadeInRunnable == null) {
+                    currentVolume = 1.0f
+                    try {
+                        mediaPlayer?.setVolume(1.0f, 1.0f)
+                    } catch (_: Exception) {}
+                }
                 if (resumeOnFocusGain) {
                     resumeOnFocusGain = false
                     resumeInternal(ctx)
@@ -460,8 +489,79 @@ object AudioPlayerManager {
         }
     }
 
+    fun getCurrentArtwork(): Bitmap? =
+        state.currentTrack?.id?.let { synchronized(artworkCache) { artworkCache.get(it) } }
+
+    private fun decodeDownsampledBitmap(bytes: ByteArray, maxDim: Int = 512): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        var sample = 1
+        while (w / sample > maxDim || h / sample > maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
+    }
+
+    private fun loadArtworkAsync(context: Context, track: AudioTrack, targetUri: Uri) {
+        val alreadyChecked = synchronized(artworkCache) {
+            artworkCache.get(track.id) != null || noArtworkIds.contains(track.id)
+        }
+        if (alreadyChecked) return
+        val appCtx = context.applicationContext
+        artExecutor.execute {
+            val bmp = runCatching {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    if (!track.isRemote && track.localFilePath.isNotBlank() && File(track.localFilePath).isFile) {
+                        mmr.setDataSource(track.localFilePath)
+                    } else if (!track.isRemote) {
+                        mmr.setDataSource(appCtx, targetUri)
+                    } else {
+                        mmr.setDataSource(targetUri.toString(), emptyMap())
+                    }
+                    val raw = mmr.embeddedPicture
+                    if (raw != null && raw.isNotEmpty()) decodeDownsampledBitmap(raw, 512) else null
+                } finally {
+                    runCatching { mmr.release() }
+                }
+            }.getOrNull()
+
+            synchronized(artworkCache) {
+                if (bmp != null) {
+                    noArtworkIds.remove(track.id)
+                    artworkCache.put(track.id, bmp)
+                } else {
+                    if (noArtworkIds.size > 200) noArtworkIds.clear()
+                    noArtworkIds.add(track.id)
+                }
+            }
+            if (bmp != null) {
+                mainHandler.post {
+                    if (state.currentTrack?.id == track.id) {
+                        state = state.copy(artworkVersion = state.artworkVersion + 1)
+                        updateMediaSessionMetadata(track, state.durationMs.toLong())
+                        syncBeamService(appCtx, active = true, isPlaying = state.isPlaying)
+                        notifyListeners()
+                    }
+                }
+            }
+        }
+    }
+
     private fun loadAndPlayTrack(context: Context, track: AudioTrack, autoPlay: Boolean, useFallback: Boolean) {
-        releasePlayer()
+        val outgoingMp = mediaPlayer
+        if (outgoingMp != null && mediaPrepared && state.isPlaying) {
+            cancelFadeIn()
+            mediaPlayer = null
+            mediaPrepared = false
+            fadeOutAndRelease(outgoingMp, currentVolume, FADE_OUT_MS)
+        } else {
+            releasePlayer()
+        }
         triedFallback = useFallback
         playWhenPrepared = autoPlay
         saveTickCounter = 0
@@ -486,6 +586,7 @@ object AudioPlayerManager {
         }
 
         val targetUri = if (useFallback && track.fallbackUri != null) track.fallbackUri else track.uri
+        loadArtworkAsync(context, track, targetUri)
         DebugLogManager.log(
             context,
             "audio",
@@ -508,7 +609,7 @@ object AudioPlayerManager {
                 state = state.copy(isBuffering = false, durationMs = dur, positionMs = startPos, error = null)
                 updateMediaSessionMetadata(track, dur.toLong())
                 if (playWhenPrepared) {
-                    startPreparedPlayer(context, preparedMp)
+                    startPreparedPlayer(context, preparedMp, FADE_IN_MS)
                 } else {
                     syncMediaSessionPlayback()
                     notifyListeners()
@@ -571,9 +672,12 @@ object AudioPlayerManager {
         }
     }
 
-    private fun startPreparedPlayer(context: Context, mp: MediaPlayer) {
+    private fun startPreparedPlayer(context: Context, mp: MediaPlayer, fadeInMs: Long = FADE_IN_MS) {
         try {
-            mp.setVolume(1.0f, 1.0f)
+            val targetVol = if (isDucked) 0.25f else 1.0f
+            val initVol = if (fadeInMs > 0L) 0f else targetVol
+            currentVolume = initVol
+            try { mp.setVolume(initVol, initVol) } catch (_: Exception) {}
             mp.start()
             if (kotlin.math.abs(state.speed - 1.0f) > 0.05f) {
                 applyPlaybackSpeed(mp, state.speed)
@@ -584,6 +688,7 @@ object AudioPlayerManager {
             syncMediaSessionPlayback()
             syncBeamService(context, active = true, isPlaying = true)
             notifyListeners()
+            startFadeIn(mp, fadeInMs)
         } catch (e: Exception) {
             state = state.copy(isPlaying = false, error = e.message ?: "Playback error")
             notifyListeners()
@@ -593,6 +698,7 @@ object AudioPlayerManager {
     private fun pauseInternal(context: Context) {
         val mp = mediaPlayer
         mainHandler.removeCallbacks(tickRunnable)
+        cancelFadeIn()
         playWhenPrepared = false
         if (mp != null && mediaPrepared) {
             try {
@@ -616,7 +722,7 @@ object AudioPlayerManager {
         val mp = mediaPlayer
         if (mp != null && mediaPrepared) {
             if (!requestFocus(context)) return
-            startPreparedPlayer(context, mp)
+            startPreparedPlayer(context, mp, RESUME_FADE_IN_MS)
         } else if (!state.isBuffering) {
             loadAndPlayTrack(context, track, autoPlay = true, useFallback = triedFallback)
         } else {
@@ -636,8 +742,85 @@ object AudioPlayerManager {
         notifyListeners()
     }
 
+    private fun cancelFadeIn() {
+        fadeInRunnable?.let { mainHandler.removeCallbacks(it) }
+        fadeInRunnable = null
+    }
+
+    private fun cancelFadeOut() {
+        fadeOutRunnable?.let { mainHandler.removeCallbacks(it) }
+        fadeOutRunnable = null
+        val old = fadingOutPlayer
+        fadingOutPlayer = null
+        if (old != null) {
+            try { old.reset() } catch (_: Exception) {}
+            try { old.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun fadeOutAndRelease(mp: MediaPlayer, startVol: Float, durationMs: Long) {
+        cancelFadeOut()
+        fadingOutPlayer = mp
+        val steps = (durationMs / FADE_STEP_MS).toInt().coerceAtLeast(1)
+        val initial = startVol.coerceIn(0f, 1f)
+        var step = 0
+        val runnable = object : Runnable {
+            override fun run() {
+                if (fadingOutPlayer !== mp) return
+                step += 1
+                if (step >= steps || initial <= 0.01f) {
+                    try { mp.setVolume(0f, 0f) } catch (_: Exception) {}
+                    cancelFadeOut()
+                    return
+                }
+                val t = 1f - (step.toFloat() / steps.toFloat())
+                val vol = (initial * t * t).coerceIn(0f, 1f)
+                try { mp.setVolume(vol, vol) } catch (_: Exception) {}
+                mainHandler.postDelayed(this, FADE_STEP_MS)
+            }
+        }
+        fadeOutRunnable = runnable
+        mainHandler.postDelayed(runnable, FADE_STEP_MS)
+    }
+
+    private fun startFadeIn(mp: MediaPlayer, durationMs: Long) {
+        cancelFadeIn()
+        val targetVol = if (isDucked) 0.25f else 1.0f
+        if (durationMs <= 0L) {
+            currentVolume = targetVol
+            try { mp.setVolume(targetVol, targetVol) } catch (_: Exception) {}
+            return
+        }
+        val steps = (durationMs / FADE_STEP_MS).toInt().coerceAtLeast(1)
+        var step = 0
+        val runnable = object : Runnable {
+            override fun run() {
+                if (mediaPlayer !== mp || !state.isPlaying) {
+                    fadeInRunnable = null
+                    return
+                }
+                step += 1
+                val progress = (step.toFloat() / steps.toFloat()).coerceIn(0f, 1f)
+                val eased = 1f - (1f - progress) * (1f - progress)
+                val vol = ((if (isDucked) 0.25f else 1.0f) * eased).coerceIn(0f, 1f)
+                currentVolume = vol
+                try { mp.setVolume(vol, vol) } catch (_: Exception) {}
+                if (step < steps) {
+                    mainHandler.postDelayed(this, FADE_STEP_MS)
+                } else {
+                    fadeInRunnable = null
+                }
+            }
+        }
+        fadeInRunnable = runnable
+        mainHandler.postDelayed(runnable, FADE_STEP_MS)
+    }
+
     private fun releasePlayer() {
+        cancelFadeIn()
+        cancelFadeOut()
         mediaPrepared = false
+        currentVolume = if (isDucked) 0.25f else 1.0f
         val mp = mediaPlayer
         mediaPlayer = null
         if (mp != null) {
@@ -693,12 +876,15 @@ object AudioPlayerManager {
 
     private fun updateMediaSessionMetadata(track: AudioTrack, durationMs: Long) {
         val session = mediaSession ?: return
-        val meta = MediaMetadata.Builder()
+        val builder = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, track.subtitle)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-            .build()
-        session.setMetadata(meta)
+        val art = synchronized(artworkCache) { artworkCache.get(track.id) }
+        if (art != null) {
+            builder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
+        }
+        session.setMetadata(builder.build())
     }
 
     private fun syncMediaSessionPlayback() {

@@ -357,7 +357,7 @@ class BeamService : Service() {
                 style.setMediaSession(tok)
             }
 
-            return Notification.Builder(context, MEDIA_CHANNEL_ID)
+            val builder = Notification.Builder(context, MEDIA_CHANNEL_ID)
                 .setContentTitle(activeAudioTitle ?: "p2pbeam Audio")
                 .setContentText(activeAudioSubtitle ?: "Audio player")
                 .setSmallIcon(toggleIcon)
@@ -370,7 +370,8 @@ class BeamService : Service() {
                 .addAction(toggleAction)
                 .addAction(nextAction)
                 .setStyle(style)
-                .build()
+            AudioPlayerManager.getCurrentArtwork()?.let { builder.setLargeIcon(it) }
+            return builder.build()
         }
 
         private fun buildOngoingNotification(

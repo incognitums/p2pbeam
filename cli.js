@@ -566,7 +566,7 @@ async function cmdShare(args) {
     password: args.password && args.password !== true ? String(args.password) : undefined,
     stateDir: args['state-dir'] && args['state-dir'] !== true ? String(args['state-dir']) : undefined,
     ephemeral: args.ephemeral ? true : (args.persist || args['state-dir'] ? false : true),
-    compact: !args.beam1 && transport === 'hyperdht',
+    compact: !args.beam1,
     ansi: !args['no-color'] && !process.env.NO_COLOR,
     onLog: formatLog,
     onClose: (reason) => {

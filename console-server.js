@@ -27,6 +27,7 @@ const {
   mountWebDav,
   unmountWebDav,
   unmountWebDavAsync,
+  getRcloneMountSyncStatus,
   findFreeLoopbackPort,
   canMountLocally,
   getAirDriveCapabilities,
@@ -592,6 +593,13 @@ async function createServerConsole(options = {}) {
     };
   }
 
+  async function attachMountSync(ps) {
+    if (!ps || !ps.mounted) return ps;
+    const active = peerSessions.get(ps.key);
+    ps.mountSync = active && active.mount ? await getRcloneMountSyncStatus(active.mount) : null;
+    return ps;
+  }
+
   async function getEnrichedClientsSnapshot() {
     pruneExpiredPeerShares();
     const snap = await getClientsSnapshot();
@@ -600,11 +608,14 @@ async function createServerConsole(options = {}) {
       for (const c of snap.connected) {
         const k = String(c.key || '').trim().toLowerCase();
         seen.add(k);
-        const info = formatPeerShareEntry(k);
+        const info = await attachMountSync(formatPeerShareEntry(k));
         if (info) c.peerShare = info;
       }
     }
-    snap.peerShares = Array.from(peerShares.keys()).map((k) => formatPeerShareEntry(k)).filter(Boolean);
+    snap.peerShares = await Promise.all(
+      Array.from(peerShares.keys()).map((k) => attachMountSync(formatPeerShareEntry(k)))
+    );
+    snap.peerShares = snap.peerShares.filter(Boolean);
     const capabilities = (canMountLocally() && !allowRemote)
       ? await getAirDriveCapabilities()
       : null;

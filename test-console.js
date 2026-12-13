@@ -982,8 +982,47 @@ async function main() {
       check('airdrive supports network vs local mountMode for Windows rclone mount and rejects invalid modes',
         netArgs.includes('--network-mode') &&
         !localArgs.includes('--network-mode') &&
+        !netArgs.includes('--rc') &&
         localDry.ok === true && localDry.mountMode === 'local' &&
         badModeDry.ok === false && /Invalid mountMode/i.test(badModeDry.error || ''));
+
+      const rcArgs = airdrive.buildWindowsRcloneMountArgs({ target: 'Z:', davUrl: sampleDavUrl, mountMode: 'network', rcPort: 55721 });
+      const rcSrv = http.createServer((req, res) => {
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/vfs/stats') {
+          res.end(JSON.stringify({
+            diskCache: { uploadsInProgress: 2, uploadsQueued: 5, erroredFiles: 1, bytesUsed: 10485760 }
+          }));
+          return;
+        }
+        if (req.url === '/core/stats') {
+          res.end(JSON.stringify({ speed: 6291456, transferring: [{ name: 'a.mp3' }, { name: 'b.mp3' }] }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+      await new Promise((r) => rcSrv.listen(0, '127.0.0.1', r));
+      try {
+        const rcPort = rcSrv.address().port;
+        const syncSnap = await airdrive.getRcloneMountSyncStatus({ method: 'rclone', rcPort });
+        const nullSnap = await airdrive.getRcloneMountSyncStatus({ method: 'windows-net-use', rcPort });
+        check('airdrive passes --rc flags and parses rclone VFS/core sync status',
+          rcArgs.includes('--rc') &&
+          rcArgs.includes('--rc-no-auth') &&
+          rcArgs.includes('--rc-addr=127.0.0.1:55721') &&
+          syncSnap &&
+          syncSnap.uploadsInProgress === 2 &&
+          syncSnap.uploadsQueued === 5 &&
+          syncSnap.pendingFiles === 7 &&
+          syncSnap.erroredFiles === 1 &&
+          syncSnap.cacheBytesUsed === 10485760 &&
+          syncSnap.speedBytesPerSec === 6291456 &&
+          syncSnap.activeTransfers === 2 &&
+          nullSnap === null);
+      } finally {
+        await new Promise((r) => rcSrv.close(r));
+      }
     } finally {
       await new Promise((r) => loopSrv.close(r));
     }

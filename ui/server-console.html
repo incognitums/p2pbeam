@@ -607,7 +607,7 @@ async function refreshClients() {
       bar.style.borderColor = '#166534';
       bar.style.background = '#091c15';
       pillHtml = '<span class="pill ok">🚀 Air-Drive: Unlimited (rclone + WinFsp)</span>';
-      descText = '<span class="muted">No Windows 48 MB / 4 GB copy limit</span>';
+      descText = '<span class="muted">No Windows 48 MB / 4 GB copy limit · Check ⏳/✓ Cache sync status on each drive before disconnecting</span>';
     } else if (caps.needsUnlock) {
       bar.style.borderColor = '#92400e';
       bar.style.background = '#1f170c';
@@ -710,11 +710,30 @@ async function refreshClients() {
       return btns.join('');
     }
 
+    function mountSyncBadgeHtml(sync) {
+      if (!sync) return '';
+      const pending = Number(sync.pendingFiles || 0);
+      const active = Number(sync.activeTransfers || 0);
+      const errored = Number(sync.erroredFiles || 0);
+      const bytes = Number(sync.cacheBytesUsed || 0);
+      const speed = Number(sync.speedBytesPerSec || 0);
+      const speedText = speed > 0 ? ` @ ${fmtBytes(speed)}/s` : '';
+      const errBadge = errored > 0
+        ? ` <span class="pill err" title="Some cached uploads failed in rclone">⚠ ${errored} sync error(s)</span>`
+        : '';
+      if (pending > 0 || active > 0) {
+        const countText = pending > 0 ? `${pending} file(s)` : `${active} active`;
+        return ` <span class="pill warn" title="Windows Explorer writes to local cache first. Wait until this reaches 0 before disconnecting network or unmounting.">⏳ Syncing cache → device: ${countText} (${fmtBytes(bytes)})${speedText} — Do not disconnect</span>${errBadge}`;
+      }
+      return ` <span class="pill ok" title="All cached writes have finished uploading to the target device">✓ Cache synced</span>${errBadge}`;
+    }
+
     function peerShareBadgeHtml(ps) {
       if (!ps || !ps.available) return '';
       const mMode = ps.mountMethod === 'rclone' ? 'Unlimited' : 'WebClient';
       const mType = ps.mountMode === 'local' ? 'Local' : 'Network';
       const mBadge = ps.mounted ? ` <span class="pill ok">💿 ${esc(ps.mountTarget)} (${mMode}, ${mType})</span>` : '';
+      const sBadge = ps.mounted ? mountSyncBadgeHtml(ps.mountSync) : '';
       let tBadge = '';
       if (ps.tunnelActive) {
         tBadge = ps.transport === 'lan-direct'
@@ -723,7 +742,7 @@ async function refreshClients() {
       } else if (ps.lanAvailable) {
         tBadge = ` <span class="pill info">⚡ LAN Ready</span>`;
       }
-      return `<div style="margin-top:.25rem"><span class="pill ok">📱 Air-Drive: ${esc(ps.shareLabel)} (${esc(ps.accessMode)})</span>${tBadge}${mBadge}</div>`;
+      return `<div style="margin-top:.25rem"><span class="pill ok">📱 Air-Drive: ${esc(ps.shareLabel)} (${esc(ps.accessMode)})</span>${tBadge}${mBadge}${sBadge}</div>`;
     }
 
     function bindPeerShareButtons(row, peerKey, ps) {
@@ -831,6 +850,14 @@ async function refreshClients() {
       const uBtn = row.querySelector('.lc-unmount');
       if (uBtn) {
         uBtn.addEventListener('click', async () => {
+          const sync = ps.mountSync;
+          const pending = sync ? Number(sync.pendingFiles || 0) : 0;
+          const active = sync ? Number(sync.activeTransfers || 0) : 0;
+          if ((pending > 0 || active > 0) && !window.confirm(
+            `Still syncing ${pending > 0 ? pending + ' file(s)' : active + ' transfer(s)'} (${fmtBytes(Number(sync.cacheBytesUsed || 0))}) from local cache to ${ps.shareLabel || 'device'}.\n\nUnmounting now may lose unsent files. Unmount anyway?`
+          )) {
+            return;
+          }
           uBtn.disabled = true;
           try {
             await api('POST', '/api/clients/peer/unmount', { key: peerKey, closeTunnel: true });

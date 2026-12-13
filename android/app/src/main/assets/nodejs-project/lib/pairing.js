@@ -24,6 +24,9 @@ const COMPACT_FLAG_PASSWORD = 0x01;
 const COMPACT_FLAG_PIN5BIT = 0x02;
 const COMPACT_FLAG_DEFAULT_FILES = 0x04;
 const COMPACT_FLAG_NAME = 0x08;
+const COMPACT_FLAG_IROH = 0x10;
+const COMPACT_FLAG_IROH_ID = 0x20;
+const COMPACT_FLAG_IROH_ADDR = 0x40;
 
 function normalizeTargets(payload) {
   const list = [];
@@ -179,6 +182,25 @@ function encodeCompactPair(payload) {
     }
   }
 
+  if (payload && String(payload.transport || '').trim().toLowerCase() === 'iroh') {
+    flags |= COMPACT_FLAG_IROH;
+    const ie = payload.irohEndpointId ? String(payload.irohEndpointId).trim().toLowerCase() : '';
+    if (ie) {
+      if (!SECRET_RE.test(ie)) {
+        throw new Error('iroh compact pairing requires 64-hex irohEndpointId');
+      }
+      flags |= COMPACT_FLAG_IROH_ID;
+      parts.push(Buffer.from(ie, 'hex'));
+    }
+    const ia = String(payload.irohDirectAddr || '').trim();
+    if (ia) {
+      const addrBuf = Buffer.from(ia, 'utf8');
+      if (addrBuf.length > 255) throw new Error('irohDirectAddr too long for compact pairing');
+      flags |= COMPACT_FLAG_IROH_ADDR;
+      parts.push(Buffer.from([addrBuf.length]), addrBuf);
+    }
+  }
+
   parts[0] = Buffer.from([flags]);
   return COMPACT_PREFIX + Buffer.concat(parts).toString('base64url');
 }
@@ -249,6 +271,25 @@ function decodeCompactPair(raw) {
     offset += hLen;
   }
 
+  let transport = 'hyperdht';
+  let irohEndpointId = null;
+  let irohDirectAddr = null;
+  if (flags & COMPACT_FLAG_IROH) {
+    transport = 'iroh';
+    if (flags & COMPACT_FLAG_IROH_ID) {
+      if (offset + 32 > buf.length) throw new Error('pairing string is corrupt');
+      irohEndpointId = buf.subarray(offset, offset + 32).toString('hex');
+      offset += 32;
+    }
+    if (flags & COMPACT_FLAG_IROH_ADDR) {
+      if (offset >= buf.length) throw new Error('pairing string is corrupt');
+      const aLen = buf[offset++];
+      if (offset + aLen > buf.length) throw new Error('pairing string is corrupt');
+      irohDirectAddr = buf.subarray(offset, offset + aLen).toString('utf8') || null;
+      offset += aLen;
+    }
+  }
+
   if (offset !== buf.length) throw new Error('pairing string is corrupt');
 
   return {
@@ -257,7 +298,10 @@ function decodeCompactPair(raw) {
     target: targets[0].name,
     localPort: targets[0].localPort,
     targets,
-    name
+    name,
+    transport,
+    irohEndpointId,
+    irohDirectAddr
   };
 }
 
@@ -419,13 +463,13 @@ function renderPairQrSvg(pairText, options) {
   return bridge.qr.qrSvg(String(pairText || ''), options || { margin: 2 });
 }
 
-function renderPairQrTerminal(pairText, opts = 2) {
+function renderPairQrTerminal(pairText, opts = 1) {
   const matrix = bridge.qr.qrMatrix(String(pairText || ''));
   if (!matrix) return null;
   const optsObj = opts && typeof opts === 'object' ? opts : null;
   const margin = typeof opts === 'number'
     ? opts
-    : (optsObj && optsObj.margin !== undefined ? Number(optsObj.margin) : 2);
+    : (optsObj && optsObj.margin !== undefined ? Number(optsObj.margin) : 1);
   const ansi = optsObj && optsObj.ansi !== undefined
     ? Boolean(optsObj.ansi)
     : !process.env.NO_COLOR;

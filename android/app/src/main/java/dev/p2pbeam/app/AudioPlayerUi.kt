@@ -6,6 +6,7 @@ import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -14,6 +15,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -32,9 +35,11 @@ class MiniPlayerHolder(
     val root: LinearLayout,
     val progress: ProgressBar,
     val iconTv: TextView,
+    val artImg: ImageView,
     val titleTv: TextView,
     val subTv: TextView,
     val btnPlayPause: ImageView,
+    var lastTrackId: String? = null,
 )
 
 object AudioPlayerUi {
@@ -42,6 +47,15 @@ object AudioPlayerUi {
     private var activeFullDialog: Dialog? = null
 
     private fun dp(context: Context, v: Int): Int = FileViewUi.dp(context, v)
+
+    private fun applyRoundedClip(view: View, radiusPx: Float) {
+        view.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                outline.setRoundRect(0, 0, v.width, v.height, radiusPx)
+            }
+        }
+        view.clipToOutline = true
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun protectSeekBarFromPager(seekBar: SeekBar) {
@@ -157,11 +171,35 @@ object AudioPlayerUi {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { onOpenFull() }
         }
+        val artWrap = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#111C33"))
+                cornerRadius = d(8).toFloat()
+            }
+            applyRoundedClip(this, d(8).toFloat())
+            layoutParams = LinearLayout.LayoutParams(d(36), d(36)).apply {
+                marginEnd = d(10)
+            }
+        }
         val iconTv = TextView(context).apply {
             text = "🎵"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setPadding(0, 0, d(10), 0)
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
         }
+        val artImg = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        artWrap.addView(iconTv)
+        artWrap.addView(artImg)
         val textCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -181,7 +219,7 @@ object AudioPlayerUi {
         }
         textCol.addView(titleTv)
         textCol.addView(subTv)
-        infoArea.addView(iconTv)
+        infoArea.addView(artWrap)
         infoArea.addView(textCol)
         row.addView(infoArea)
 
@@ -226,6 +264,7 @@ object AudioPlayerUi {
             root = root,
             progress = progress,
             iconTv = iconTv,
+            artImg = artImg,
             titleTv = titleTv,
             subTv = subTv,
             btnPlayPause = btnPlayPause,
@@ -235,14 +274,38 @@ object AudioPlayerUi {
     fun bindMiniPlayer(holder: MiniPlayerHolder, state: AudioPlayerState) {
         val track = state.currentTrack
         if (track == null) {
+            holder.lastTrackId = null
             holder.root.visibility = View.GONE
             return
         }
         holder.root.visibility = View.VISIBLE
+        if (holder.lastTrackId != null && holder.lastTrackId != track.id) {
+            val offsetX = dp(holder.root.context, 10).toFloat()
+            val interp = DecelerateInterpolator()
+            holder.titleTv.animate().cancel()
+            holder.subTv.animate().cancel()
+            holder.titleTv.alpha = 0.35f
+            holder.titleTv.translationX = offsetX
+            holder.titleTv.animate().alpha(1f).translationX(0f).setDuration(180L).setInterpolator(interp).start()
+            holder.subTv.alpha = 0.35f
+            holder.subTv.translationX = offsetX
+            holder.subTv.animate().alpha(1f).translationX(0f).setDuration(180L).setInterpolator(interp).start()
+        }
+        holder.lastTrackId = track.id
         val dur = state.durationMs.coerceAtLeast(1)
         holder.progress.max = dur
         holder.progress.progress = state.positionMs.coerceIn(0, dur)
-        holder.iconTv.text = if (state.isBuffering) "⏳" else "🎵"
+        val art = AudioPlayerManager.getCurrentArtwork()
+        if (!state.isBuffering && art != null) {
+            holder.artImg.setImageBitmap(art)
+            holder.artImg.visibility = View.VISIBLE
+            holder.iconTv.visibility = View.GONE
+        } else {
+            holder.artImg.setImageDrawable(null)
+            holder.artImg.visibility = View.GONE
+            holder.iconTv.visibility = View.VISIBLE
+            holder.iconTv.text = if (state.isBuffering) "⏳" else "🎵"
+        }
         holder.titleTv.text = track.title
         val speedTag = if (abs(state.speed - 1.0f) > 0.05f) " · ${formatSpeed(state.speed)}" else ""
         holder.subTv.text = when {
@@ -381,17 +444,34 @@ object AudioPlayerUi {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.5f)
         })
 
-        val artBox = TextView(activity).apply {
-            text = "🎵"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 72f)
-            gravity = Gravity.CENTER
+        val artBox = FrameLayout(activity).apply {
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#111C33"))
                 setStroke(d(1), Color.parseColor("#1E3A5F"))
                 cornerRadius = d(22).toFloat()
             }
+            applyRoundedClip(this, d(22).toFloat())
             layoutParams = LinearLayout.LayoutParams(d(216), d(216)).apply { bottomMargin = d(28) }
         }
+        val artEmojiTv = TextView(activity).apply {
+            text = "🎵"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 72f)
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        val artImg = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        artBox.addView(artEmojiTv)
+        artBox.addView(artImg)
         playerPage.addView(artBox)
 
         playerPage.addView(View(activity).apply {
@@ -818,6 +898,11 @@ object AudioPlayerUi {
             }
         }
 
+        var lastRenderedTrackId: String? = null
+        var lastRenderedIndex = -1
+        var lastArtTrackId: String? = null
+        var lastArtVersion = -1
+
         val listener = object : AudioPlayerListener {
             override fun onAudioStateChanged(state: AudioPlayerState) {
                 val track = state.currentTrack
@@ -825,6 +910,49 @@ object AudioPlayerUi {
                     if (dialog.isShowing) dialog.dismiss()
                     return
                 }
+                if (lastArtTrackId != track.id || lastArtVersion != state.artworkVersion) {
+                    lastArtTrackId = track.id
+                    lastArtVersion = state.artworkVersion
+                    val art = AudioPlayerManager.getCurrentArtwork()
+                    if (art != null) {
+                        artImg.setImageBitmap(art)
+                        artImg.visibility = View.VISIBLE
+                        artEmojiTv.visibility = View.GONE
+                    } else {
+                        artImg.setImageDrawable(null)
+                        artImg.visibility = View.GONE
+                        artEmojiTv.visibility = View.VISIBLE
+                    }
+                }
+                if (lastRenderedTrackId != null && lastRenderedTrackId != track.id) {
+                    val dir = if (state.currentIndex >= lastRenderedIndex) 1f else -1f
+                    val interp = DecelerateInterpolator()
+                    artBox.animate().cancel()
+                    artBox.alpha = 0.35f
+                    artBox.scaleX = 0.94f
+                    artBox.scaleY = 0.94f
+                    artBox.translationX = dir * d(18).toFloat()
+                    artBox.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .translationX(0f)
+                        .setDuration(240L)
+                        .setInterpolator(interp)
+                        .start()
+
+                    infoCol.animate().cancel()
+                    infoCol.alpha = 0.25f
+                    infoCol.translationX = dir * d(14).toFloat()
+                    infoCol.animate()
+                        .alpha(1f)
+                        .translationX(0f)
+                        .setDuration(220L)
+                        .setInterpolator(interp)
+                        .start()
+                }
+                lastRenderedTrackId = track.id
+                lastRenderedIndex = state.currentIndex
                 val kindTag = if (track.isRemote) "Remote" else "Local"
                 trackMetaBadge.text = "${state.currentIndex + 1} / ${state.tracks.size} · $kindTag · Swipe ↔ Playlist"
                 tabPlaylist.text = "☰ Playlist (${state.tracks.size})"
