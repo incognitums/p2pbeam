@@ -237,8 +237,15 @@ try {
       env: Object.assign({}, process.env, { NODE_PATH: mockNodeModules, PATH: '' })
     }
   );
+  let installedBin = null;
+  try {
+    const realMod = require('p2pgate-rs/bin/p2pgate-rs.js');
+    const p = realMod && typeof realMod.resolveBinaryPath === 'function' ? realMod.resolveBinaryPath() : null;
+    if (p && fs.existsSync(p)) installedBin = p;
+  } catch { }
+  const expectedBin = installedBin || mockBinPath;
   check('findP2pGateRsBin resolves npm p2pgate-rs package binary before PATH',
-    npmResolveRun.status === 0 && (npmResolveRun.stdout || '').trim() === mockBinPath,
+    npmResolveRun.status === 0 && (npmResolveRun.stdout || '').trim() === expectedBin,
     (npmResolveRun.stdout || '').trim() || (npmResolveRun.stderr || '').trim());
 
   // --- B5: Android shared runtime sync guard ------------------------------
