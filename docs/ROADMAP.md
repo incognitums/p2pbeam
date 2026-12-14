@@ -43,6 +43,7 @@
 | **B3** | [x] **Drag-and-Drop Folder Upload on Web Share** | `lib/fileshare.js` | Support `webkitGetAsEntry()` in Web Share UI so dropping folders from desktop uploads nested subfolders cleanly |
 | **B4** | [x] **`🚀 Iroh DIRECT` / `☁️ Iroh RELAY` Route Badge** | `console-client.js`, `ui/client-console.html`, `ui/server-console.html` | Parse `[iroh] client route=DIRECT|RELAY ... rtt=...ms` from `p2pgate-rs` stderr and display live route badges in UI |
 | **B5** | [x] **`npm run sync:android` + Sync Guard + Slim `.so` (`v0.1.6`)** | `scripts/sync-android.js`, `package.json`, `test-cli.js`, `android/.../libp2pgate_rs.so` | Automated Android asset sync (preserving `lib/http-ui.js`), verified in `npm test`, and rebuild `v0.6.20-slim` APK with smaller `opt-level = "z"` `libp2pgate_rs.so` |
+| **C1–C3** | [x] **Multi-Select & Android Share-Sheet (`v0.6.21` / `v0.6.21-slim`)** | `lib/fileshare.js`, `FileViewUi.kt`, `MainActivity.kt`, `AndroidManifest.xml` | Web Share `POST /api/download-zip` + checkboxes, Android Remote/Local Multi-Select batch actions, and `ACTION_SEND` / `ACTION_SEND_MULTIPLE` (`138/138` checks) |
 
 `p2pbeam` is now in **maintenance / bug-fix mode (Feature Freeze)** as development focus shifts to **`p2ptalk`**.
 

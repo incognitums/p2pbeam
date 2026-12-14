@@ -24,6 +24,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -94,6 +95,10 @@ data class DisplayFileItem(
     val detailButtons: List<Pair<String, () -> Unit>> = emptyList(),
     val primaryIconResId: Int? = null,
     val primaryShowTextWithIcon: Boolean = false,
+    val selectable: Boolean = false,
+    val selected: Boolean = false,
+    val onToggleSelect: (() -> Unit)? = null,
+    val onLongPressSelect: (() -> Unit)? = null,
 )
 
 /**
@@ -570,12 +575,27 @@ object FileViewUi {
             val rowCard = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = rippleCard("#11192B", "#1F2B45", radius)
+                background = rippleCard(
+                    if (item.selected) "#172554" else "#11192B",
+                    if (item.selected) "#38BDF8" else "#1F2B45",
+                    radius,
+                )
                 setPadding(dp(context, 12), dp(context, 11), dp(context, 10), dp(context, 11))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { bottomMargin = dp(context, 8) }
+            }
+
+            if (item.selectable) {
+                rowCard.addView(
+                    CheckBox(context).apply {
+                        isChecked = item.selected
+                        buttonTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+                        setPadding(0, 0, dp(context, 6), 0)
+                        setOnClickListener { item.onToggleSelect?.invoke() ?: item.onTap() }
+                    },
+                )
             }
 
             val tapArea = LinearLayout(context).apply {
@@ -587,7 +607,15 @@ object FileViewUi {
                     marginEnd = dp(context, 6)
                 }
                 setOnClickListener { item.onTap() }
-                setOnLongClickListener { item.onMoreClick(); true }
+                setOnLongClickListener {
+                    if (item.onLongPressSelect != null) {
+                        item.onLongPressSelect.invoke()
+                        true
+                    } else {
+                        item.onMoreClick()
+                        true
+                    }
+                }
             }
 
             val iconTv = TextView(context).apply {
@@ -632,12 +660,27 @@ object FileViewUi {
             val rowCard = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = rippleCard("#0F172A", "#1C2742", radius)
+                background = rippleCard(
+                    if (item.selected) "#172554" else "#0F172A",
+                    if (item.selected) "#38BDF8" else "#1C2742",
+                    radius,
+                )
                 setPadding(dp(context, 10), dp(context, 6), dp(context, 8), dp(context, 6))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { bottomMargin = dp(context, 5) }
+            }
+
+            if (item.selectable) {
+                rowCard.addView(
+                    CheckBox(context).apply {
+                        isChecked = item.selected
+                        buttonTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+                        setPadding(0, 0, dp(context, 4), 0)
+                        setOnClickListener { item.onToggleSelect?.invoke() ?: item.onTap() }
+                    },
+                )
             }
 
             val tapArea = LinearLayout(context).apply {
@@ -649,7 +692,15 @@ object FileViewUi {
                     marginEnd = dp(context, 6)
                 }
                 setOnClickListener { item.onTap() }
-                setOnLongClickListener { item.onMoreClick(); true }
+                setOnLongClickListener {
+                    if (item.onLongPressSelect != null) {
+                        item.onLongPressSelect.invoke()
+                        true
+                    } else {
+                        item.onMoreClick()
+                        true
+                    }
+                }
             }
 
             tapArea.addView(TextView(context).apply {
@@ -690,14 +741,26 @@ object FileViewUi {
         for (item in items) {
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                background = rippleCard("#11192B", "#24324D", radius)
+                background = rippleCard(
+                    if (item.selected) "#172554" else "#11192B",
+                    if (item.selected) "#38BDF8" else "#24324D",
+                    radius,
+                )
                 setPadding(dp(context, 13), dp(context, 12), dp(context, 13), dp(context, 11))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { bottomMargin = dp(context, 10) }
                 setOnClickListener { item.onTap() }
-                setOnLongClickListener { item.onMoreClick(); true }
+                setOnLongClickListener {
+                    if (item.onLongPressSelect != null) {
+                        item.onLongPressSelect.invoke()
+                        true
+                    } else {
+                        item.onMoreClick()
+                        true
+                    }
+                }
             }
 
             // Title row with type pill badge
@@ -879,11 +942,23 @@ object FileViewUi {
                     orientation = LinearLayout.VERTICAL
                     isClickable = true
                     isFocusable = true
-                    background = rippleCard("#11192B", "#1F2B45", tileRadius)
+                    background = rippleCard(
+                        if (item.selected) "#172554" else "#11192B",
+                        if (item.selected) "#38BDF8" else "#1F2B45",
+                        tileRadius,
+                    )
                     setPadding(dp(context, 8), dp(context, 8), dp(context, 8), dp(context, 8))
                     layoutParams = lp
                     setOnClickListener { item.onTap() }
-                    setOnLongClickListener { item.onMoreClick(); true }
+                    setOnLongClickListener {
+                        if (item.onLongPressSelect != null) {
+                            item.onLongPressSelect.invoke()
+                            true
+                        } else {
+                            item.onMoreClick()
+                            true
+                        }
+                    }
                 }
 
                 val thumbFrame = FrameLayout(context).apply {

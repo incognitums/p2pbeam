@@ -156,6 +156,18 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private var lastKnownDownloadDoneCount: Int = 0
 
     private var isConnectedSession: Boolean = false
+    private lateinit var btnSelectMode: TextView
+    private lateinit var multiSelectBar: LinearLayout
+    private lateinit var multiSelectCountTv: TextView
+    private lateinit var btnMultiSelectAll: TextView
+    private lateinit var btnMultiPrimaryAction: TextView
+    private lateinit var btnMultiDeleteAction: TextView
+    private lateinit var btnMultiCancelAction: TextView
+    private var isMultiSelectMode: Boolean = false
+    private val selectedRemoteNames = linkedSetOf<String>()
+    private val selectedLocalKeys = linkedSetOf<String>()
+    private var pendingShareUris: List<Uri> = emptyList()
+    private var pendingShareDialogShown: Boolean = false
     private var showQuickBar: Boolean = false
     private var isSearchVisible: Boolean = false
     private var activeTab: FileTab = FileTab.REMOTE
@@ -1458,6 +1470,23 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = d(6) }
         }
+        btnSelectMode = FileViewUi.pillButton(
+            context = this,
+            text = "☑",
+            bgHex = "#1E293B",
+            textSizeSp = 14f,
+            padHDp = 10,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+            minWidthDp = 40,
+            minHeightDp = 36,
+        ) { toggleMultiSelectMode() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = d(6) }
+        }
         btnZipDir = FileViewUi.iconPillButton(
             context = this,
             iconResId = R.drawable.ic_download_tray,
@@ -1518,6 +1547,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         navRow.addView(pathBreadcrumb)
         navRow.addView(btnViewMode)
         navRow.addView(btnSort)
+        navRow.addView(btnSelectMode)
         navRow.addView(btnZipDir)
         navRow.addView(btnLocalActionChip)
         navRow.addView(btnToolbarMore)
@@ -1736,9 +1766,93 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         sessionShareLoadingBar.addView(sessionShareSpinner)
         sessionShareLoadingBar.addView(sessionShareLoadingText)
 
+        // Dark-Navy Multi-Select Bottom Action Bar
+        multiSelectBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#0B1120"))
+            setPadding(d(10), d(8), d(10), d(8))
+        }
+        multiSelectCountTv = TextView(this).apply {
+            text = "0"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = d(6)
+            }
+        }
+        btnMultiSelectAll = FileViewUi.pillButton(
+            context = this,
+            text = "All",
+            bgHex = "#1E293B",
+            textColorHex = "#CBD5E1",
+            textSizeSp = 11.5f,
+            padHDp = 9,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { selectAllVisibleInCurrentTab() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(5) }
+        }
+        btnMultiPrimaryAction = FileViewUi.pillButton(
+            context = this,
+            text = "Download",
+            bgHex = "#16A34A",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 11.5f,
+            padHDp = 10,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { runMultiPrimaryAction() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(5) }
+        }
+        btnMultiDeleteAction = FileViewUi.pillButton(
+            context = this,
+            text = "Delete",
+            bgHex = "#991B1B",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 11.5f,
+            padHDp = 10,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { runMultiDeleteAction() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(5) }
+        }
+        btnMultiCancelAction = FileViewUi.pillButton(
+            context = this,
+            text = "Cancel",
+            bgHex = "#24324D",
+            textColorHex = "#E8EEFC",
+            textSizeSp = 11.5f,
+            padHDp = 9,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { exitMultiSelectMode() }
+        multiSelectBar.addView(multiSelectCountTv)
+        multiSelectBar.addView(btnMultiSelectAll)
+        multiSelectBar.addView(btnMultiPrimaryAction)
+        multiSelectBar.addView(btnMultiDeleteAction)
+        multiSelectBar.addView(btnMultiCancelAction)
+
         sessionPage.addView(headerCard)
         sessionPage.addView(toolbar)
         sessionPage.addView(fileScroll)
+        sessionPage.addView(multiSelectBar)
         sessionPage.addView(bottomActionBar)
         sessionPage.addView(localActionBar)
         sessionPage.addView(transferBar)
@@ -1886,7 +2000,9 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     return
                 }
                 if (sessionPage.visibility == View.VISIBLE) {
-                    if (isSearchVisible) {
+                    if (isMultiSelectMode) {
+                        exitMultiSelectMode()
+                    } else if (isSearchVisible) {
                         toggleSearchBar(false)
                     } else if (activeTab == FileTab.LOCAL) {
                         val cur = currentLocalLocation
@@ -2006,6 +2122,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             startSessionWatcher()
         }
         maybeOpenQueueFromIntent(intent)
+        handleIncomingShareIntent(intent)
     }
 
     override fun onStop() {
@@ -2061,6 +2178,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         super.onNewIntent(intent)
         setIntent(intent)
         maybeOpenQueueFromIntent(intent)
+        handleIncomingShareIntent(intent)
     }
 
     private fun maybeOpenQueueFromIntent(intent: Intent?) {
@@ -3977,6 +4095,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
     private fun switchTab(tab: FileTab) {
         if (activeTab == tab) return
+        if (isMultiSelectMode) {
+            isMultiSelectMode = false
+            selectedRemoteNames.clear()
+            selectedLocalKeys.clear()
+        }
         activeTab = tab
         if (searchInput.text.isNotEmpty()) {
             searchInput.setText("")
@@ -4021,6 +4144,13 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
 
         btnZipDir.visibility = if (isLocal) View.GONE else View.VISIBLE
         if (!isLocal) btnLocalActionChip.visibility = View.GONE
+        if (isMultiSelectMode) {
+            multiSelectBar.visibility = View.GONE
+            bottomActionBar.visibility = View.GONE
+            localActionBar.visibility = View.GONE
+            return
+        }
+        multiSelectBar.visibility = View.GONE
         if (isLocal) {
             bottomActionBar.visibility = View.GONE
             localActionBar.visibility = View.VISIBLE
@@ -4136,8 +4266,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             }
         })
 
+        val validLocalKeys = currentLocalEntries.map { localEntryKey(it) }.toSet()
+        selectedLocalKeys.retainAll(validLocalKeys)
+        syncMultiSelectBar()
+
         val canQuickUpload = isConnectedSession && currentAccessMode != "readonly"
         val displayItems = sorted.map { entry ->
+            val entryKey = localEntryKey(entry)
+            val isSelected = isMultiSelectMode && selectedLocalKeys.contains(entryKey)
             val lowName = entry.name.lowercase(Locale.US)
             val isThumbImage = !entry.isDir && (
                 lowName.endsWith(".jpg") || lowName.endsWith(".jpeg") ||
@@ -4206,11 +4342,17 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 primaryLabel = primaryPair.first,
                 primaryBgHex = primaryPair.second,
                 primaryIconResId = if (!entry.isDir && canQuickUpload) R.drawable.ic_upload_tray else null,
-                showMoreButton = true,
+                showMoreButton = !isMultiSelectMode,
+                selectable = isMultiSelectMode,
+                selected = isSelected,
+                onToggleSelect = { toggleLocalSelection(entryKey) },
+                onLongPressSelect = { enterMultiSelectWithLocal(entryKey) },
                 thumbKey = thumbKey,
                 thumbLoader = thumbLoader,
                 onTap = {
-                    if (entry.isDir) {
+                    if (isMultiSelectMode) {
+                        toggleLocalSelection(entryKey)
+                    } else if (entry.isDir) {
                         openLocalDirectory(loc, entry)
                     } else if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, entry.mimeType)) {
                         openLocalPreview(entry)
@@ -4218,7 +4360,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         showLocalEntryActions(entry)
                     }
                 },
-                onPrimaryClick = if (entry.isDir) null else {
+                onPrimaryClick = if (isMultiSelectMode || entry.isDir) null else {
                     {
                         when {
                             canQuickUpload -> uploadLocalEntryToRemote(entry)
@@ -4925,6 +5067,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                             sessionHostText.text = "● $connectedHost"
                             sessionHostText.setTextColor(Color.parseColor("#22C55E"))
                             startSessionWatcher()
+                            if (pendingShareUris.isNotEmpty() && currentAccessMode != "readonly" && !pendingShareDialogShown) {
+                                val deferred = pendingShareUris
+                                pendingShareUris = emptyList()
+                                pendingShareDialogShown = true
+                                showShareSheetUploadConfirmDialog(deferred) {
+                                    pendingShareDialogShown = false
+                                }
+                            }
                         }
                         if (activeTab == FileTab.REMOTE) {
                             pathBreadcrumb.text = formatRemoteBreadcrumb(currentRemotePath)
@@ -5069,9 +5219,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             }
         })
 
+        val validNames = currentEntries.map { it.name }.toSet()
+        selectedRemoteNames.retainAll(validNames)
+        syncMultiSelectBar()
+
         val displayItems = sorted.map { entry ->
             val rel = joinRel(currentRemotePath, entry.name)
             val isDir = (entry.type == "dir")
+            val isSelected = isMultiSelectMode && selectedRemoteNames.contains(entry.name)
             val downloadUrl = if (isDir) {
                 "$fileShareUrl/api/download-zip?path=" + Uri.encode(rel)
             } else {
@@ -5100,9 +5255,15 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 primaryBgHex = if (isDir) "#15803D" else "#16A34A",
                 primaryIconResId = R.drawable.ic_download_tray,
                 primaryShowTextWithIcon = isDir,
-                showMoreButton = true,
+                showMoreButton = !isMultiSelectMode,
+                selectable = isMultiSelectMode,
+                selected = isSelected,
+                onToggleSelect = { toggleRemoteSelection(entry.name) },
+                onLongPressSelect = { enterMultiSelectWithRemote(entry.name) },
                 onTap = {
-                    if (isDir) {
+                    if (isMultiSelectMode) {
+                        toggleRemoteSelection(entry.name)
+                    } else if (isDir) {
                         openRemoteDirectory(rel)
                     } else if (!entry.isApk && FilePreviewUi.isPreviewable(entry.name, "")) {
                         openRemotePreview(rel, entry)
@@ -5110,7 +5271,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         showEntryActions(entry)
                     }
                 },
-                onPrimaryClick = { queueDownload(downloadUrl) },
+                onPrimaryClick = if (isMultiSelectMode) null else { { queueDownload(downloadUrl) } },
                 onMoreClick = { showEntryActions(entry) },
                 detailButtons = detailButtons,
             )
@@ -7217,6 +7378,448 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 dlg.show()
             }
         }
+    }
+
+    private fun localEntryKey(entry: LocalEntry): String {
+        return entry.filePath?.takeIf { it.isNotBlank() }
+            ?: entry.contentUri?.toString()?.takeIf { it.isNotBlank() }
+            ?: "${entry.name}:${entry.size}:${entry.mtimeMs}"
+    }
+
+    private fun toggleMultiSelectMode() {
+        if (isMultiSelectMode) {
+            exitMultiSelectMode()
+        } else {
+            isMultiSelectMode = true
+            selectedRemoteNames.clear()
+            selectedLocalKeys.clear()
+            applyTabVisibility()
+            refreshCurrentFileListView()
+        }
+    }
+
+    private fun exitMultiSelectMode() {
+        isMultiSelectMode = false
+        selectedRemoteNames.clear()
+        selectedLocalKeys.clear()
+        applyTabVisibility()
+        refreshCurrentFileListView()
+    }
+
+    private fun enterMultiSelectWithRemote(name: String) {
+        if (!isMultiSelectMode) {
+            isMultiSelectMode = true
+            selectedRemoteNames.clear()
+            selectedLocalKeys.clear()
+        }
+        if (!selectedRemoteNames.add(name)) {
+            selectedRemoteNames.remove(name)
+        }
+        applyTabVisibility()
+        refreshCurrentFileListView()
+    }
+
+    private fun toggleRemoteSelection(name: String) {
+        if (!isMultiSelectMode) isMultiSelectMode = true
+        if (!selectedRemoteNames.add(name)) {
+            selectedRemoteNames.remove(name)
+        }
+        syncMultiSelectBar()
+        refreshCurrentFileListView()
+    }
+
+    private fun enterMultiSelectWithLocal(key: String) {
+        if (!isMultiSelectMode) {
+            isMultiSelectMode = true
+            selectedRemoteNames.clear()
+            selectedLocalKeys.clear()
+        }
+        if (!selectedLocalKeys.add(key)) {
+            selectedLocalKeys.remove(key)
+        }
+        applyTabVisibility()
+        refreshCurrentFileListView()
+    }
+
+    private fun toggleLocalSelection(key: String) {
+        if (!isMultiSelectMode) isMultiSelectMode = true
+        if (!selectedLocalKeys.add(key)) {
+            selectedLocalKeys.remove(key)
+        }
+        syncMultiSelectBar()
+        refreshCurrentFileListView()
+    }
+
+    private fun refreshCurrentFileListView() {
+        if (sessionPage.visibility != View.VISIBLE) return
+        if (activeTab == FileTab.REMOTE) {
+            renderRemoteEntries()
+        } else {
+            renderLocalEntries()
+        }
+    }
+
+    private fun selectAllVisibleInCurrentTab() {
+        if (activeTab == FileTab.REMOTE) {
+            val allNames = currentEntries.map { it.name }
+            if (allNames.isNotEmpty() && selectedRemoteNames.containsAll(allNames)) {
+                selectedRemoteNames.clear()
+            } else {
+                selectedRemoteNames.clear()
+                selectedRemoteNames.addAll(allNames)
+            }
+            renderRemoteEntries()
+        } else {
+            val allKeys = currentLocalEntries.map { localEntryKey(it) }
+            if (allKeys.isNotEmpty() && selectedLocalKeys.containsAll(allKeys)) {
+                selectedLocalKeys.clear()
+            } else {
+                selectedLocalKeys.clear()
+                selectedLocalKeys.addAll(allKeys)
+            }
+            renderLocalEntries()
+        }
+    }
+
+    private fun syncMultiSelectBar() {
+        if (!::multiSelectBar.isInitialized || !::btnSelectMode.isInitialized) return
+        val rad = FileViewUi.dp(this, 10).toFloat()
+        btnSelectMode.background = FileViewUi.ripplePill(
+            if (isMultiSelectMode) "#2563EB" else "#1E293B",
+            rad,
+        )
+        btnSelectMode.setTextColor(
+            if (isMultiSelectMode) Color.WHITE else Color.parseColor("#E8EEFC"),
+        )
+        if (!isMultiSelectMode) {
+            multiSelectBar.visibility = View.GONE
+            return
+        }
+        multiSelectBar.visibility = View.VISIBLE
+        val pillRad = FileViewUi.dp(this, 9).toFloat()
+        if (activeTab == FileTab.REMOTE) {
+            val count = selectedRemoteNames.size
+            multiSelectCountTv.text = "$count sel"
+            btnMultiPrimaryAction.text = "Download"
+            val canDl = count > 0
+            btnMultiPrimaryAction.alpha = if (canDl) 1f else 0.45f
+            btnMultiPrimaryAction.isEnabled = canDl
+            val canDel = count > 0 && currentAccessMode == "full"
+            btnMultiDeleteAction.visibility = if (currentAccessMode == "full") View.VISIBLE else View.GONE
+            btnMultiDeleteAction.alpha = if (canDel) 1f else 0.45f
+            btnMultiDeleteAction.isEnabled = canDel
+            btnMultiPrimaryAction.background = FileViewUi.ripplePill("#16A34A", pillRad)
+        } else {
+            val count = selectedLocalKeys.size
+            multiSelectCountTv.text = "$count sel"
+            btnMultiPrimaryAction.text = "Upload"
+            val canUp = count > 0 && isConnectedSession && currentAccessMode != "readonly"
+            btnMultiPrimaryAction.alpha = if (canUp) 1f else 0.45f
+            btnMultiPrimaryAction.isEnabled = canUp
+            btnMultiPrimaryAction.background = FileViewUi.ripplePill("#0EA5E9", pillRad)
+            val canDelLocal = count > 0
+            btnMultiDeleteAction.visibility = View.VISIBLE
+            btnMultiDeleteAction.alpha = if (canDelLocal) 1f else 0.45f
+            btnMultiDeleteAction.isEnabled = canDelLocal
+        }
+    }
+
+    private fun runMultiPrimaryAction() {
+        if (activeTab == FileTab.REMOTE) {
+            val chosen = currentEntries.filter { selectedRemoteNames.contains(it.name) }
+            if (chosen.isEmpty()) {
+                Toast.makeText(this, "Select at least one item", Toast.LENGTH_SHORT).show()
+                return
+            }
+            for (entry in chosen) {
+                val rel = joinRel(currentRemotePath, entry.name)
+                if (entry.type == "dir") {
+                    queueRemoteFolderDownload(rel, entry.name)
+                } else {
+                    queueDownload("$fileShareUrl/api/download?path=" + Uri.encode(rel))
+                }
+            }
+            exitMultiSelectMode()
+        } else {
+            if (!isConnectedSession) {
+                Toast.makeText(this, "Connect to a peer first", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (currentAccessMode == "readonly") {
+                Toast.makeText(this, "Remote peer is Read-Only", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val chosenFiles = currentLocalEntries.filter { !it.isDir && selectedLocalKeys.contains(localEntryKey(it)) }
+            if (chosenFiles.isEmpty()) {
+                Toast.makeText(this, "Select one or more local files to upload", Toast.LENGTH_SHORT).show()
+                return
+            }
+            var queuedCount = 0
+            val safUris = ArrayList<Uri>()
+            for (entry in chosenFiles) {
+                if (entry.backend == LocalBackend.ALL_FILES && !entry.filePath.isNullOrBlank()) {
+                    TransferManager.enqueueLocalFileUpload(
+                        applicationContext,
+                        File(entry.filePath),
+                        fileShareUrl,
+                        currentRemotePath,
+                    )
+                    queuedCount += 1
+                } else if (entry.contentUri != null) {
+                    safUris.add(entry.contentUri)
+                }
+            }
+            if (safUris.isNotEmpty()) {
+                queuedCount += TransferManager.enqueueUploads(
+                    applicationContext,
+                    safUris,
+                    fileShareUrl,
+                    currentRemotePath,
+                ).size
+            }
+            val destLabel = if (currentRemotePath.isEmpty()) "/" else "/$currentRemotePath"
+            Toast.makeText(this, "Queued $queuedCount upload(s) -> $destLabel", Toast.LENGTH_SHORT).show()
+            exitMultiSelectMode()
+        }
+    }
+
+    private fun runMultiDeleteAction() {
+        if (activeTab == FileTab.REMOTE) {
+            if (currentAccessMode != "full") {
+                Toast.makeText(this, "Full access required to delete", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val chosen = currentEntries.filter { selectedRemoteNames.contains(it.name) }
+            if (chosen.isEmpty()) {
+                Toast.makeText(this, "Select at least one item", Toast.LENGTH_SHORT).show()
+                return
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Delete ${chosen.size} remote item(s)?")
+                .setMessage("Permanently delete selected items on $connectedHost?")
+                .setPositiveButton("Delete") { _, _ ->
+                    sessionStatusText.text = "Deleting ${chosen.size} item(s)..."
+                    thread {
+                        var okCount = 0
+                        var failCount = 0
+                        for (entry in chosen) {
+                            val rel = joinRel(currentRemotePath, entry.name)
+                            try {
+                                val (code, json) = fileSharePostJson("/api/delete", JSONObject().put("path", rel))
+                                if (code == 200 && json.optBoolean("ok")) okCount += 1 else failCount += 1
+                            } catch (_: Exception) {
+                                failCount += 1
+                            }
+                        }
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                "Deleted $okCount/${chosen.size} remote item(s)" + if (failCount > 0) " ($failCount failed)" else "",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            exitMultiSelectMode()
+                            loadRemoteList(currentRemotePath)
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else {
+            val chosen = currentLocalEntries.filter { selectedLocalKeys.contains(localEntryKey(it)) }
+            if (chosen.isEmpty()) {
+                Toast.makeText(this, "Select at least one item", Toast.LENGTH_SHORT).show()
+                return
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Delete ${chosen.size} local item(s)?")
+                .setMessage("Permanently delete selected items from device?")
+                .setPositiveButton("Delete") { _, _ ->
+                    thread {
+                        var okCount = 0
+                        var failCount = 0
+                        for (entry in chosen) {
+                            val res = LocalStorageManager.deleteEntry(applicationContext, entry)
+                            if (res.isSuccess) okCount += 1 else failCount += 1
+                        }
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                "Deleted $okCount/${chosen.size} local item(s)" + if (failCount > 0) " ($failCount failed)" else "",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            exitMultiSelectMode()
+                            loadLocalList()
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun handleIncomingShareIntent(incomingIntent: Intent?) {
+        val act = incomingIntent?.action ?: return
+        if (act != Intent.ACTION_SEND && act != Intent.ACTION_SEND_MULTIPLE) return
+        val extracted = ArrayList<Uri>()
+        if (act == Intent.ACTION_SEND) {
+            val singleUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                incomingIntent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                incomingIntent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            }
+            if (singleUri != null) extracted.add(singleUri)
+        } else {
+            val multiList: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                incomingIntent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                incomingIntent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            if (multiList != null) {
+                for (u in multiList) {
+                    extracted.add(u)
+                }
+            }
+        }
+        incomingIntent.removeExtra(Intent.EXTRA_STREAM)
+        if (extracted.isEmpty()) return
+
+        val canUploadNow = isConnectedSession && currentAccessMode != "readonly"
+        if (!canUploadNow) {
+            pendingShareUris = extracted
+            val hintMsg = if (!isConnectedSession) {
+                "Received ${extracted.size} shared item(s). Connect to a peer with + Upload / Full to send."
+            } else {
+                "Received ${extracted.size} shared item(s). Switch peer to + Upload / Full to send."
+            }
+            Toast.makeText(this, hintMsg, Toast.LENGTH_LONG).show()
+            return
+        }
+
+        pendingShareUris = emptyList()
+        if (pendingShareDialogShown) return
+        pendingShareDialogShown = true
+        showShareSheetUploadConfirmDialog(extracted) {
+            pendingShareDialogShown = false
+        }
+    }
+
+    private fun describeIncomingUris(uris: List<Uri>): String {
+        val resolver = contentResolver
+        val lines = ArrayList<String>()
+        val limit = minOf(uris.size, 8)
+        for (i in 0 until limit) {
+            val uri = uris[i]
+            var displayName: String? = null
+            var sizeBytes = -1L
+            try {
+                resolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            displayName = cursor.getString(nameIdx)
+                        }
+                        val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            sizeBytes = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            val nameStr = displayName?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: "shared_${i + 1}"
+            val sizeStr = if (sizeBytes >= 0L) " (${TransferManager.fmtBytes(sizeBytes)})" else ""
+            lines.add("• $nameStr$sizeStr")
+        }
+        if (uris.size > limit) {
+            lines.add("• …and ${uris.size - limit} more")
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun showShareSheetUploadConfirmDialog(uris: List<Uri>, onDismissed: () -> Unit) {
+        val d = { v: Int -> FileViewUi.dp(this, v) }
+        val remoteLabel = if (currentRemotePath.isEmpty()) "/" else "/$currentRemotePath"
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(18), d(18), d(18), d(16))
+        }
+        root.addView(TextView(this).apply {
+            text = "Send ${uris.size} file(s) to $connectedHost$remoteLabel?"
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F8FAFC"))
+        })
+        root.addView(TextView(this).apply {
+            text = describeIncomingUris(uris)
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, d(10), 0, d(14))
+        })
+
+        var dlg: Dialog? = null
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        btnRow.addView(
+            FileViewUi.pillButton(
+                context = this,
+                text = "Cancel",
+                bgHex = "#1E293B",
+                textColorHex = "#CBD5E1",
+                textSizeSp = 12.5f,
+                padHDp = 14,
+                padVDp = 9,
+                radiusDp = 10,
+                bold = true,
+            ) { dlg?.dismiss() }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = d(8) }
+            },
+        )
+        btnRow.addView(
+            FileViewUi.pillButton(
+                context = this,
+                text = "Upload",
+                bgHex = "#0EA5E9",
+                textColorHex = "#FFFFFF",
+                textSizeSp = 12.5f,
+                padHDp = 16,
+                padVDp = 9,
+                radiusDp = 10,
+                bold = true,
+            ) {
+                val queued = TransferManager.enqueueUploads(
+                    applicationContext,
+                    uris,
+                    fileShareUrl,
+                    currentRemotePath,
+                )
+                Toast.makeText(
+                    this,
+                    "Queued ${queued.size} upload(s) -> $remoteLabel",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                dlg?.dismiss()
+            },
+        )
+        root.addView(btnRow)
+
+        dlg = FileViewUi.createDarkCardDialog(this, root).apply {
+            setOnDismissListener { onDismissed() }
+        }
+        dlg.show()
     }
 
     private fun confirmDisconnect() {

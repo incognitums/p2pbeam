@@ -2,6 +2,16 @@
 
 All notable changes to `p2pbeam` are documented in this file.
 
+## [0.6.21] - 2026-12-14
+
+### Added
+- **Web Share Multi-Select (`lib/fileshare.js`, `test-fileshare.js`):**
+  - Added `POST /api/download-zip` accepting `{ items: [...] }` (bounded 256 KB JSON, `resolveInRoot` + symlink guard + `isIgnoredEntry`, recursive folder expansion via `collectFilesRecursive`, deduplicated archive paths → `streamStoredZip`), while keeping `GET /api/download-zip?path=...`.
+  - Added per-row checkboxes, **Select All / Clear All**, and a bottom Action Bar (**Download Selected (.zip)** and **Delete Selected** in `full` mode with confirmation) built via safe DOM APIs without `innerHTML` sinks.
+- **Android (`v0.6.21-slim`, `versionCode = 78`) — Multi-Select & System Share-Sheet:**
+  - **Multi-Select in `Files` Tab (`FileViewUi.kt`, `MainActivity.kt`):** Added selection mode (`☑` button or long-press) for both Remote and Local views with checkboxes, row highlighting, and a dark-navy bottom Action Bar (`All`, batch `Download` / `Upload` into `TransferManager`, confirmed `Delete`, `Cancel`).
+  - **Android Share-Sheet (`AndroidManifest.xml`, `MainActivity.kt`):** Added `ACTION_SEND` and `ACTION_SEND_MULTIPLE` (`*/*`) support on `.MainActivity` (`singleTop`, `onStart`/`onNewIntent`) so users can tap **Share → p2pbeam** from Gallery, LINE, Telegram, or other apps to upload directly to a connected peer with confirmation and safe `content://` stream handling.
+
 ## [0.6.20] - 2026-12-14
 
 ### Added

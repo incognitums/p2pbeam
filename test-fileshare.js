@@ -433,6 +433,59 @@ async function main() {
         shareHtml.includes('titleB.textContent') &&
         shareHtml.includes('document.createTextNode'));
 
+      check('SHARE_HTML includes multi-select checkboxes and action bar without innerHTML XSS sinks',
+        shareHtml.includes('id="select-all-btn"') &&
+        shareHtml.includes('id="sel-bar"') &&
+        shareHtml.includes('id="sel-zip-btn"') &&
+        shareHtml.includes('id="sel-del-btn"') &&
+        shareHtml.includes('api/download-zip') &&
+        !shareHtml.includes('.innerHTML'));
+
+      const multiThaiDir = 'เสียงธรรม';
+      const multiThaiName = '011. แสดงธรรม..พิจารณาสังขาร.mp3';
+      const multiThaiPayload = Buffer.from('thai-audio-payload-123456');
+      const multiThaiDocName = 'รายงานผลการทดสอบ.txt';
+      const multiMedBin = fs.readFileSync(path.join(shareDir, 'zip-stream-test', 'medium-blob.bin'));
+      const multiThaiDocBuf = fs.readFileSync(path.join(shareDir, 'zip-stream-test', 'โฟลเดอร์ย่อย', multiThaiDocName));
+      const multiExpectedBinCrc = createCrc32().update(multiMedBin).digest();
+      const multiExpectedThaiCrc = createCrc32().update(multiThaiDocBuf).digest();
+      const multiZipRes = await req(peerSrv.port, '/api/download-zip', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          items: ['sample.bin', 'zip-stream-test', `${multiThaiDir}/${multiThaiName}`]
+        })
+      });
+      const parsedMultiZip = parseStreamingZip(multiZipRes.buf);
+      const multiSampleEnt = parsedMultiZip.localEntries.find((e) => e.name === 'sample.bin');
+      const multiBinEnt = parsedMultiZip.localEntries.find((e) => e.name === 'zip-stream-test/medium-blob.bin');
+      const multiThaiDocEnt = parsedMultiZip.localEntries.find((e) => e.name === `zip-stream-test/โฟลเดอร์ย่อย/${multiThaiDocName}`);
+      const multiThaiAudioEnt = parsedMultiZip.localEntries.find((e) => e.name === multiThaiName);
+      const multiBinCen = parsedMultiZip.centralEntries.find((e) => e.name === 'zip-stream-test/medium-blob.bin');
+      const multiThaiAudioCen = parsedMultiZip.centralEntries.find((e) => e.name === multiThaiName);
+      check('POST /api/download-zip packs multiple files + nested subdir + Thai names with valid CRC-32',
+        multiZipRes.status === 200 &&
+        parsedMultiZip.totalEntries === 4 &&
+        Boolean(multiSampleEnt && multiBinEnt && multiThaiDocEnt && multiThaiAudioEnt && multiBinCen && multiThaiAudioCen) &&
+        multiSampleEnt.payload.equals(sample) &&
+        multiBinEnt.descCrc === multiExpectedBinCrc && multiBinCen.crc === multiExpectedBinCrc &&
+        multiThaiDocEnt.descCrc === multiExpectedThaiCrc &&
+        multiThaiAudioEnt.payload.equals(multiThaiPayload) &&
+        multiThaiAudioCen.crc === createCrc32().update(multiThaiPayload).digest());
+
+      const multiZipTrav = await req(peerSrv.port, '/api/download-zip', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ items: ['../outside'] })
+      });
+      const multiZipEmpty = await req(peerSrv.port, '/api/download-zip', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ items: [] })
+      });
+      check('POST /api/download-zip rejects traversal (403) and empty items (400)',
+        multiZipTrav.status === 403 && multiZipEmpty.status === 400);
+
       check('SHARE_HTML includes drag-and-drop folder upload via webkitGetAsEntry with files fallback',
         shareHtml.includes('id="drop-zone"') &&
         shareHtml.includes('webkitGetAsEntry') &&
