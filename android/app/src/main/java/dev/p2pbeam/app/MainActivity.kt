@@ -1984,6 +1984,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             ))
         }
         setContentView(appRootFrame)
+        appRootFrame.post { AppUpdater.checkSilentlyIfDue(this) }
 
         if (securityPrefs.lockAppOnOpen && AuthGuardUi.isDeviceSecure(this)) {
             isAppLocked = true
@@ -2042,6 +2043,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             suppressNextAppLock = true
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+
+        AppUpdater.checkSilentlyIfDue(this)
     }
 
     override fun onStart() {
@@ -3504,6 +3507,18 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         Toast.LENGTH_SHORT,
                     ).show()
                 },
+            ),
+            SheetAction(
+                icon = "🔄",
+                title = "Check for Updates",
+                subtitle = "Current: v$verName · GitHub Releases",
+                onClick = { AppUpdater.checkManual(this) },
+            ),
+            SheetAction(
+                icon = "🔄",
+                title = "Check for Updates",
+                subtitle = "Current: v$verName · GitHub Releases",
+                onClick = { AppUpdater.checkManual(this) },
             ),
             SheetAction(
                 icon = "ℹ️",

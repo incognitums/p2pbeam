@@ -607,6 +607,16 @@ object AudioPlayerManager {
                 }
                 val startPos = try { preparedMp.currentPosition.coerceAtLeast(0) } catch (_: Exception) { 0 }
                 state = state.copy(isBuffering = false, durationMs = dur, positionMs = startPos, error = null)
+                state.activePlaylistId?.let { plId ->
+                    LibraryStore.recordPlaylistPlayback(
+                        context = context,
+                        playlistId = plId,
+                        trackId = track.id,
+                        title = track.title,
+                        positionMs = startPos.coerceAtLeast(0),
+                        durationMs = dur.coerceAtLeast(0),
+                    )
+                }
                 updateMediaSessionMetadata(track, dur.toLong())
                 if (playWhenPrepared) {
                     startPreparedPlayer(context, preparedMp, FADE_IN_MS)
@@ -939,6 +949,16 @@ object AudioPlayerManager {
     private fun persistCurrentPosition(posMs: Int, durMs: Int) {
         val ctx = appContext ?: return
         val track = state.currentTrack ?: return
+        state.activePlaylistId?.let { plId ->
+            LibraryStore.recordPlaylistPlayback(
+                context = ctx,
+                playlistId = plId,
+                trackId = track.id,
+                title = track.title,
+                positionMs = posMs.coerceAtLeast(0),
+                durationMs = durMs.coerceAtLeast(0),
+            )
+        }
         if (durMs <= 0) return
         val prefs = ctx.getSharedPreferences(PREFS_POS, Context.MODE_PRIVATE)
         if (posMs < 5_000 || posMs >= durMs - 5_000) {

@@ -1000,6 +1000,12 @@ object LibraryUi {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 })
+                val playbackState = LibraryStore.getPlaylistPlaybackState(activity, pl.id)
+                val resumeIdx = if (playbackState != null) {
+                    pl.tracks.indexOfFirst { it.id == playbackState.lastTrackId }
+                } else {
+                    -1
+                }
                 val remoteCount = pl.tracks.count { it.isRemote }
                 val localCount = pl.tracks.size - remoteCount
                 val mixTag = when {
@@ -1013,6 +1019,22 @@ object LibraryUi {
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setTextColor(Color.parseColor("#94A3B8"))
                 })
+                if (playbackState != null && resumeIdx >= 0) {
+                    val posText = AudioPlayerManager.formatTimeMs(playbackState.lastPositionMs)
+                    val posDur = if (playbackState.lastDurationMs > 0) {
+                        "$posText / ${AudioPlayerManager.formatTimeMs(playbackState.lastDurationMs)}"
+                    } else {
+                        posText
+                    }
+                    textCol.addView(TextView(activity).apply {
+                        text = "▶ Resume: ${playbackState.lastTrackTitle} · $posDur"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setTextColor(Color.parseColor("#60A5FA"))
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, d(2), 0, 0)
+                    })
+                }
                 card.addView(textCol)
 
                 if (pl.tracks.isNotEmpty()) {
@@ -1031,7 +1053,7 @@ object LibraryUi {
                             playPlaylistItems(
                                 activity,
                                 pl.tracks,
-                                0,
+                                if (resumeIdx >= 0) resumeIdx else 0,
                                 connectedHost,
                                 isConnected,
                                 fileShareUrl,
@@ -1289,6 +1311,119 @@ object LibraryUi {
                 onPlayTracks,
             )
             dialog.dismiss()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+
+        var currentResumeIdx = -1
+        var currentActiveOrResumeIdx = -1
+
+        val btnResumeTop = FileViewUi.pillButton(
+            context = activity,
+            text = "▶ Resume",
+            bgHex = "#1D4ED8",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 12f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            val latest = LibraryStore.findPlaylist(activity, playlistId) ?: return@pillButton
+            val pb = LibraryStore.getPlaylistPlaybackState(activity, playlistId) ?: return@pillButton
+            val idx = latest.tracks.indexOfFirst { it.id == pb.lastTrackId }
+            if (idx < 0) {
+                Toast.makeText(activity, "Last track is no longer in this playlist", Toast.LENGTH_SHORT).show()
+                return@pillButton
+            }
+            returnOnDismiss = false
+            playPlaylistItems(
+                activity,
+                latest.tracks,
+                idx,
+                connectedHost,
+                isConnected,
+                fileShareUrl,
+                latest.id,
+                latest.name,
+                onPlayTracks,
+            )
+            dialog.dismiss()
+        }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+
+        val btnHistoryTop = FileViewUi.pillButton(
+            context = activity,
+            text = "🕒 History",
+            bgHex = "#1E293B",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 12f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            val latest = LibraryStore.findPlaylist(activity, playlistId) ?: return@pillButton
+            val pb = LibraryStore.getPlaylistPlaybackState(activity, playlistId) ?: return@pillButton
+            if (pb.recent.isEmpty()) return@pillButton
+            showPlaylistPlaybackHistorySheet(
+                activity = activity,
+                playlistName = latest.name,
+                entries = pb.recent,
+            ) { trackId ->
+                val fresh = LibraryStore.findPlaylist(activity, playlistId) ?: return@showPlaylistPlaybackHistorySheet
+                val idx = fresh.tracks.indexOfFirst { it.id == trackId }
+                if (idx < 0) {
+                    Toast.makeText(activity, "Track was removed from this playlist", Toast.LENGTH_SHORT).show()
+                } else {
+                    returnOnDismiss = false
+                    playPlaylistItems(
+                        activity,
+                        fresh.tracks,
+                        idx,
+                        connectedHost,
+                        isConnected,
+                        fileShareUrl,
+                        fresh.id,
+                        fresh.name,
+                        onPlayTracks,
+                    )
+                    dialog.dismiss()
+                }
+            }
+        }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+
+        lateinit var trackListRef: DraggableTrackList
+        val btnJumpCurrent = FileViewUi.pillButton(
+            context = activity,
+            text = "⌖ Current",
+            bgHex = "#1E293B",
+            textColorHex = "#93C5FD",
+            textSizeSp = 12f,
+            padHDp = 12,
+            padVDp = 7,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            if (currentActiveOrResumeIdx >= 0) {
+                trackListRef.scrollToIndex(currentActiveOrResumeIdx)
+            }
+        }.apply {
+            visibility = View.GONE
         }
 
         val actionBar = LinearLayout(activity).apply {
@@ -1298,8 +1433,15 @@ object LibraryUi {
             addView(btnAddTop)
             addView(btnSortTop)
             addView(btnPlayAllTop)
+            addView(btnResumeTop)
+            addView(btnHistoryTop)
+            addView(btnJumpCurrent)
         }
-        root.addView(actionBar)
+        val actionScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(actionBar)
+        }
+        root.addView(actionScroll)
 
         val emptyWrap = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1369,18 +1511,40 @@ object LibraryUi {
                 }
             },
         )
+        trackListRef = trackList
         trackList.recyclerView.setPadding(d(16), d(2), d(16), d(16))
         root.addView(
             trackList.recyclerView,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
         )
 
+        var didInitialScroll = false
         renderTracks = {
             val pl = LibraryStore.findPlaylist(activity, playlistId)
             if (pl == null) {
                 returnOnDismiss = true
                 dialog.dismiss()
             } else {
+                val playerState = AudioPlayerManager.getState()
+                val pbState = LibraryStore.getPlaylistPlaybackState(activity, playlistId)
+                val activePlayingId = if (playerState.activePlaylistId == pl.id) {
+                    playerState.currentTrack?.id
+                } else {
+                    null
+                }
+                val resumeTrackId = pbState?.lastTrackId
+                currentResumeIdx = if (resumeTrackId != null) {
+                    pl.tracks.indexOfFirst { it.id == resumeTrackId }
+                } else {
+                    -1
+                }
+                val activeOrResumeId = activePlayingId ?: resumeTrackId
+                currentActiveOrResumeIdx = if (activeOrResumeId != null) {
+                    pl.tracks.indexOfFirst { it.id == activeOrResumeId }
+                } else {
+                    -1
+                }
+
                 titleTv.text = pl.name
                 subTv.text = if (pl.tracks.size > 1) {
                     "${pl.tracks.size} track(s) · Hold & drag to reorder"
@@ -1389,6 +1553,9 @@ object LibraryUi {
                 }
                 btnSortTop.visibility = if (pl.tracks.size > 1) View.VISIBLE else View.GONE
                 btnPlayAllTop.visibility = if (pl.tracks.isNotEmpty()) View.VISIBLE else View.GONE
+                btnResumeTop.visibility = if (currentResumeIdx >= 0) View.VISIBLE else View.GONE
+                btnHistoryTop.visibility = if (pbState?.recent?.isNotEmpty() == true) View.VISIBLE else View.GONE
+                btnJumpCurrent.visibility = if (pl.tracks.size > 8 && currentActiveOrResumeIdx >= 0) View.VISIBLE else View.GONE
 
                 if (pl.tracks.isEmpty()) {
                     emptyWrap.visibility = View.VISIBLE
@@ -1400,13 +1567,21 @@ object LibraryUi {
                     val rows = pl.tracks.map { item ->
                         val srcTag = if (item.isRemote) "Remote: ${item.hostName.ifBlank { "Peer" }}" else "Local"
                         val sizeTag = if (item.fileSize > 0L) " · ${FilePreviewUi.formatBytes(item.fileSize)}" else ""
+                        val isHighlighted = item.id == activePlayingId || (activePlayingId == null && item.id == resumeTrackId)
                         PlaylistRowItem(
                             id = item.id,
                             title = item.title,
                             meta = "$srcTag$sizeTag",
+                            isActive = isHighlighted,
                         )
                     }
                     trackList.submit(rows)
+                    if (!didInitialScroll && currentActiveOrResumeIdx >= 0) {
+                        didInitialScroll = true
+                        trackList.recyclerView.post {
+                            trackList.scrollToIndex(currentActiveOrResumeIdx)
+                        }
+                    }
                 }
             }
         }
@@ -2191,40 +2366,138 @@ object LibraryUi {
         onPlayTracks(tracks, playIdx, playlistId, playlistName)
     }
 
+    private fun showPlaylistPlaybackHistorySheet(
+        activity: Activity,
+        playlistName: String,
+        entries: List<PlaylistHistoryEntry>,
+        onPickTrackId: (String) -> Unit,
+    ) {
+        val d = { v: Int -> dp(activity, v) }
+        val (dlg, root, col) = createSheetBase(
+            activity,
+            "Playback History",
+            "$playlistName · Last ${entries.size} track(s)",
+        )
+        val dateFmt = java.text.SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+        for (entry in entries) {
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(d(12), d(10), d(12), d(10))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#11192B"))
+                    setStroke(d(1), Color.parseColor("#1E293B"))
+                    cornerRadius = d(12).toFloat()
+                }
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = d(8) }
+                setOnClickListener {
+                    dlg.dismiss()
+                    onPickTrackId(entry.trackId)
+                }
+            }
+            card.addView(TextView(activity).apply {
+                text = "🕒"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setPadding(0, 0, d(10), 0)
+            })
+            val textCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            textCol.addView(TextView(activity).apply {
+                text = entry.title.ifBlank { entry.trackId }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor("#F1F5F9"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            val posText = AudioPlayerManager.formatTimeMs(entry.positionMs)
+            val posDur = if (entry.durationMs > 0) {
+                "$posText / ${AudioPlayerManager.formatTimeMs(entry.durationMs)}"
+            } else {
+                posText
+            }
+            val whenText = if (entry.playedAtMs > 0L) {
+                " · ${dateFmt.format(java.util.Date(entry.playedAtMs))}"
+            } else {
+                ""
+            }
+            textCol.addView(TextView(activity).apply {
+                text = "Paused at $posDur$whenText"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextColor(Color.parseColor("#94A3B8"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            card.addView(textCol)
+            card.addView(TextView(activity).apply {
+                text = "▶"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(Color.parseColor("#60A5FA"))
+                setPadding(d(8), 0, 0, 0)
+            })
+            col.addView(card)
+        }
+        dlg.setContentView(root)
+        dlg.show()
+    }
+
     private fun showPlaylistManageActions(
         activity: Activity,
         pl: CustomPlaylist,
         onRefresh: () -> Unit,
     ) {
+        val actions = mutableListOf(
+            SheetAction(
+                icon = "✏️",
+                title = "Rename Playlist",
+                onClick = {
+                    promptTextDialog(activity, "Rename Playlist", pl.name, "Playlist name") { newName ->
+                        LibraryStore.renamePlaylist(activity, pl.id, newName)
+                        onRefresh()
+                    }
+                },
+            ),
+        )
+        if (LibraryStore.getPlaylistPlaybackState(activity, pl.id) != null) {
+            actions.add(
+                SheetAction(
+                    icon = "🧹",
+                    title = "Clear Playback History",
+                    onClick = {
+                        LibraryStore.clearPlaylistPlaybackHistory(activity, pl.id)
+                        Toast.makeText(activity, "Cleared playback history for ${pl.name}", Toast.LENGTH_SHORT).show()
+                        onRefresh()
+                    },
+                ),
+            )
+        }
+        actions.add(
+            SheetAction(
+                icon = "🗑️",
+                title = "Delete Playlist",
+                accentHex = "#2A1215",
+                strokeHex = "#7F1D1D",
+                titleColorHex = "#FCA5A5",
+                onClick = {
+                    LibraryStore.deletePlaylist(activity, pl.id)
+                    Toast.makeText(activity, "Deleted ${pl.name}", Toast.LENGTH_SHORT).show()
+                    onRefresh()
+                },
+            ),
+        )
         FileViewUi.showActionBottomSheet(
             context = activity,
             icon = "🎵",
             title = pl.name,
             subtitle = "${pl.tracks.size} track(s)",
-            actions = listOf(
-                SheetAction(
-                    icon = "✏️",
-                    title = "Rename Playlist",
-                    onClick = {
-                        promptTextDialog(activity, "Rename Playlist", pl.name, "Playlist name") { newName ->
-                            LibraryStore.renamePlaylist(activity, pl.id, newName)
-                            onRefresh()
-                        }
-                    },
-                ),
-                SheetAction(
-                    icon = "🗑️",
-                    title = "Delete Playlist",
-                    accentHex = "#2A1215",
-                    strokeHex = "#7F1D1D",
-                    titleColorHex = "#FCA5A5",
-                    onClick = {
-                        LibraryStore.deletePlaylist(activity, pl.id)
-                        Toast.makeText(activity, "Deleted ${pl.name}", Toast.LENGTH_SHORT).show()
-                        onRefresh()
-                    },
-                ),
-            ),
+            actions = actions,
         )
     }
 

@@ -49,13 +49,32 @@ data class CustomPlaylist(
     val updatedAtMs: Long = 0L,
 )
 
+data class PlaylistHistoryEntry(
+    val trackId: String,
+    val title: String,
+    val positionMs: Int,
+    val durationMs: Int,
+    val playedAtMs: Long,
+)
+
+data class PlaylistPlaybackState(
+    val lastTrackId: String,
+    val lastTrackTitle: String,
+    val lastPositionMs: Int,
+    val lastDurationMs: Int,
+    val updatedAtMs: Long,
+    val recent: List<PlaylistHistoryEntry> = emptyList(),
+)
+
 object LibraryStore {
     private const val PREFS_NAME = "p2pbeam_library"
     private const val KEY_BOOKMARKS = "folder_bookmarks"
     private const val KEY_HISTORY = "folder_history"
     private const val KEY_PLAYLISTS = "custom_playlists"
+    private const val KEY_PLAYLIST_PLAYBACK_HISTORY = "playlist_playback_history"
     private const val MAX_BOOKMARKS = 50
     private const val MAX_HISTORY = 15
+    private const val MAX_PLAYLIST_HISTORY = 10
 
     fun makeLocalShortcut(loc: LocalLocation, customLabel: String? = null): FolderShortcut {
         val id = when (loc.backend) {
@@ -342,6 +361,124 @@ object LibraryStore {
 
     fun deletePlaylist(context: Context, playlistId: String) {
         writePlaylists(context, listPlaylists(context).filterNot { it.id == playlistId })
+        clearPlaylistPlaybackHistory(context, playlistId)
+    }
+
+    fun recordPlaylistPlayback(
+        context: Context,
+        playlistId: String,
+        trackId: String,
+        title: String,
+        positionMs: Int,
+        durationMs: Int,
+    ) {
+        if (playlistId.isBlank() || trackId.isBlank()) return
+        val now = System.currentTimeMillis()
+        val safePos = positionMs.coerceAtLeast(0)
+        val safeDur = durationMs.coerceAtLeast(0)
+        val root = readPlaybackHistoryMap(context)
+        val existingObj = root.optJSONObject(playlistId)
+        val recent = mutableListOf<PlaylistHistoryEntry>()
+        val recentArr = existingObj?.optJSONArray("recent")
+        if (recentArr != null) {
+            for (i in 0 until recentArr.length()) {
+                val eo = recentArr.optJSONObject(i) ?: continue
+                val eid = eo.optString("trackId", "")
+                if (eid.isBlank() || eid == trackId) continue
+                recent.add(
+                    PlaylistHistoryEntry(
+                        trackId = eid,
+                        title = eo.optString("title", ""),
+                        positionMs = eo.optInt("positionMs", 0),
+                        durationMs = eo.optInt("durationMs", 0),
+                        playedAtMs = eo.optLong("playedAtMs", 0L),
+                    ),
+                )
+            }
+        }
+        recent.add(
+            0,
+            PlaylistHistoryEntry(
+                trackId = trackId,
+                title = title,
+                positionMs = safePos,
+                durationMs = safeDur,
+                playedAtMs = now,
+            ),
+        )
+        if (recent.size > MAX_PLAYLIST_HISTORY) {
+            recent.subList(MAX_PLAYLIST_HISTORY, recent.size).clear()
+        }
+        val outRecentArr = JSONArray()
+        for (entry in recent) {
+            outRecentArr.put(
+                JSONObject()
+                    .put("trackId", entry.trackId)
+                    .put("title", entry.title)
+                    .put("positionMs", entry.positionMs)
+                    .put("durationMs", entry.durationMs)
+                    .put("playedAtMs", entry.playedAtMs),
+            )
+        }
+        val stateObj = JSONObject()
+            .put("lastTrackId", trackId)
+            .put("lastTrackTitle", title)
+            .put("lastPositionMs", safePos)
+            .put("lastDurationMs", safeDur)
+            .put("updatedAtMs", now)
+            .put("recent", outRecentArr)
+        root.put(playlistId, stateObj)
+        prefs(context).edit().putString(KEY_PLAYLIST_PLAYBACK_HISTORY, root.toString()).apply()
+    }
+
+    fun getPlaylistPlaybackState(context: Context, playlistId: String): PlaylistPlaybackState? {
+        if (playlistId.isBlank()) return null
+        val o = readPlaybackHistoryMap(context).optJSONObject(playlistId) ?: return null
+        val lastId = o.optString("lastTrackId", "")
+        if (lastId.isBlank()) return null
+        val recentArr = o.optJSONArray("recent")
+        val recent = mutableListOf<PlaylistHistoryEntry>()
+        if (recentArr != null) {
+            for (i in 0 until recentArr.length()) {
+                val eo = recentArr.optJSONObject(i) ?: continue
+                val eid = eo.optString("trackId", "")
+                if (eid.isBlank()) continue
+                recent.add(
+                    PlaylistHistoryEntry(
+                        trackId = eid,
+                        title = eo.optString("title", ""),
+                        positionMs = eo.optInt("positionMs", 0),
+                        durationMs = eo.optInt("durationMs", 0),
+                        playedAtMs = eo.optLong("playedAtMs", 0L),
+                    ),
+                )
+            }
+        }
+        return PlaylistPlaybackState(
+            lastTrackId = lastId,
+            lastTrackTitle = o.optString("lastTrackTitle", ""),
+            lastPositionMs = o.optInt("lastPositionMs", 0),
+            lastDurationMs = o.optInt("lastDurationMs", 0),
+            updatedAtMs = o.optLong("updatedAtMs", 0L),
+            recent = recent,
+        )
+    }
+
+    fun clearPlaylistPlaybackHistory(context: Context, playlistId: String) {
+        if (playlistId.isBlank()) return
+        val root = readPlaybackHistoryMap(context)
+        if (!root.has(playlistId)) return
+        root.remove(playlistId)
+        prefs(context).edit().putString(KEY_PLAYLIST_PLAYBACK_HISTORY, root.toString()).apply()
+    }
+
+    private fun readPlaybackHistoryMap(context: Context): JSONObject {
+        val raw = prefs(context).getString(KEY_PLAYLIST_PLAYBACK_HISTORY, null) ?: return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
     }
 
     fun naturalCompare(a: String, b: String): Int {
