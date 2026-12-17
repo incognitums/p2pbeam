@@ -3515,12 +3515,6 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 onClick = { AppUpdater.checkManual(this) },
             ),
             SheetAction(
-                icon = "🔄",
-                title = "Check for Updates",
-                subtitle = "Current: v$verName · GitHub Releases",
-                onClick = { AppUpdater.checkManual(this) },
-            ),
-            SheetAction(
                 icon = "ℹ️",
                 title = "About p2pbeam v$verName",
                 subtitle = "Zero-dependency P2P file beam, Phone Share & Air-Drive",

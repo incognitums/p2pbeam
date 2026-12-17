@@ -1318,7 +1318,7 @@ object LibraryUi {
             ).apply { marginEnd = d(6) }
         }
 
-        var currentResumeIdx = -1
+        var currentResumeIdx: Int
         var currentActiveOrResumeIdx = -1
 
         val btnResumeTop = FileViewUi.pillButton(
