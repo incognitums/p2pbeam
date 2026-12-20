@@ -1984,7 +1984,9 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             ))
         }
         setContentView(appRootFrame)
-        appRootFrame.post { AppUpdater.checkSilentlyIfDue(this) }
+        if (BuildConfig.ENABLE_IN_APP_UPDATER) {
+            appRootFrame.post { AppUpdater.checkSilentlyIfDue(this) }
+        }
 
         if (securityPrefs.lockAppOnOpen && AuthGuardUi.isDeviceSecure(this)) {
             isAppLocked = true
@@ -2044,7 +2046,9 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        AppUpdater.checkSilentlyIfDue(this)
+        if (BuildConfig.ENABLE_IN_APP_UPDATER) {
+            AppUpdater.checkSilentlyIfDue(this)
+        }
     }
 
     override fun onStart() {
@@ -3509,12 +3513,6 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 },
             ),
             SheetAction(
-                icon = "🔄",
-                title = "Check for Updates",
-                subtitle = "Current: v$verName · GitHub Releases",
-                onClick = { AppUpdater.checkManual(this) },
-            ),
-            SheetAction(
                 icon = "ℹ️",
                 title = "About p2pbeam v$verName",
                 subtitle = "Zero-dependency P2P file beam, Phone Share & Air-Drive",
@@ -3523,6 +3521,18 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 },
             ),
         )
+        if (BuildConfig.ENABLE_IN_APP_UPDATER) {
+            val aboutIndex = actions.lastIndex
+            actions.add(
+                aboutIndex,
+                SheetAction(
+                    icon = "🔄",
+                    title = "Check for Updates",
+                    subtitle = "Current: v$verName · GitHub Releases",
+                    onClick = { AppUpdater.checkManual(this) },
+                ),
+            )
+        }
         FileViewUi.showActionBottomSheet(
             context = this,
             icon = "⚙️",
@@ -7897,6 +7907,17 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     }
 
     private fun confirmApkInstall(apkFile: File, sha256: String) {
+        if (!BuildConfig.ENABLE_IN_APP_UPDATER) {
+            AlertDialog.Builder(this)
+                .setTitle("APK Saved")
+                .setMessage(
+                    "File: ${apkFile.name}\nPath: ${apkFile.absolutePath}\nSHA-256: $sha256\n\n" +
+                        "Verify this checksum matches the sender. To install this APK, open it from your device's Files app.",
+                )
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("Install APK?")
             .setMessage("File: ${apkFile.name}\nSHA-256: $sha256\n\nVerify this checksum matches the sender before installing.")

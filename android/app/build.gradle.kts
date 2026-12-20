@@ -28,14 +28,14 @@ android {
         !releaseKeyPassword.isNullOrBlank()
 
     namespace = "dev.p2pbeam.app"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "dev.p2pbeam.app"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 80
-        versionName = "0.6.23-slim"
+        targetSdk = 36
+        versionCode = 81
+        versionName = "0.6.24-slim"
         resourceConfigurations += listOf("en", "th")
 
         ndk {
@@ -46,6 +46,22 @@ android {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_shared")
             }
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            buildConfigField("Boolean", "ENABLE_IN_APP_UPDATER", "true")
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("Boolean", "ENABLE_IN_APP_UPDATER", "false")
         }
     }
 
@@ -116,10 +132,14 @@ dependencyLocking {
 
 configurations.configureEach {
     if (name in setOf(
-            "releaseRuntimeClasspath",
-            "releaseCompileClasspath",
-            "debugRuntimeClasspath",
-            "debugCompileClasspath"
+            "githubReleaseRuntimeClasspath",
+            "githubReleaseCompileClasspath",
+            "githubDebugRuntimeClasspath",
+            "githubDebugCompileClasspath",
+            "playReleaseRuntimeClasspath",
+            "playReleaseCompileClasspath",
+            "playDebugRuntimeClasspath",
+            "playDebugCompileClasspath"
         )
     ) {
         resolutionStrategy.activateDependencyLocking()
