@@ -22,7 +22,9 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -659,6 +661,120 @@ object AudioPlayerUi {
         transportRow.addView(btnRepeat)
         playerPage.addView(transportRow)
 
+        val btnEq = FileViewUi.pillButton(
+            context = activity,
+            text = "🎛️ EQ",
+            bgHex = "#162036",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 11.5f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+        ) { showEqSheet(activity) }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        val btnAb = FileViewUi.pillButton(
+            context = activity,
+            text = "A-B",
+            bgHex = "#162036",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 11.5f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+        ) { AudioPlayerManager.cycleAbRepeat() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        val btnFade = FileViewUi.pillButton(
+            context = activity,
+            text = "🔀 Fade",
+            bgHex = "#162036",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 11.5f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+        ) {
+            showCrossfadePickerSheet(activity) {
+                // label updated dynamically on next state change or immediately below
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        val btnBookmarks = FileViewUi.pillButton(
+            context = activity,
+            text = "🔖 Bookmarks",
+            bgHex = "#162036",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 11.5f,
+            padHDp = 11,
+            padVDp = 6,
+            radiusDp = 10,
+            bold = true,
+        ) { showBookmarksSheet(activity) }
+
+        fun refreshAimpToolLabels(state: AudioPlayerState) {
+            val eqOn = AudioPlayerManager.getEqEnabled(activity)
+            btnEq.background = FileViewUi.ripplePill(if (eqOn) "#1E3A5F" else "#162036", d(10).toFloat())
+            btnEq.setTextColor(Color.parseColor(if (eqOn) "#38BDF8" else "#E2E8F0"))
+
+            val a = state.abStartMs
+            val b = state.abEndMs
+            when {
+                a != null && b != null -> {
+                    btnAb.text = "A-B Active"
+                    btnAb.background = FileViewUi.ripplePill("#1E3A5F", d(10).toFloat())
+                    btnAb.setTextColor(Color.parseColor("#38BDF8"))
+                }
+                a != null -> {
+                    btnAb.text = "A ${AudioPlayerManager.formatTimeMs(a)}"
+                    btnAb.background = FileViewUi.ripplePill("#1E3A5F", d(10).toFloat())
+                    btnAb.setTextColor(Color.parseColor("#FBBF24"))
+                }
+                else -> {
+                    btnAb.text = "A-B"
+                    btnAb.background = FileViewUi.ripplePill("#162036", d(10).toFloat())
+                    btnAb.setTextColor(Color.parseColor("#E2E8F0"))
+                }
+            }
+
+            val cfMs = AudioPlayerManager.getCrossfadeMs(activity)
+            btnFade.text = if (cfMs > 0) "🔀 ${cfMs / 1000}s" else "🔀 Fade"
+            btnFade.background = FileViewUi.ripplePill(if (cfMs > 0) "#1E3A5F" else "#162036", d(10).toFloat())
+            btnFade.setTextColor(Color.parseColor(if (cfMs > 0) "#38BDF8" else "#E2E8F0"))
+        }
+
+        val aimpToolsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(btnEq)
+            addView(btnAb)
+            addView(btnFade)
+            addView(btnBookmarks)
+        }
+        playerPage.addView(
+            HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = d(8) }
+                addView(aimpToolsRow)
+            },
+        )
+
         // ---------------- Page 1: Fullscreen Editable Playlist ----------------
         val playlistPage = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -962,8 +1078,16 @@ object AudioPlayerUi {
                 val metaBadges = mutableListOf<String>()
                 if (abs(state.speed - 1.0f) > 0.05f) metaBadges.add(formatSpeed(state.speed))
                 val remMs = state.sleepEndsAtMs - System.currentTimeMillis()
-                if (remMs > 0L) metaBadges.add("🌙 ${((remMs + 59_999L) / 60_000L)}m")
+                if (state.sleepAtEndOfTrack) {
+                    metaBadges.add("🌙 End of track")
+                } else if (remMs > 0L) {
+                    metaBadges.add("🌙 ${((remMs + 59_999L) / 60_000L)}m")
+                }
+                if (state.abStartMs != null && state.abEndMs != null) {
+                    metaBadges.add("A-B ${AudioPlayerManager.formatTimeMs(state.abStartMs)}-${AudioPlayerManager.formatTimeMs(state.abEndMs)}")
+                }
                 val badgeTail = if (metaBadges.isNotEmpty()) " · ${metaBadges.joinToString(" · ")}" else ""
+                refreshAimpToolLabels(state)
 
                 statusTv.text = when {
                     state.error != null -> state.error
@@ -1155,28 +1279,45 @@ object AudioPlayerUi {
     }
 
     private fun showSleepTimerPickerSheet(activity: Activity) {
-        val remMs = AudioPlayerManager.getState().sleepEndsAtMs - System.currentTimeMillis()
-        val isActive = remMs > 0L
-        val sub = if (isActive) {
-            "${((remMs + 59_999L) / 60_000L)} minute(s) remaining"
-        } else {
-            "Currently off"
+        val st = AudioPlayerManager.getState()
+        val remMs = st.sleepEndsAtMs - System.currentTimeMillis()
+        val isMinActive = remMs > 0L
+        val isEndTrack = st.sleepAtEndOfTrack
+        val sub = when {
+            isEndTrack -> "Will pause at end of current track"
+            isMinActive -> "${((remMs + 59_999L) / 60_000L)} minute(s) remaining"
+            else -> "Currently off"
         }
-        val options = listOf(
-            0 to ("Off" to "Keep playing until stopped manually"),
-            15 to ("15 minutes" to "Pause automatically after 15 min"),
-            30 to ("30 minutes" to "Pause automatically after 30 min"),
-            45 to ("45 minutes" to "Pause automatically after 45 min"),
-            60 to ("60 minutes" to "Pause automatically after 1 hour"),
-        )
-        val actions = options.map { (mins, pair) ->
-            val selected = mins == 0 && !isActive
+        val actions = mutableListOf(
             SheetAction(
-                icon = if (mins == 0) "✕" else "🌙",
-                title = pair.first,
-                subtitle = pair.second,
-                isSelected = selected,
-                onClick = { AudioPlayerManager.setSleepTimerMinutes(activity, mins) },
+                icon = "✕",
+                title = "Off",
+                subtitle = "Keep playing until stopped manually",
+                isSelected = !isMinActive && !isEndTrack,
+                onClick = { AudioPlayerManager.setSleepTimerMinutes(activity, 0) },
+            ),
+            SheetAction(
+                icon = "⏭",
+                title = "End of current track",
+                subtitle = "Pause automatically when this track finishes",
+                isSelected = isEndTrack,
+                onClick = { AudioPlayerManager.setSleepAtEndOfTrack(activity, true) },
+            ),
+        )
+        listOf(
+            15 to "Pause automatically after 15 min",
+            30 to "Pause automatically after 30 min",
+            45 to "Pause automatically after 45 min",
+            60 to "Pause automatically after 1 hour",
+        ).forEach { (mins, desc) ->
+            actions.add(
+                SheetAction(
+                    icon = "🌙",
+                    title = "$mins minutes",
+                    subtitle = desc,
+                    isSelected = false,
+                    onClick = { AudioPlayerManager.setSleepTimerMinutes(activity, mins) },
+                ),
             )
         }
         FileViewUi.showActionBottomSheet(
@@ -1186,5 +1327,413 @@ object AudioPlayerUi {
             subtitle = sub,
             actions = actions,
         )
+    }
+
+    private fun showCrossfadePickerSheet(activity: Activity, onChanged: () -> Unit = {}) {
+        val currentMs = AudioPlayerManager.getCrossfadeMs(activity)
+        val actions = AudioPlayerManager.CROSSFADE_OPTIONS_MS.map { ms ->
+            val label = if (ms == 0) "Off" else "${ms / 1000}s"
+            val desc = if (ms == 0) "Instant micro-fade (default)" else "Smooth ${ms / 1000}-second fade between tracks"
+            SheetAction(
+                icon = if (ms == currentMs) "✓" else "🔀",
+                title = label,
+                subtitle = desc,
+                isSelected = ms == currentMs,
+                onClick = {
+                    AudioPlayerManager.setCrossfadeMs(activity, ms)
+                    onChanged()
+                },
+            )
+        }
+        FileViewUi.showActionBottomSheet(
+            context = activity,
+            icon = "🔀",
+            title = "Crossfade",
+            subtitle = if (currentMs == 0) "Current: Off" else "Current: ${currentMs / 1000}s",
+            actions = actions,
+        )
+    }
+
+    private fun formatBandFreq(hz: Int): String {
+        return if (hz >= 1000) {
+            val khz = hz / 1000.0
+            if (abs(khz - khz.toInt()) < 0.05) "${khz.toInt()} kHz" else String.format(Locale.US, "%.1f kHz", khz)
+        } else {
+            "$hz Hz"
+        }
+    }
+
+    @SuppressLint("UseSwitchCompatOrMaterialCode")
+    private fun showEqSheet(activity: Activity) {
+        val d = { v: Int -> dp(activity, v) }
+        val dialog = Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar)
+        val root = FrameLayout(activity).apply {
+            setBackgroundColor(Color.parseColor("#B3000000"))
+            setOnClickListener { dialog.dismiss() }
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F172A"))
+                setStroke(d(1), Color.parseColor("#1E293B"))
+                cornerRadius = d(20).toFloat()
+            }
+            setPadding(d(18), d(16), d(18), d(20))
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM,
+            ).apply {
+                leftMargin = d(10)
+                rightMargin = d(10)
+                bottomMargin = d(12)
+            }
+        }
+
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(12) }
+        }
+        header.addView(TextView(activity).apply {
+            text = "🎛️ Equalizer"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val eqSwitch = Switch(activity).apply {
+            isChecked = AudioPlayerManager.getEqEnabled(activity)
+            setOnCheckedChangeListener { _, checked ->
+                AudioPlayerManager.setEqEnabled(activity, checked)
+            }
+        }
+        header.addView(eqSwitch)
+        card.addView(header)
+
+        val bandCount = AudioPlayerManager.getEqBandCount()
+        val range = AudioPlayerManager.getEqLevelRange()
+        val span = (range.last - range.first).coerceAtLeast(1)
+        val bandSeekBars = mutableListOf<SeekBar>()
+        val bandValueLabels = mutableListOf<TextView>()
+        val presetButtons = mutableMapOf<String, TextView>()
+
+        fun refreshPresetStyles(activePreset: String) {
+            for ((name, tv) in presetButtons) {
+                val sel = name == activePreset
+                tv.background = FileViewUi.ripplePill(if (sel) "#2563EB" else "#1E293B", d(10).toFloat())
+                tv.setTextColor(Color.parseColor(if (sel) "#FFFFFF" else "#CBD5E1"))
+            }
+        }
+
+        fun refreshSliders() {
+            val saved = AudioPlayerManager.getEqBandLevels(activity)
+            for (i in 0 until bandSeekBars.size) {
+                val v = saved.getOrElse(i) { 0 }.coerceIn(range.first, range.last)
+                bandSeekBars[i].progress = (v - range.first).coerceIn(0, span)
+                val db = v / 100.0
+                bandValueLabels[i].text = String.format(Locale.US, "%+.1f dB", db)
+            }
+        }
+
+        val presetRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (preset in AudioPlayerManager.EQ_PRESETS) {
+            val btn = FileViewUi.pillButton(
+                context = activity,
+                text = preset,
+                bgHex = "#1E293B",
+                textColorHex = "#CBD5E1",
+                textSizeSp = 11.5f,
+                padHDp = 11,
+                padVDp = 6,
+                radiusDp = 10,
+                bold = true,
+            ) {
+                AudioPlayerManager.applyEqPreset(activity, preset)
+                if (!eqSwitch.isChecked) {
+                    eqSwitch.isChecked = true
+                }
+                refreshPresetStyles(preset)
+                refreshSliders()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = d(6) }
+            }
+            presetButtons[preset] = btn
+            presetRow.addView(btn)
+        }
+        card.addView(
+            HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = d(12) }
+                addView(presetRow)
+            },
+        )
+
+        val bandsWrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        for (i in 0 until bandCount) {
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = d(8) }
+            }
+            val freqLabel = TextView(activity).apply {
+                text = formatBandFreq(AudioPlayerManager.getEqBandFreqHz(i))
+                setTextColor(Color.parseColor("#94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                layoutParams = LinearLayout.LayoutParams(d(62), ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            val valLabel = TextView(activity).apply {
+                text = "+0.0 dB"
+                setTextColor(Color.parseColor("#38BDF8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(d(58), ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            val sb = SeekBar(activity).apply {
+                max = span
+                progressTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+                thumbTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+                progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        val levelMb = range.first + progress
+                        valLabel.text = String.format(Locale.US, "%+.1f dB", levelMb / 100.0)
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                        val levelMb = range.first + (seekBar?.progress ?: 0)
+                        AudioPlayerManager.setEqBandLevel(activity, i, levelMb)
+                        if (!eqSwitch.isChecked) eqSwitch.isChecked = true
+                        refreshPresetStyles("Custom")
+                    }
+                })
+            }
+            bandSeekBars.add(sb)
+            bandValueLabels.add(valLabel)
+            row.addView(freqLabel)
+            row.addView(sb)
+            row.addView(valLabel)
+            bandsWrap.addView(row)
+        }
+        card.addView(
+            ScrollView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+                addView(bandsWrap)
+            },
+        )
+
+        refreshPresetStyles(AudioPlayerManager.getEqPreset(activity))
+        refreshSliders()
+
+        card.addView(
+            FileViewUi.pillButton(
+                context = activity,
+                text = "Done",
+                bgHex = "#2563EB",
+                textColorHex = "#FFFFFF",
+                textSizeSp = 13f,
+                padHDp = 16,
+                padVDp = 9,
+                radiusDp = 12,
+                bold = true,
+            ) { dialog.dismiss() }.apply {
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = d(12) }
+            },
+        )
+
+        root.addView(card)
+        dialog.setContentView(root)
+        dialog.show()
+    }
+
+    private fun showBookmarksSheet(activity: Activity) {
+        val st = AudioPlayerManager.getState()
+        val track = st.currentTrack ?: return
+        val d = { v: Int -> dp(activity, v) }
+        val dialog = Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar)
+        val root = FrameLayout(activity).apply {
+            setBackgroundColor(Color.parseColor("#B3000000"))
+            setOnClickListener { dialog.dismiss() }
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F172A"))
+                setStroke(d(1), Color.parseColor("#1E293B"))
+                cornerRadius = d(20).toFloat()
+            }
+            setPadding(d(18), d(16), d(18), d(20))
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM,
+            ).apply {
+                leftMargin = d(10)
+                rightMargin = d(10)
+                bottomMargin = d(12)
+            }
+        }
+
+        card.addView(TextView(activity).apply {
+            text = "🔖 Bookmarks"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(2) }
+        })
+        card.addView(TextView(activity).apply {
+            text = track.title
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = d(12) }
+        })
+
+        val listWrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun renderBookmarks() {
+            listWrap.removeAllViews()
+            val items = LibraryStore.listTrackBookmarks(activity, track.id)
+            if (items.isEmpty()) {
+                listWrap.addView(TextView(activity).apply {
+                    text = "No bookmarks yet for this track."
+                    setTextColor(Color.parseColor("#64748B"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    gravity = Gravity.CENTER
+                    setPadding(0, d(18), 0, d(18))
+                })
+                return
+            }
+            for (bm in items) {
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = FileViewUi.ripplePill("#162036", d(10).toFloat())
+                    setPadding(d(12), d(10), d(8), d(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = d(6) }
+                    setOnClickListener {
+                        AudioPlayerManager.seekTo(bm.positionMs)
+                        dialog.dismiss()
+                    }
+                }
+                val col = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(TextView(activity).apply {
+                    text = bm.note
+                    setTextColor(Color.parseColor("#F1F5F9"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                col.addView(TextView(activity).apply {
+                    text = AudioPlayerManager.formatTimeMs(bm.positionMs)
+                    setTextColor(Color.parseColor("#38BDF8"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                })
+                val delBtn = roundTextButton(
+                    context = activity,
+                    text = "✕",
+                    bgHex = "#1E293B",
+                    textColorHex = "#FCA5A5",
+                    textSizeSp = 12f,
+                    widthDp = 32,
+                    heightDp = 32,
+                    radiusDp = 8,
+                ) {
+                    LibraryStore.removeTrackBookmark(activity, bm.id)
+                    renderBookmarks()
+                }
+                row.addView(col)
+                row.addView(delBtn)
+                listWrap.addView(row)
+            }
+        }
+
+        val addPos = AudioPlayerManager.getState().positionMs.coerceAtLeast(0)
+        val addTimeStr = AudioPlayerManager.formatTimeMs(addPos)
+        card.addView(
+            FileViewUi.pillButton(
+                context = activity,
+                text = "+ Bookmark at $addTimeStr",
+                bgHex = "#166534",
+                textColorHex = "#FFFFFF",
+                textSizeSp = 12.5f,
+                padHDp = 14,
+                padVDp = 9,
+                radiusDp = 12,
+                bold = true,
+            ) {
+                val curPos = AudioPlayerManager.getState().positionMs.coerceAtLeast(0)
+                val defaultNote = "Bookmark · ${AudioPlayerManager.formatTimeMs(curPos)}"
+                LibraryUi.promptTextDialog(activity, "Add Bookmark", defaultNote, "Note (optional)") { note ->
+                    LibraryStore.addTrackBookmark(activity, track.id, curPos, note)
+                    renderBookmarks()
+                }
+            }.apply {
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = d(12) }
+            },
+        )
+
+        renderBookmarks()
+        card.addView(
+            ScrollView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+                addView(listWrap)
+            },
+        )
+
+        root.addView(card)
+        dialog.setContentView(root)
+        dialog.show()
     }
 }

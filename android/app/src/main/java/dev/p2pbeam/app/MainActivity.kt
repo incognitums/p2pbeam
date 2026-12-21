@@ -2049,6 +2049,15 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         if (BuildConfig.ENABLE_IN_APP_UPDATER) {
             AppUpdater.checkSilentlyIfDue(this)
         }
+
+        if (AudioPlayerManager.getState().tracks.isEmpty()) {
+            AudioPlayerManager.restoreLastSession(
+                context = applicationContext,
+                connectedHost = connectedHost,
+                isConnected = isConnectedSession,
+                fileShareUrl = fileShareUrl,
+            )
+        }
     }
 
     override fun onStart() {

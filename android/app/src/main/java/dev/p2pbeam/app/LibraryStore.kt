@@ -66,15 +66,26 @@ data class PlaylistPlaybackState(
     val recent: List<PlaylistHistoryEntry> = emptyList(),
 )
 
+data class TrackBookmark(
+    val id: String,
+    val trackId: String,
+    val positionMs: Int,
+    val note: String,
+    val createdAtMs: Long,
+)
+
 object LibraryStore {
     private const val PREFS_NAME = "p2pbeam_library"
     private const val KEY_BOOKMARKS = "folder_bookmarks"
     private const val KEY_HISTORY = "folder_history"
     private const val KEY_PLAYLISTS = "custom_playlists"
     private const val KEY_PLAYLIST_PLAYBACK_HISTORY = "playlist_playback_history"
+    private const val KEY_TRACK_BOOKMARKS = "track_bookmarks"
     private const val MAX_BOOKMARKS = 50
     private const val MAX_HISTORY = 15
     private const val MAX_PLAYLIST_HISTORY = 10
+    private const val MAX_TRACK_BOOKMARKS_PER_TRACK = 30
+    private const val MAX_TRACK_BOOKMARKS_TOTAL = 300
 
     fun makeLocalShortcut(loc: LocalLocation, customLabel: String? = null): FolderShortcut {
         val id = when (loc.backend) {
@@ -470,6 +481,90 @@ object LibraryStore {
         if (!root.has(playlistId)) return
         root.remove(playlistId)
         prefs(context).edit().putString(KEY_PLAYLIST_PLAYBACK_HISTORY, root.toString()).apply()
+    }
+
+    private fun readAllTrackBookmarks(context: Context): MutableList<TrackBookmark> {
+        val raw = prefs(context).getString(KEY_TRACK_BOOKMARKS, null) ?: return mutableListOf()
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<TrackBookmark>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "")
+                val trackId = o.optString("trackId", "")
+                if (id.isBlank() || trackId.isBlank()) continue
+                out.add(
+                    TrackBookmark(
+                        id = id,
+                        trackId = trackId,
+                        positionMs = o.optInt("positionMs", 0).coerceAtLeast(0),
+                        note = o.optString("note", ""),
+                        createdAtMs = o.optLong("createdAtMs", 0L),
+                    ),
+                )
+            }
+            out
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    private fun writeAllTrackBookmarks(context: Context, items: List<TrackBookmark>) {
+        val arr = JSONArray()
+        for (bm in items) {
+            arr.put(
+                JSONObject()
+                    .put("id", bm.id)
+                    .put("trackId", bm.trackId)
+                    .put("positionMs", bm.positionMs)
+                    .put("note", bm.note)
+                    .put("createdAtMs", bm.createdAtMs),
+            )
+        }
+        prefs(context).edit().putString(KEY_TRACK_BOOKMARKS, arr.toString()).apply()
+    }
+
+    fun listTrackBookmarks(context: Context, trackId: String): List<TrackBookmark> {
+        if (trackId.isBlank()) return emptyList()
+        return readAllTrackBookmarks(context)
+            .filter { it.trackId == trackId }
+            .sortedBy { it.positionMs }
+    }
+
+    fun addTrackBookmark(
+        context: Context,
+        trackId: String,
+        positionMs: Int,
+        note: String,
+    ): TrackBookmark? {
+        if (trackId.isBlank()) return null
+        val safePos = positionMs.coerceAtLeast(0)
+        val cleanNote = note.trim().ifBlank { "Bookmark · ${AudioPlayerManager.formatTimeMs(safePos)}" }
+        val bm = TrackBookmark(
+            id = UUID.randomUUID().toString(),
+            trackId = trackId,
+            positionMs = safePos,
+            note = cleanNote,
+            createdAtMs = System.currentTimeMillis(),
+        )
+        val all = readAllTrackBookmarks(context)
+        all.add(0, bm)
+        val perTrack = all.filter { it.trackId == trackId }.sortedByDescending { it.createdAtMs }
+        if (perTrack.size > MAX_TRACK_BOOKMARKS_PER_TRACK) {
+            val dropIds = perTrack.drop(MAX_TRACK_BOOKMARKS_PER_TRACK).mapTo(HashSet()) { it.id }
+            all.removeAll { it.id in dropIds }
+        }
+        val trimmed = all.sortedByDescending { it.createdAtMs }.take(MAX_TRACK_BOOKMARKS_TOTAL)
+        writeAllTrackBookmarks(context, trimmed)
+        return bm
+    }
+
+    fun removeTrackBookmark(context: Context, id: String): Boolean {
+        if (id.isBlank()) return false
+        val all = readAllTrackBookmarks(context)
+        val removed = all.removeAll { it.id == id }
+        if (removed) writeAllTrackBookmarks(context, all)
+        return removed
     }
 
     private fun readPlaybackHistoryMap(context: Context): JSONObject {

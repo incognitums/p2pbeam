@@ -5,10 +5,12 @@ import android.app.Activity
 import androidx.appcompat.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -1845,12 +1847,194 @@ object LibraryUi {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { marginEnd = d(8) }
         }
+        fun showChangeBrowsePathSheet() {
+            val actions = mutableListOf<SheetAction>()
+            if (!useRemote) {
+                if (LocalStorageManager.hasAllFilesPermission(activity)) {
+                    val vols = LocalStorageManager.listStorageVolumes(activity)
+                    for (vol in vols) {
+                        actions.add(
+                            SheetAction(
+                                icon = "💾",
+                                title = vol.label,
+                                subtitle = vol.rootDir.absolutePath,
+                                onClick = {
+                                    safStack.clear()
+                                    curLocalLoc = LocalLocation(
+                                        backend = LocalBackend.ALL_FILES,
+                                        displayPath = LocalStorageManager.formatAllFilesDisplayPath(vol.rootDir),
+                                        fileDir = vol.rootDir,
+                                    )
+                                    loadCurrentFolder()
+                                },
+                            ),
+                        )
+                    }
+                    actions.add(
+                        SheetAction(
+                            icon = "✏️",
+                            title = "Enter Folder Path",
+                            subtitle = curLocalLoc.fileDir?.absolutePath ?: "/storage/emulated/0",
+                            onClick = {
+                                val initial = curLocalLoc.fileDir?.absolutePath ?: "/storage/emulated/0"
+                                FileViewUi.showTextInputDialog(
+                                    context = activity,
+                                    title = "Local Folder Path",
+                                    initial = initial,
+                                    hint = "/storage/emulated/0/Music",
+                                    positiveLabel = "Open",
+                                    selectAll = false,
+                                ) { raw ->
+                                    val dir = File(raw.trim())
+                                    if (!dir.isDirectory) {
+                                        Toast.makeText(activity, "Folder not found: ${raw.trim()}", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        safStack.clear()
+                                        curLocalLoc = LocalLocation(
+                                            backend = LocalBackend.ALL_FILES,
+                                            displayPath = LocalStorageManager.formatAllFilesDisplayPath(dir),
+                                            fileDir = dir,
+                                        )
+                                        loadCurrentFolder()
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                } else {
+                    actions.add(
+                        SheetAction(
+                            icon = "🔓",
+                            title = "Enable Full Storage Access",
+                            subtitle = "Allow browsing all folders on device & SD card",
+                            onClick = {
+                                val opened = runCatching {
+                                    activity.startActivity(
+                                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                            data = Uri.parse("package:${activity.packageName}")
+                                        },
+                                    )
+                                }.isSuccess
+                                if (!opened) {
+                                    runCatching {
+                                        activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                    }.onFailure {
+                                        Toast.makeText(activity, "Unable to open Storage Access settings", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                }
+                val localShortcuts = (LibraryStore.listBookmarks(activity) + LibraryStore.listHistory(activity))
+                    .filter { !it.isRemote }
+                    .distinctBy { it.id }
+                    .take(10)
+                for (sc in localShortcuts) {
+                    val loc = LibraryStore.toLocalLocation(sc) ?: continue
+                    actions.add(
+                        SheetAction(
+                            icon = "📁",
+                            title = sc.label,
+                            subtitle = sc.displayPath,
+                            onClick = {
+                                safStack.clear()
+                                curLocalLoc = loc
+                                loadCurrentFolder()
+                            },
+                        ),
+                    )
+                }
+            } else {
+                actions.add(
+                    SheetAction(
+                        icon = "🏠",
+                        title = "Remote Root (/)",
+                        subtitle = connectedHost.ifBlank { "Peer root folder" },
+                        onClick = {
+                            curRemotePath = ""
+                            loadCurrentFolder()
+                        },
+                    ),
+                )
+                actions.add(
+                    SheetAction(
+                        icon = "✏️",
+                        title = "Enter Remote Path",
+                        subtitle = if (curRemotePath.isBlank()) "/" else "/$curRemotePath",
+                        onClick = {
+                            FileViewUi.showTextInputDialog(
+                                context = activity,
+                                title = "Remote Folder Path",
+                                initial = curRemotePath,
+                                hint = "Music/Album",
+                                positiveLabel = "Open",
+                                selectAll = false,
+                            ) { raw ->
+                                curRemotePath = raw.trim().trim('/')
+                                loadCurrentFolder()
+                            }
+                        },
+                    ),
+                )
+                val remoteShortcuts = (LibraryStore.listBookmarks(activity) + LibraryStore.listHistory(activity))
+                    .filter { it.isRemote && (it.hostName.isBlank() || it.hostName == connectedHost) }
+                    .distinctBy { it.id }
+                    .take(10)
+                for (sc in remoteShortcuts) {
+                    actions.add(
+                        SheetAction(
+                            icon = "☁️",
+                            title = sc.label,
+                            subtitle = sc.displayPath,
+                            onClick = {
+                                curRemotePath = sc.remotePath.trim('/')
+                                loadCurrentFolder()
+                            },
+                        ),
+                    )
+                }
+            }
+            if (actions.isEmpty()) {
+                Toast.makeText(activity, "No alternate paths available yet", Toast.LENGTH_SHORT).show()
+                return
+            }
+            FileViewUi.showActionBottomSheet(
+                context = activity,
+                icon = "📂",
+                title = if (useRemote) "Change Remote Path" else "Change Local Path",
+                subtitle = if (useRemote) "Jump to root, path, or saved folders" else "Switch storage, path, or saved folders",
+                actions = actions,
+            )
+        }
+
         val pathLabel = TextView(activity).apply {
             textSize = 12.5f
             setTextColor(Color.parseColor("#E2E8F0"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.START
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showChangeBrowsePathSheet() }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnChangePath = FileViewUi.pillButton(
+            context = activity,
+            text = "📂 Path",
+            bgHex = "#1E293B",
+            textColorHex = "#93C5FD",
+            textSizeSp = 11.5f,
+            padHDp = 9,
+            padVDp = 5,
+            radiusDp = 8,
+            bold = true,
+        ) {
+            showChangeBrowsePathSheet()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = d(8) }
         }
         root.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1860,13 +2044,14 @@ object LibraryUi {
                 setStroke(d(1), Color.parseColor("#1E293B"))
                 cornerRadius = d(10).toFloat()
             }
-            setPadding(d(8), d(6), d(10), d(6))
+            setPadding(d(8), d(6), d(8), d(6))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = d(8) }
             addView(btnUp)
             addView(pathLabel)
+            addView(btnChangePath)
         })
 
         val actionBar = LinearLayout(activity).apply {

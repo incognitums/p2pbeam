@@ -9,12 +9,16 @@ import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
@@ -45,6 +49,9 @@ data class AudioPlayerState(
     val repeatOne: Boolean = false,
     val shuffle: Boolean = false,
     val sleepEndsAtMs: Long = 0L,
+    val sleepAtEndOfTrack: Boolean = false,
+    val abStartMs: Int? = null,
+    val abEndMs: Int? = null,
     val error: String? = null,
     val activePlaylistId: String? = null,
     val activePlaylistName: String? = null,
@@ -60,8 +67,15 @@ interface AudioPlayerListener {
 
 object AudioPlayerManager {
     private const val PREFS_POS = "p2pbeam_audio_pos"
+    private const val PREFS_FX = "p2pbeam_audio_fx"
+    private const val PREFS_SESSION = "p2pbeam_audio_session"
+    private const val KEY_EQ_ENABLED = "eq_enabled"
+    private const val KEY_EQ_PRESET = "eq_preset"
+    private const val KEY_EQ_BANDS = "eq_bands"
+    private const val KEY_CROSSFADE_MS = "crossfade_ms"
     private const val MAX_SAVED_POS = 150
     private const val TICK_MS = 500L
+    private const val AB_TICK_MS = 200L
     private const val SAVE_INTERVAL_TICKS = 10
     private const val PREV_RESTART_THRESHOLD_MS = 4_000
     private const val SEEK_STEP_MS = 15_000
@@ -69,6 +83,9 @@ object AudioPlayerManager {
     private const val FADE_IN_MS = 360L
     private const val RESUME_FADE_IN_MS = 180L
     private const val FADE_STEP_MS = 20L
+
+    val EQ_PRESETS = listOf("Flat", "Voice / ธรรมะ", "Bass Boost", "Vocal", "Soft", "Custom")
+    val CROSSFADE_OPTIONS_MS = listOf(0, 1000, 2000, 3000, 5000)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArraySet<AudioPlayerListener>()
@@ -85,6 +102,9 @@ object AudioPlayerManager {
     private var state = AudioPlayerState()
 
     private var mediaPlayer: MediaPlayer? = null
+    private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+    private var earlyCrossfadeTriggered = false
     private var mediaPrepared = false
     private var triedFallback = false
     private var playWhenPrepared = false
@@ -159,6 +179,23 @@ object AudioPlayerManager {
                     state.durationMs
                 }
                 state = state.copy(positionMs = pos, durationMs = dur)
+                val abA = state.abStartMs
+                val abB = state.abEndMs
+                if (abA != null && abB != null && abB > abA && pos >= abB) {
+                    try {
+                        mp.seekTo(abA)
+                        state = state.copy(positionMs = abA)
+                    } catch (_: Exception) {}
+                }
+                val cfMs = appContext?.let { getCrossfadeMs(it) } ?: 0
+                if (cfMs > 0 && dur > cfMs + 1000 && !earlyCrossfadeTriggered &&
+                    !state.repeatOne && !state.sleepAtEndOfTrack &&
+                    abA == null && hasNextTrackInQueue() && (dur - pos) <= cfMs
+                ) {
+                    earlyCrossfadeTriggered = true
+                    val remaining = (dur - pos).coerceAtLeast(200).toLong()
+                    startEarlyFadeOut(mp, remaining)
+                }
                 saveTickCounter++
                 if (saveTickCounter >= SAVE_INTERVAL_TICKS) {
                     saveTickCounter = 0
@@ -166,7 +203,8 @@ object AudioPlayerManager {
                 }
                 syncMediaSessionPlayback()
                 notifyListeners()
-                mainHandler.postDelayed(this, TICK_MS)
+                val nextDelay = if (abA != null && abB != null) AB_TICK_MS else TICK_MS
+                mainHandler.postDelayed(this, nextDelay)
             }
         }
     }
@@ -212,13 +250,17 @@ object AudioPlayerManager {
             error = null,
             activePlaylistId = playlistId,
             activePlaylistName = playlistName,
+            abStartMs = null,
+            abEndMs = null,
         )
+        saveLastSession()
         mainHandler.post { loadAndPlayTrack(app, tracks[safeIdx], autoPlay = true, useFallback = false) }
     }
 
     fun attachPlaylist(playlistId: String, playlistName: String) {
         mainHandler.post {
             state = state.copy(activePlaylistId = playlistId, activePlaylistName = playlistName)
+            saveLastSession()
             notifyListeners()
         }
     }
@@ -345,7 +387,8 @@ object AudioPlayerManager {
         val app = context.applicationContext
         appContext = app
         persistCurrentPosition(state.positionMs, state.durationMs)
-        state = state.copy(currentIndex = index, error = null)
+        state = state.copy(currentIndex = index, error = null, abStartMs = null, abEndMs = null)
+        saveLastSession()
         mainHandler.post { loadAndPlayTrack(app, tracks[index], autoPlay = true, useFallback = false) }
     }
 
@@ -455,14 +498,417 @@ object AudioPlayerManager {
         mainHandler.post {
             mainHandler.removeCallbacks(sleepRunnable)
             if (minutes <= 0) {
-                state = state.copy(sleepEndsAtMs = 0L)
+                state = state.copy(sleepEndsAtMs = 0L, sleepAtEndOfTrack = false)
             } else {
                 val delayMs = minutes * 60_000L
-                state = state.copy(sleepEndsAtMs = System.currentTimeMillis() + delayMs)
+                state = state.copy(
+                    sleepEndsAtMs = System.currentTimeMillis() + delayMs,
+                    sleepAtEndOfTrack = false,
+                )
                 mainHandler.postDelayed(sleepRunnable, delayMs)
             }
             notifyListeners()
         }
+    }
+
+    fun setSleepAtEndOfTrack(context: Context, enabled: Boolean) {
+        val app = context.applicationContext
+        appContext = app
+        mainHandler.post {
+            mainHandler.removeCallbacks(sleepRunnable)
+            state = state.copy(sleepEndsAtMs = 0L, sleepAtEndOfTrack = enabled)
+            notifyListeners()
+        }
+    }
+
+    fun cycleAbRepeat() {
+        mainHandler.post {
+            if (state.currentTrack == null) return@post
+            val pos = state.positionMs.coerceAtLeast(0)
+            val a = state.abStartMs
+            val b = state.abEndMs
+            state = when {
+                a == null -> state.copy(abStartMs = pos, abEndMs = null)
+                b == null -> {
+                    if (pos > a + 1000) {
+                        state.copy(abEndMs = pos)
+                    } else {
+                        state.copy(abStartMs = null, abEndMs = null)
+                    }
+                }
+                else -> state.copy(abStartMs = null, abEndMs = null)
+            }
+            if (state.abStartMs != null && state.abEndMs != null && state.isPlaying) {
+                mainHandler.removeCallbacks(tickRunnable)
+                mainHandler.postDelayed(tickRunnable, AB_TICK_MS)
+            }
+            notifyListeners()
+        }
+    }
+
+    fun clearAbRepeat() {
+        mainHandler.post {
+            if (state.abStartMs != null || state.abEndMs != null) {
+                state = state.copy(abStartMs = null, abEndMs = null)
+                notifyListeners()
+            }
+        }
+    }
+
+    fun getCrossfadeMs(context: Context): Int {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_FX, Context.MODE_PRIVATE)
+            .getInt(KEY_CROSSFADE_MS, 0)
+            .coerceIn(0, 5000)
+    }
+
+    fun setCrossfadeMs(context: Context, ms: Int) {
+        val safe = if (ms in CROSSFADE_OPTIONS_MS) ms else 0
+        context.applicationContext
+            .getSharedPreferences(PREFS_FX, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_CROSSFADE_MS, safe)
+            .apply()
+    }
+
+    fun getEqEnabled(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_FX, Context.MODE_PRIVATE)
+            .getBoolean(KEY_EQ_ENABLED, false)
+    }
+
+    fun setEqEnabled(context: Context, enabled: Boolean) {
+        val app = context.applicationContext
+        appContext = app
+        app.getSharedPreferences(PREFS_FX, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_EQ_ENABLED, enabled)
+            .apply()
+        applyAudioFx(app)
+    }
+
+    fun getEqPreset(context: Context): String {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_FX, Context.MODE_PRIVATE)
+            .getString(KEY_EQ_PRESET, "Flat") ?: "Flat"
+    }
+
+    fun getEqBandLevels(context: Context): List<Int> {
+        val raw = context.applicationContext
+            .getSharedPreferences(PREFS_FX, Context.MODE_PRIVATE)
+            .getString(KEY_EQ_BANDS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { arr.optInt(it, 0) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun getEqBandCount(): Int {
+        return try {
+            equalizer?.numberOfBands?.toInt() ?: 5
+        } catch (_: Exception) {
+            5
+        }
+    }
+
+    fun getEqLevelRange(): IntRange {
+        return try {
+            val range = equalizer?.bandLevelRange
+            if (range != null && range.size >= 2) {
+                range[0].toInt()..range[1].toInt()
+            } else {
+                -1500..1500
+            }
+        } catch (_: Exception) {
+            -1500..1500
+        }
+    }
+
+    fun getEqBandFreqHz(band: Int): Int {
+        return try {
+            val eq = equalizer
+            if (eq != null && band in 0 until eq.numberOfBands.toInt()) {
+                eq.getCenterFreq(band.toShort()) / 1000
+            } else {
+                when (band) {
+                    0 -> 60
+                    1 -> 230
+                    2 -> 910
+                    3 -> 3600
+                    4 -> 14000
+                    else -> 1000
+                }
+            }
+        } catch (_: Exception) {
+            1000
+        }
+    }
+
+    private fun computePresetBandLevels(preset: String, bandCount: Int, range: IntRange): List<Int> {
+        val min = range.first
+        val max = range.last
+        fun clamp(v: Int) = v.coerceIn(min, max)
+        val freqs = (0 until bandCount).map { getEqBandFreqHz(it) }
+        return freqs.map { hz ->
+            when (preset) {
+                "Voice / ธรรมะ" -> when {
+                    hz < 120 -> clamp(-600)
+                    hz < 350 -> clamp(-200)
+                    hz in 800..4500 -> clamp(450)
+                    else -> clamp(-100)
+                }
+                "Bass Boost" -> when {
+                    hz < 120 -> clamp(700)
+                    hz < 350 -> clamp(400)
+                    hz in 800..2500 -> clamp(0)
+                    else -> clamp(100)
+                }
+                "Vocal" -> when {
+                    hz < 200 -> clamp(-300)
+                    hz in 500..3800 -> clamp(500)
+                    else -> clamp(150)
+                }
+                "Soft" -> when {
+                    hz < 150 -> clamp(200)
+                    hz > 6000 -> clamp(-400)
+                    else -> clamp(0)
+                }
+                else -> 0
+            }
+        }
+    }
+
+    fun applyEqPreset(context: Context, preset: String) {
+        val app = context.applicationContext
+        appContext = app
+        val prefs = app.getSharedPreferences(PREFS_FX, Context.MODE_PRIVATE)
+        val editor = prefs.edit().putString(KEY_EQ_PRESET, preset)
+        if (preset != "Custom") {
+            val levels = computePresetBandLevels(preset, getEqBandCount(), getEqLevelRange())
+            val arr = JSONArray()
+            levels.forEach { arr.put(it) }
+            editor.putString(KEY_EQ_BANDS, arr.toString())
+        }
+        editor.apply()
+        applyAudioFx(app)
+    }
+
+    fun setEqBandLevel(context: Context, bandIndex: Int, levelMb: Int) {
+        val app = context.applicationContext
+        appContext = app
+        val count = getEqBandCount()
+        val range = getEqLevelRange()
+        val cur = getEqBandLevels(app).toMutableList()
+        while (cur.size < count) cur.add(0)
+        if (bandIndex in 0 until count) {
+            cur[bandIndex] = levelMb.coerceIn(range.first, range.last)
+        }
+        val arr = JSONArray()
+        cur.forEach { arr.put(it) }
+        app.getSharedPreferences(PREFS_FX, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_EQ_PRESET, "Custom")
+            .putString(KEY_EQ_BANDS, arr.toString())
+            .apply()
+        applyAudioFx(app)
+    }
+
+    private fun attachAudioFx(context: Context, mp: MediaPlayer) {
+        releaseAudioFx()
+        try {
+            val sessionId = mp.audioSessionId
+            if (sessionId == 0) return
+            equalizer = try {
+                Equalizer(0, sessionId)
+            } catch (_: Exception) {
+                null
+            }
+            bassBoost = try {
+                BassBoost(0, sessionId)
+            } catch (_: Exception) {
+                null
+            }
+            applyAudioFx(context)
+        } catch (_: Exception) {}
+    }
+
+    private fun applyAudioFx(context: Context) {
+        val eq = equalizer
+        val bb = bassBoost
+        val enabled = getEqEnabled(context)
+        val preset = getEqPreset(context)
+        if (eq != null) {
+            try {
+                val range = getEqLevelRange()
+                val bandCount = eq.numberOfBands.toInt()
+                val saved = getEqBandLevels(context)
+                val levels = if (saved.size >= bandCount) {
+                    saved
+                } else {
+                    computePresetBandLevels(preset, bandCount, range)
+                }
+                for (i in 0 until bandCount) {
+                    val v = levels.getOrElse(i) { 0 }.coerceIn(range.first, range.last)
+                    eq.setBandLevel(i.toShort(), v.toShort())
+                }
+                eq.enabled = enabled
+            } catch (_: Exception) {}
+        }
+        if (bb != null) {
+            try {
+                if (bb.strengthSupported) {
+                    val strength: Short = if (enabled && preset == "Bass Boost") 650 else 0
+                    bb.setStrength(strength)
+                }
+                bb.enabled = enabled && preset == "Bass Boost"
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun releaseAudioFx() {
+        try {
+            equalizer?.release()
+        } catch (_: Exception) {}
+        equalizer = null
+        try {
+            bassBoost?.release()
+        } catch (_: Exception) {}
+        bassBoost = null
+    }
+
+    private fun hasNextTrackInQueue(): Boolean {
+        return state.tracks.size > 1 && (state.shuffle || state.currentIndex + 1 < state.tracks.size)
+    }
+
+    private fun startEarlyFadeOut(mp: MediaPlayer, durationMs: Long) {
+        cancelFadeIn()
+        val steps = (durationMs / FADE_STEP_MS).toInt().coerceAtLeast(1)
+        val initial = currentVolume.coerceIn(0f, 1f)
+        var step = 0
+        val runnable = object : Runnable {
+            override fun run() {
+                if (mediaPlayer !== mp || !state.isPlaying) return
+                step += 1
+                val t = 1f - (step.toFloat() / steps.toFloat()).coerceIn(0f, 1f)
+                val vol = (initial * t).coerceIn(0f, 1f)
+                currentVolume = vol
+                try { mp.setVolume(vol, vol) } catch (_: Exception) {}
+                if (step < steps) {
+                    mainHandler.postDelayed(this, FADE_STEP_MS)
+                }
+            }
+        }
+        fadeInRunnable = runnable
+        mainHandler.postDelayed(runnable, FADE_STEP_MS)
+    }
+
+    fun restoreLastSession(
+        context: Context,
+        connectedHost: String,
+        isConnected: Boolean,
+        fileShareUrl: String,
+    ): Boolean {
+        val app = context.applicationContext
+        appContext = app
+        if (state.tracks.isNotEmpty()) return false
+        val prefs = app.getSharedPreferences(PREFS_SESSION, Context.MODE_PRIVATE)
+        val tracksRaw = prefs.getString("tracks", null) ?: return false
+        return try {
+            val arr = JSONArray(tracksRaw)
+            val savedItems = mutableListOf<SavedTrackItem>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "")
+                val title = o.optString("title", "")
+                if (id.isBlank() || title.isBlank()) continue
+                savedItems.add(
+                    SavedTrackItem(
+                        id = id,
+                        title = title,
+                        subtitle = o.optString("subtitle", ""),
+                        isRemote = o.optBoolean("isRemote", false),
+                        hostName = o.optString("hostName", ""),
+                        remoteRelPath = o.optString("remoteRelPath", ""),
+                        localUri = o.optString("localUri", ""),
+                        localFilePath = o.optString("localFilePath", ""),
+                        fileSize = o.optLong("fileSize", 0L),
+                    ),
+                )
+            }
+            if (savedItems.isEmpty()) return false
+            val (resolved, _) = LibraryStore.resolvePlayableTracks(
+                items = savedItems,
+                connectedHost = connectedHost,
+                isConnected = isConnected,
+                fileShareUrl = fileShareUrl,
+            )
+            if (resolved.isEmpty()) return false
+            val savedIdx = prefs.getInt("currentIndex", 0)
+            val savedTrackId = savedItems.getOrNull(savedIdx)?.id
+            val resolvedIdx = savedTrackId?.let { tid -> resolved.indexOfFirst { it.id == tid } }
+                ?.takeIf { it >= 0 }
+                ?: savedIdx.coerceIn(0, resolved.lastIndex)
+            val savedPos = prefs.getInt("positionMs", 0).coerceAtLeast(0)
+            val savedSpeed = prefs.getFloat("speed", 1.0f).coerceIn(0.5f, 2.5f)
+            val savedRepeatOne = prefs.getBoolean("repeatOne", false)
+            val savedShuffle = prefs.getBoolean("shuffle", false)
+            val plId = prefs.getString("playlistId", null)?.takeIf { it.isNotBlank() }
+            val plName = prefs.getString("playlistName", null)?.takeIf { it.isNotBlank() }
+
+            state = AudioPlayerState(
+                tracks = resolved,
+                currentIndex = resolvedIdx,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = savedPos,
+                speed = savedSpeed,
+                repeatOne = savedRepeatOne,
+                shuffle = savedShuffle,
+                activePlaylistId = plId,
+                activePlaylistName = plName,
+            )
+            notifyListeners()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun saveLastSession() {
+        val ctx = appContext ?: return
+        val curTracks = state.tracks
+        if (curTracks.isEmpty()) return
+        try {
+            val arr = JSONArray()
+            for (t in curTracks) {
+                val s = LibraryStore.fromAudioTrack(t)
+                arr.put(
+                    JSONObject()
+                        .put("id", s.id)
+                        .put("title", s.title)
+                        .put("subtitle", s.subtitle)
+                        .put("isRemote", s.isRemote)
+                        .put("hostName", s.hostName)
+                        .put("remoteRelPath", s.remoteRelPath)
+                        .put("localUri", s.localUri)
+                        .put("localFilePath", s.localFilePath)
+                        .put("fileSize", s.fileSize),
+                )
+            }
+            ctx.getSharedPreferences(PREFS_SESSION, Context.MODE_PRIVATE)
+                .edit()
+                .putString("playlistId", state.activePlaylistId ?: "")
+                .putString("playlistName", state.activePlaylistName ?: "")
+                .putString("tracks", arr.toString())
+                .putInt("currentIndex", state.currentIndex)
+                .putInt("positionMs", state.positionMs.coerceAtLeast(0))
+                .putFloat("speed", state.speed)
+                .putBoolean("repeatOne", state.repeatOne)
+                .putBoolean("shuffle", state.shuffle)
+                .apply()
+        } catch (_: Exception) {}
     }
 
     fun stop(context: Context) {
@@ -553,12 +999,17 @@ object AudioPlayerManager {
     }
 
     private fun loadAndPlayTrack(context: Context, track: AudioTrack, autoPlay: Boolean, useFallback: Boolean) {
+        val cfMs = getCrossfadeMs(context)
+        val outMs = if (cfMs > 0) cfMs.toLong() else FADE_OUT_MS
+        val inMs = if (cfMs > 0) cfMs.toLong() else FADE_IN_MS
+        earlyCrossfadeTriggered = false
         val outgoingMp = mediaPlayer
         if (outgoingMp != null && mediaPrepared && state.isPlaying) {
             cancelFadeIn()
+            releaseAudioFx()
             mediaPlayer = null
             mediaPrepared = false
-            fadeOutAndRelease(outgoingMp, currentVolume, FADE_OUT_MS)
+            fadeOutAndRelease(outgoingMp, currentVolume, outMs)
         } else {
             releasePlayer()
         }
@@ -571,6 +1022,8 @@ object AudioPlayerManager {
             isBuffering = true,
             positionMs = 0,
             durationMs = 0,
+            abStartMs = null,
+            abEndMs = null,
             error = null,
         )
         notifyListeners()
@@ -600,6 +1053,7 @@ object AudioPlayerManager {
             mp.setOnPreparedListener { preparedMp ->
                 if (mediaPlayer !== preparedMp) return@setOnPreparedListener
                 mediaPrepared = true
+                attachAudioFx(context, preparedMp)
                 val dur = try { preparedMp.duration.coerceAtLeast(0) } catch (_: Exception) { 0 }
                 val savedPos = readSavedPosition(track.id)
                 if (savedPos in 5_000 until (dur - 10_000).coerceAtLeast(5_001)) {
@@ -619,7 +1073,7 @@ object AudioPlayerManager {
                 }
                 updateMediaSessionMetadata(track, dur.toLong())
                 if (playWhenPrepared) {
-                    startPreparedPlayer(context, preparedMp, FADE_IN_MS)
+                    startPreparedPlayer(context, preparedMp, inMs)
                 } else {
                     syncMediaSessionPlayback()
                     notifyListeners()
@@ -629,9 +1083,14 @@ object AudioPlayerManager {
                 if (mediaPlayer !== completedMp) return@setOnCompletionListener
                 clearSavedPosition(track.id)
                 mainHandler.removeCallbacks(tickRunnable)
-                if (state.repeatOne) {
+                if (state.sleepAtEndOfTrack) {
+                    state = state.copy(sleepAtEndOfTrack = false, isPlaying = false, positionMs = state.durationMs)
+                    syncMediaSessionPlayback()
+                    syncBeamService(context, active = true, isPlaying = false)
+                    notifyListeners()
+                } else if (state.repeatOne) {
                     loadAndPlayTrack(context, track, autoPlay = true, useFallback = triedFallback)
-                } else if (state.tracks.size > 1 && (state.shuffle || state.currentIndex + 1 < state.tracks.size)) {
+                } else if (hasNextTrackInQueue()) {
                     val nextIdx = pickNextIndex()
                     state = state.copy(currentIndex = nextIdx, error = null)
                     loadAndPlayTrack(context, state.tracks[nextIdx], autoPlay = true, useFallback = false)
@@ -829,6 +1288,7 @@ object AudioPlayerManager {
     private fun releasePlayer() {
         cancelFadeIn()
         cancelFadeOut()
+        releaseAudioFx()
         mediaPrepared = false
         currentVolume = if (isDucked) 0.25f else 1.0f
         val mp = mediaPlayer
@@ -960,6 +1420,7 @@ object AudioPlayerManager {
             )
         }
         if (durMs <= 0) return
+        saveLastSession()
         val prefs = ctx.getSharedPreferences(PREFS_POS, Context.MODE_PRIVATE)
         if (posMs < 5_000 || posMs >= durMs - 5_000) {
             if (prefs.contains(track.id)) {
