@@ -490,6 +490,20 @@ pub fn load_runtime_config() -> Result<RuntimeConfig, String> {
     RuntimeConfig::from_json_str(&raw)
 }
 
+pub fn resolve_console_server_from_marker(marker_path: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(marker_path).ok()?;
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = PathBuf::from(trimmed).join("console-server.js");
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 pub fn find_console_server_js() -> Option<PathBuf> {
     if let Ok(root) = env::var("P2PBEAM_ROOT") {
         let candidate = PathBuf::from(root).join("console-server.js");
@@ -498,6 +512,12 @@ pub fn find_console_server_js() -> Option<PathBuf> {
         }
     }
     if let Ok(exe) = env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let marker = exe_dir.join("p2pbeam-root.txt");
+            if let Some(found) = resolve_console_server_from_marker(&marker) {
+                return Some(found);
+            }
+        }
         let mut dir: Option<&Path> = exe.parent();
         for _ in 0..5 {
             if let Some(d) = dir {
@@ -991,5 +1011,19 @@ mod tests {
         assert_eq!(pc.state, "connected");
         assert_eq!(pc.public_key_hex.as_deref().map(|s| s.len()), Some(64));
         assert_eq!(pc.logs.len(), 1);
+    }
+
+    #[test]
+    fn resolve_root_from_marker_finds_console_server() {
+        let temp_dir = env::temp_dir().join(format!("p2pbeam-marker-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let server_js = temp_dir.join("console-server.js");
+        fs::write(&server_js, "// stub").expect("write stub server");
+        let marker = temp_dir.join("p2pbeam-root.txt");
+        fs::write(&marker, format!("\u{feff}{}\r\n", temp_dir.display())).expect("write marker");
+        let found = resolve_console_server_from_marker(&marker);
+        assert_eq!(found, Some(server_js));
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

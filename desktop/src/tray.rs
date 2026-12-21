@@ -1,4 +1,4 @@
-use muda::{Menu, MenuId, MenuItem, PredefinedMenuItem};
+use muda::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 pub struct TrayHandles {
@@ -9,10 +9,12 @@ pub struct TrayHandles {
     pub id_restart_server: MenuId,
     pub id_copy_pair: MenuId,
     pub id_open_web: MenuId,
+    pub id_start_with_windows: MenuId,
     pub id_open_state: MenuId,
     pub id_hide_tray: MenuId,
     pub id_stop_exit: MenuId,
     toggle_item: MenuItem,
+    start_with_windows_item: CheckMenuItem,
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -209,7 +211,7 @@ fn make_icon(online: bool, syncing: bool) -> Result<Icon, String> {
 }
 
 impl TrayHandles {
-    pub fn init(online: bool) -> Result<Self, String> {
+    pub fn init(online: bool, start_with_windows: bool) -> Result<Self, String> {
         let menu = Menu::new();
         let open_item = MenuItem::new("Open p2pbeam Console", true, None);
         let sync_card_item = MenuItem::new("Show / Hide Sync Card", true, None);
@@ -225,6 +227,8 @@ impl TrayHandles {
         let restart_item = MenuItem::new("Restart Console Server", true, None);
         let copy_item = MenuItem::new("Copy Pairing Code", true, None);
         let web_item = MenuItem::new("Open Web Console in Browser", true, None);
+        let start_with_windows_item =
+            CheckMenuItem::new("Start with Windows", true, start_with_windows, None);
         let state_item = MenuItem::new("Open State Folder", true, None);
         let hide_tray_item = MenuItem::new("Hide Tray Only", true, None);
         let stop_exit_item = MenuItem::new("Stop Server && Exit", true, None);
@@ -235,6 +239,7 @@ impl TrayHandles {
         let id_restart_server = restart_item.id().clone();
         let id_copy_pair = copy_item.id().clone();
         let id_open_web = web_item.id().clone();
+        let id_start_with_windows = start_with_windows_item.id().clone();
         let id_open_state = state_item.id().clone();
         let id_hide_tray = hide_tray_item.id().clone();
         let id_stop_exit = stop_exit_item.id().clone();
@@ -247,6 +252,7 @@ impl TrayHandles {
         let _ = menu.append(&copy_item);
         let _ = menu.append(&web_item);
         let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&start_with_windows_item);
         let _ = menu.append(&state_item);
         let _ = menu.append(&hide_tray_item);
         let _ = menu.append(&stop_exit_item);
@@ -267,11 +273,17 @@ impl TrayHandles {
             id_restart_server,
             id_copy_pair,
             id_open_web,
+            id_start_with_windows,
             id_open_state,
             id_hide_tray,
             id_stop_exit,
             toggle_item,
+            start_with_windows_item,
         })
+    }
+
+    pub fn set_start_with_windows_checked(&self, checked: bool) {
+        self.start_with_windows_item.set_checked(checked);
     }
 
     pub fn set_state(&self, online: bool, syncing: bool, tooltip: &str) {

@@ -63,6 +63,111 @@ mod win32_show {
             }
         }
     }
+
+    pub struct SingleInstanceGuard(isize);
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const std::ffi::c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> isize;
+        fn GetLastError() -> u32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+
+    impl SingleInstanceGuard {
+        pub fn acquire(name: &str) -> Option<Self> {
+            let wide: Vec<u16> = OsStr::new(name)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
+                if handle == 0 {
+                    return None;
+                }
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    CloseHandle(handle);
+                    return None;
+                }
+                Some(Self(handle))
+            }
+        }
+    }
+
+    impl Drop for SingleInstanceGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if self.0 != 0 {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+}
+
+const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_REG_VALUE: &str = "p2pbeam";
+
+fn is_start_with_windows_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("reg.exe");
+        cmd.args(["query", RUN_REG_KEY, "/v", RUN_REG_VALUE])
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd.output().map(|o| o.status.success()).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn set_start_with_windows_enabled(enable: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("reg.exe");
+        if enable {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to determine current exe path: {e}"))?;
+            let data = format!("\"{}\" --tray", exe.display());
+            cmd.args([
+                "add",
+                RUN_REG_KEY,
+                "/v",
+                RUN_REG_VALUE,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &data,
+                "/f",
+            ]);
+        } else {
+            cmd.args(["delete", RUN_REG_KEY, "/v", RUN_REG_VALUE, "/f"]);
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to execute reg.exe: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enable;
+        Ok(())
+    }
+}
+
+fn parse_start_in_tray(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter().any(|a| a == "--tray" || a == "--minimized")
 }
 
 const MAIN_WINDOW_TITLE: &str = "p2pbeam Console";
@@ -249,7 +354,8 @@ impl DesktopApp {
             }
         });
 
-        let tray = TrayHandles::init(false).ok();
+        let startup_enabled = is_start_with_windows_enabled();
+        let tray = TrayHandles::init(false, startup_enabled).ok();
 
         // Dedicated background tray-event watcher so tray clicks & Quit always work
         // even when the egui window is hidden in the system tray.
@@ -260,12 +366,15 @@ impl DesktopApp {
             let id_restart_server = t.id_restart_server.clone();
             let id_copy_pair = t.id_copy_pair.clone();
             let id_open_web = t.id_open_web.clone();
+            let id_start_with_windows = t.id_start_with_windows.clone();
             let id_open_state = t.id_open_state.clone();
             let id_hide_tray = t.id_hide_tray.clone();
             let id_stop_exit = t.id_stop_exit.clone();
             let tray_ctx = cc.egui_ctx.clone();
             let tray_cmd_tx = cmd_tx.clone();
             let tray_state = Arc::clone(&state);
+            let startup_flag = Arc::new(std::sync::atomic::AtomicBool::new(startup_enabled));
+            let startup_flag_cb = Arc::clone(&startup_flag);
 
             thread::spawn(move || loop {
                 while let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
@@ -331,6 +440,30 @@ impl DesktopApp {
                         tray_ctx.request_repaint();
                     } else if ev.id == id_open_web {
                         let _ = tray_cmd_tx.send(WorkerCmd::OpenWebConsole);
+                    } else if ev.id == id_start_with_windows {
+                        let next = !startup_flag_cb.load(std::sync::atomic::Ordering::Relaxed);
+                        match set_start_with_windows_enabled(next) {
+                            Ok(()) => {
+                                startup_flag_cb.store(next, std::sync::atomic::Ordering::Relaxed);
+                                set_worker_toast(
+                                    &tray_state,
+                                    if next {
+                                        "Enabled Start with Windows (--tray)"
+                                    } else {
+                                        "Disabled Start with Windows"
+                                    },
+                                    false,
+                                );
+                            }
+                            Err(e) => {
+                                set_worker_toast(
+                                    &tray_state,
+                                    format!("Startup setting failed: {e}"),
+                                    true,
+                                );
+                            }
+                        }
+                        tray_ctx.request_repaint();
                     } else if ev.id == id_open_state {
                         open_state_folder();
                     } else if ev.id == id_hide_tray {
@@ -1181,6 +1314,7 @@ impl eframe::App for DesktopApp {
         if self.last_tray_state.as_ref() != Some(&next_tray_state) {
             if let Some(t) = &self.tray {
                 t.set_state(gate_running, is_syncing, &tray_tip);
+                t.set_start_with_windows_checked(is_start_with_windows_enabled());
             }
             self.last_tray_state = Some(next_tray_state);
         }
@@ -2922,12 +3056,28 @@ fn readiness_row(ui: &mut egui::Ui, title: &str, subtitle: &str, ready: bool) {
 }
 
 fn main() -> eframe::Result<()> {
+    let start_in_tray = parse_start_in_tray(std::env::args().skip(1));
+
+    #[cfg(windows)]
+    let _single_instance = match win32_show::SingleInstanceGuard::acquire(
+        r"Local\p2pbeam_desktop_singleton",
+    ) {
+        Some(guard) => guard,
+        None => {
+            if !start_in_tray {
+                win32_show::restore_main_window(MAIN_WINDOW_TITLE);
+            }
+            return Ok(());
+        }
+    };
+
     let icon_rgba = tray::build_tray_icon_rgba(true, false);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([1040.0, 680.0])
             .with_min_inner_size([860.0, 560.0])
             .with_title(MAIN_WINDOW_TITLE)
+            .with_visible(!start_in_tray)
             .with_icon(IconData {
                 rgba: icon_rgba,
                 width: 32,
