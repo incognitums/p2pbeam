@@ -718,6 +718,71 @@ fn capture_loop(
     }
 }
 
+fn is_usb_desc_line(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    low.contains("remote ndis")
+        || low.contains("usb ethernet")
+        || low.contains("usb ncm")
+        || low.contains("android")
+        || low.contains("rndis")
+        || low.contains("tether")
+}
+
+pub fn parse_windows_ipconfig_usb_ips(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current_is_usb = false;
+    let mut current_ips: Vec<String> = Vec::new();
+
+    let flush = |is_usb: bool, ips: &mut Vec<String>, dest: &mut Vec<String>| {
+        if is_usb {
+            for ip in ips.drain(..) {
+                if !dest.contains(&ip) {
+                    dest.push(ip);
+                }
+            }
+        } else {
+            ips.clear();
+        }
+    };
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_header = !raw_line.starts_with(char::is_whitespace) && raw_line.trim_end().ends_with(':');
+        if is_header {
+            flush(current_is_usb, &mut current_ips, &mut out);
+            current_is_usb = is_usb_desc_line(trimmed);
+            continue;
+        }
+        if (trimmed.to_ascii_lowercase().contains("description") || trimmed.contains("คำอธิบาย"))
+            && is_usb_desc_line(trimmed)
+        {
+            current_is_usb = true;
+        }
+        if trimmed.to_ascii_lowercase().contains("ipv4") {
+            if let Some((_, val)) = trimmed.split_once(':') {
+                let ip = val
+                    .split('(')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if ip.starts_with("192.168.")
+                    || ip.starts_with("10.")
+                    || ip.starts_with("172.")
+                    || ip.starts_with("100.")
+                {
+                    current_ips.push(ip);
+                }
+            }
+        }
+    }
+    flush(current_is_usb, &mut current_ips, &mut out);
+    out
+}
+
 pub fn detect_local_ipv4s(usb_hosts: &[String]) -> Vec<IpOption> {
     let mut out: Vec<IpOption> = Vec::new();
     fn push_unique(out: &mut Vec<IpOption>, ip: String, label: String, is_usb: bool) {
@@ -737,15 +802,18 @@ pub fn detect_local_ipv4s(usb_hosts: &[String]) -> Vec<IpOption> {
     #[cfg(windows)]
     {
         let mut cmd = std::process::Command::new("ipconfig");
+        cmd.arg("/all");
         cmd.creation_flags(CREATE_NO_WINDOW);
         if let Ok(output) = cmd.output() {
             let text = String::from_utf8_lossy(&output.stdout);
+            let win_usb_ips = parse_windows_ipconfig_usb_ips(&text);
             for line in text.lines() {
                 if line.contains("IPv4") {
                     if let Some((_, val)) = line.split_once(':') {
                         let ip = val
-                            .trim()
-                            .trim_end_matches("(Preferred)")
+                            .split('(')
+                            .next()
+                            .unwrap_or("")
                             .trim()
                             .to_string();
                         if ip.starts_with("192.168.")
@@ -753,7 +821,8 @@ pub fn detect_local_ipv4s(usb_hosts: &[String]) -> Vec<IpOption> {
                             || ip.starts_with("172.")
                             || ip.starts_with("100.")
                         {
-                            let is_usb = ip.starts_with("192.168.42.");
+                            let is_usb =
+                                ip.starts_with("192.168.42.") || win_usb_ips.contains(&ip);
                             let label = if is_usb {
                                 format!("USB Direct ({ip})")
                             } else if is_cgnat_ipv4(&ip) {
@@ -1056,5 +1125,22 @@ mod tests {
             ordered,
             vec!["192.168.42.129", "192.168.1.42", "172.20.10.2", "100.81.177.10"]
         );
+    }
+
+    #[test]
+    fn parse_windows_ipconfig_usb_ips_detects_remote_ndis() {
+        let sample = "\
+Windows IP Configuration\r\n\
+\r\n\
+Ethernet adapter Ethernet 3:\r\n\
+   Description . . . . . . . . . . . : Remote NDIS based Internet Sharing Device\r\n\
+   IPv4 Address. . . . . . . . . . . : 10.95.149.193(Preferred)\r\n\
+\r\n\
+Wireless LAN adapter Wi-Fi:\r\n\
+   Description . . . . . . . . . . . : Intel(R) Wi-Fi 6E AX211 160MHz\r\n\
+   IPv4 Address. . . . . . . . . . . : 192.168.1.50(Preferred)\r\n\
+";
+        let ips = parse_windows_ipconfig_usb_ips(sample);
+        assert_eq!(ips, vec!["10.95.149.193".to_string()]);
     }
 }

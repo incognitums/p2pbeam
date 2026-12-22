@@ -36,7 +36,12 @@ const { isAllowedHost, isAllowedOrigin } = require('./lib/http-ui');
 const { createServerConsole, serverConsoleOptionsFromArgs } = require('./console-server');
 const { parseDurationMs, startQuickShare } = require('./lib/share');
 const { createClientConsole, classifyClientAuthLog } = require('./console-client');
-const { isUsbTetheringIp, classifyLanHost, rankLanIp } = require('./lib/lan-direct');
+const {
+  isUsbTetheringIp,
+  parseWindowsIpconfigUsbAdapters,
+  classifyLanHost,
+  rankLanIp,
+} = require('./lib/lan-direct');
 
 const results = [];
 function check(name, ok, detail) {
@@ -1805,6 +1810,31 @@ async function main() {
   check('USB tethering ranks ahead of Wi-Fi',
     rankLanIp('192.168.42.129') < rankLanIp('192.168.1.50') &&
     rankLanIp('192.168.137.1', 'USB Ethernet') < rankLanIp('192.168.1.50', 'Wi-Fi'));
+  {
+    const sampleIpconfig = [
+      'Windows IP Configuration',
+      '',
+      'Ethernet adapter Ethernet 3:',
+      '   Description . . . . . . . . . . . : Remote NDIS based Internet Sharing Device',
+      '   IPv4 Address. . . . . . . . . . . : 10.95.149.193(Preferred)',
+      '   Subnet Mask . . . . . . . . . . . : 255.255.255.0',
+      '',
+      'Wireless LAN adapter Wi-Fi:',
+      '   Description . . . . . . . . . . . : Intel(R) Wi-Fi 6E AX211 160MHz',
+      '   IPv4 Address. . . . . . . . . . . : 192.168.1.50(Preferred)',
+      '',
+      'Ethernet adapter VirtualBox Host-Only Network:',
+      '   Description . . . . . . . . . . . : VirtualBox Host-Only Ethernet Adapter',
+      '   IPv4 Address. . . . . . . . . . . : 192.168.56.1(Preferred)',
+    ].join('\r\n');
+    const parsedUsb = parseWindowsIpconfigUsbAdapters(sampleIpconfig);
+    check('parseWindowsIpconfigUsbAdapters detects Remote NDIS Ethernet 3 without false positives',
+      parsedUsb.aliases.has('Ethernet 3') &&
+      parsedUsb.ips.has('10.95.149.193') &&
+      !parsedUsb.aliases.has('Wi-Fi') &&
+      !parsedUsb.ips.has('192.168.1.50') &&
+      !parsedUsb.ips.has('192.168.56.1'));
+  }
 
   // LAN Direct WebSocket Upgrade Proxy (/api/pc-audio/ws)
   {

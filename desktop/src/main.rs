@@ -1684,6 +1684,16 @@ impl eframe::App for DesktopApp {
                         } else {
                             pill_danger(ui, "Disconnected");
                         }
+                        if let Some(usb) = status.as_ref().and_then(|s| s.usb_direct.as_ref()) {
+                            if usb.available {
+                                let usb_pill = usb
+                                    .hosts
+                                    .first()
+                                    .map(|h| format!("USB Direct ({h})"))
+                                    .unwrap_or_else(|| "USB Direct".into());
+                                pill_live(ui, &usb_pill);
+                            }
+                        }
                     });
                 });
 
@@ -2537,6 +2547,13 @@ impl DesktopApp {
                                                 .unwrap_or_else(|| "LAN Direct".into());
                                             pill_info(ui, &lan_txt);
                                         }
+                                    } else if p.usb_direct {
+                                        let usb_txt = p
+                                            .lan_host
+                                            .as_deref()
+                                            .map(|h| format!("USB Direct ({h})"))
+                                            .unwrap_or_else(|| "USB Direct".into());
+                                        pill_live(ui, &usb_txt);
                                     } else if p.lan_available {
                                         pill_info(ui, "DIRECT");
                                     }

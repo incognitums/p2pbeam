@@ -631,7 +631,12 @@ object PcAudioReceiver {
         // Parse HTTP 101 response headers
         val statusLine = readAsciiLine(input)
         if (!statusLine.contains(" 101 ")) {
-            throw IOException("Server rejected WebSocket: $statusLine")
+            val friendlyMsg = when {
+                statusLine.contains(" 503 ") -> "PC Audio Stream is not started on PC. Open PC Audio tab on desktop and click Start."
+                statusLine.contains(" 403 ") -> "Access denied by PC (403). Please reconnect to your PC."
+                else -> "Server rejected WebSocket: $statusLine"
+            }
+            throw IOException(friendlyMsg)
         }
         var acceptHeader = ""
         while (true) {

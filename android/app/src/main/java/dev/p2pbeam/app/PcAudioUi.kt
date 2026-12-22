@@ -149,6 +149,7 @@ object PcAudioUi {
         initialUrl: String? = null,
         autoStart: Boolean = false,
         onAutoConnectP2p: ((hostName: String, channelName: String) -> Boolean)? = null,
+        onOpenUsbTethering: (() -> Unit)? = null,
         onScanQr: () -> Unit,
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
@@ -260,6 +261,30 @@ object PcAudioUi {
         modeRow.addView(p2pTabBtn)
         modeRow.addView(lanTabBtn)
         root.addView(modeRow)
+
+        if (onOpenUsbTethering != null) {
+            val usbBtn = TextView(activity).apply {
+                text = "🔌 USB Tethering"
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#38BDF8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#0C2538"))
+                    setStroke(dp(activity, 1), Color.parseColor("#0EA5E9"))
+                    cornerRadius = dp(activity, 8).toFloat()
+                }
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(activity, 10) }
+                setOnClickListener { onOpenUsbTethering() }
+            }
+            root.addView(usbBtn)
+        }
 
         // P2P Tunnel info card
         val p2pCard = LinearLayout(activity).apply {

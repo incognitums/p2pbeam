@@ -34,8 +34,8 @@ android {
         applicationId = "dev.p2pbeam.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 83
-        versionName = "0.6.26-slim"
+        versionCode = 84
+        versionName = "0.6.27-slim"
         resourceConfigurations += listOf("en", "th")
 
         ndk {

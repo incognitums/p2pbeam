@@ -3511,6 +3511,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 },
             ),
             SheetAction(
+                icon = "🔌",
+                title = "USB Tethering (Fast USB)",
+                subtitle = "Open system USB Tethering switch for high-speed USB Direct transfer",
+                onClick = {
+                    openUsbTetheringSettings()
+                },
+            ),
+            SheetAction(
                 icon = "🔐",
                 title = "Share Security",
                 subtitle = "Lock: ${if (securityPrefs.requireAuthToShare) "ON" else "OFF"} · Auto-Stop: ${ShareSecurityPrefs.autoStopLabel(securityPrefs.autoStopMinutes)} · Fresh QR: ${if (securityPrefs.freshCodeEverySession) "ON" else "OFF"} · App Lock: ${if (securityPrefs.lockAppOnOpen) "ON" else "OFF"}",
@@ -7013,6 +7021,26 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             .show()
     }
 
+    private fun openUsbTetheringSettings() {
+        val candidates = listOf(
+            Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings"),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        Toast.makeText(
+            this,
+            "Open Settings > Hotspot & Tethering > USB Tethering",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
     private fun openPcAudioSheet(initialUrl: String? = null, autoStart: Boolean = false) {
         PcAudioUi.showPcAudioSheet(
             activity = this,
@@ -7038,6 +7066,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     true
                 }
             },
+            onOpenUsbTethering = { openUsbTetheringSettings() },
         ) {
             ensureCameraAndScan()
         }

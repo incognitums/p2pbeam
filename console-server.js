@@ -574,6 +574,10 @@ async function createServerConsole(options = {}) {
     const ps = peerShares.get(norm);
     if (!ps) return null;
     const active = peerSessions.get(norm);
+    const advertisedLanHosts = (ps.lanDirect && Array.isArray(ps.lanDirect.hosts)) ? ps.lanDirect.hosts : [];
+    const advertisedUsbHost = advertisedLanHosts.find((h) => isUsbTetheringIp(h)) || null;
+    const activeLanHost = active ? (active.lanHost || null) : null;
+    const isUsb = Boolean((activeLanHost && isUsbTetheringIp(activeLanHost)) || (!active && advertisedUsbHost));
     return {
       key: norm,
       available: true,
@@ -586,10 +590,10 @@ async function createServerConsole(options = {}) {
       webUrl: active ? `/peer-view/${active.viewTicket}/` : null,
       directUrl: active ? `http://127.0.0.1:${active.localPort}/` : null,
       davUrl: active ? `http://127.0.0.1:${active.localPort}/dav/` : null,
-      lanAvailable: Boolean(ps.lanDirect && Array.isArray(ps.lanDirect.hosts) && ps.lanDirect.hosts.length > 0),
+      lanAvailable: advertisedLanHosts.length > 0,
       transport: active ? (active.transport || 'p2p') : null,
-      lanHost: active ? (active.lanHost || null) : null,
-      usbDirect: Boolean(active && active.lanHost && isUsbTetheringIp(active.lanHost)),
+      lanHost: activeLanHost || advertisedUsbHost,
+      usbDirect: isUsb,
       mounted: Boolean(active && active.mount),
       mountTarget: active && active.mount ? active.mount.target : null,
       mountMethod: active && active.mount ? active.mount.method : null,
