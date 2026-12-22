@@ -620,6 +620,122 @@ async function main() {
     // 3. Revoked / closed server refuses connections
     const afterRevoke = await req(closedPort, '/api/list').then(() => false).catch(() => true);
     check('closed/revoked file share rejects new requests', afterRevoke);
+
+    // 4. PC Audio P2P proxy: /api/pc-audio/status + /api/pc-audio/ws upgrade
+    const audioStateDir = path.join(tmp, 'pc-audio-state');
+    fs.mkdirSync(audioStateDir, { recursive: true });
+    const net = require('node:net');
+    const mockAudioToken = 'secret-audio-tok-123';
+    let seenUpgradeLine = '';
+    let seenHostHeader = '';
+    const mockAudioSrv = net.createServer((sock) => {
+      sock.once('data', (chunk) => {
+        const text = chunk.toString('utf8');
+        const lines = text.split('\r\n');
+        seenUpgradeLine = lines[0] || '';
+        seenHostHeader = lines.find((l) => l.toLowerCase().startsWith('host:')) || '';
+        sock.write(
+          'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n'
+        );
+        sock.write(Buffer.from('PCM_OK'));
+      });
+    });
+    await new Promise((r) => mockAudioSrv.listen(0, '127.0.0.1', r));
+    const mockAudioPort = mockAudioSrv.address().port;
+
+    const audioProxySrv = await createFileShareServer({
+      port: 0,
+      shareDir: nasDir,
+      accessMode: 'readonly',
+      stateDir: audioStateDir
+    });
+    try {
+      // Missing runtime file -> available: false
+      const stMissing = await req(audioProxySrv.port, '/api/pc-audio/status');
+      const stMissingJson = JSON.parse(stMissing.buf.toString('utf8'));
+      check('/api/pc-audio/status returns available:false when runtime file is missing',
+        stMissing.status === 200 && stMissingJson.ok === true && stMissingJson.available === false);
+
+      // Missing runtime file -> 503 on /api/pc-audio/ws
+      const ws503 = await new Promise((resolve) => {
+        const s = net.connect(audioProxySrv.port, '127.0.0.1', () => {
+          s.write(
+            'GET /api/pc-audio/ws HTTP/1.1\r\n' +
+            `Host: 127.0.0.1:${audioProxySrv.port}\r\n` +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+            'Sec-WebSocket-Version: 13\r\n\r\n'
+          );
+        });
+        let data = '';
+        s.on('data', (d) => { data += d.toString('utf8'); });
+        s.on('end', () => resolve(data));
+        s.on('close', () => resolve(data));
+      });
+      check('/api/pc-audio/ws returns 503 when runtime file is missing', ws503.startsWith('HTTP/1.1 503'));
+
+      // Write runtime file -> available: true and token NOT leaked
+      fs.writeFileSync(
+        path.join(audioStateDir, 'pc-audio.runtime.json'),
+        JSON.stringify({
+          port: mockAudioPort,
+          token: mockAudioToken,
+          sampleRate: 48000,
+          channels: 2,
+          deviceName: 'Mock Speakers'
+        }),
+        'utf8'
+      );
+      const stOk = await req(audioProxySrv.port, '/api/pc-audio/status');
+      const stOkRaw = stOk.buf.toString('utf8');
+      const stOkJson = JSON.parse(stOkRaw);
+      check('/api/pc-audio/status returns metadata without leaking token',
+        stOk.status === 200 &&
+        stOkJson.ok === true &&
+        stOkJson.available === true &&
+        stOkJson.sampleRate === 48000 &&
+        stOkJson.channels === 2 &&
+        stOkJson.deviceName === 'Mock Speakers' &&
+        !stOkRaw.includes(mockAudioToken) &&
+        !('token' in stOkJson));
+
+      // WebSocket upgrade proxy injects ?t=<token> and pipes bytes
+      const wsRes = await new Promise((resolve, reject) => {
+        const s = net.connect(audioProxySrv.port, '127.0.0.1', () => {
+          s.write(
+            'GET /api/pc-audio/ws HTTP/1.1\r\n' +
+            `Host: 127.0.0.1:${audioProxySrv.port}\r\n` +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+            'Sec-WebSocket-Version: 13\r\n\r\n'
+          );
+        });
+        let data = '';
+        const timer = setTimeout(() => { s.destroy(); resolve(data); }, 1500);
+        s.on('data', (d) => {
+          data += d.toString('utf8');
+          if (data.includes('PCM_OK')) {
+            clearTimeout(timer);
+            s.destroy();
+            resolve(data);
+          }
+        });
+        s.on('error', (e) => { clearTimeout(timer); reject(e); });
+      });
+      check('/api/pc-audio/ws proxies upgrade with injected token and streams PCM',
+        wsRes.includes('HTTP/1.1 101 Switching Protocols') &&
+        wsRes.includes('PCM_OK') &&
+        seenUpgradeLine === `GET /ws?t=${mockAudioToken} HTTP/1.1` &&
+        seenHostHeader === `Host: 127.0.0.1:${mockAudioPort}`);
+    } finally {
+      await audioProxySrv.close();
+      await new Promise((r) => mockAudioSrv.close(r));
+    }
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   }

@@ -3074,6 +3074,8 @@ impl DesktopApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if audio_st.running {
                                 pill_live(ui, "Streaming");
+                                ui.add_space(6.0);
+                                pill_live(ui, "P2P Ready (via p2pbeam tunnel)");
                             } else {
                                 pill_idle(ui, "Stopped");
                             }
@@ -3185,7 +3187,7 @@ impl DesktopApp {
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(
-                            "Connect phone via Wi-Fi or USB Tethering, scan QR with any browser (no app required). Allow TCP port 18896 in Windows Firewall if blocked.",
+                            "P2P Ready: Android app can listen directly via p2pbeam tunnel (4G/5G/Wi-Fi/USB, no QR needed). For Direct LAN or browser playback, scan the QR on the right.",
                         )
                         .size(11.0)
                         .color(TEXT_MUTED),

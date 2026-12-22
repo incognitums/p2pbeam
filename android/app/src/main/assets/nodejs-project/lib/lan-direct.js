@@ -8,6 +8,7 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const os = require('node:os');
 const tls = require('node:tls');
 
@@ -601,6 +602,70 @@ async function createLanDirectServer({
   server.requestTimeout = 0;
   server.timeout = 0;
   server.keepAliveTimeout = 60000;
+  server.on('upgrade', (req, socket, head) => {
+    let reqPath = '/';
+    try {
+      reqPath = new URL(req.url || '/', 'https://127.0.0.1').pathname;
+    } catch {
+      reqPath = '/';
+    }
+    if (reqPath !== '/api/pc-audio/ws') {
+      try { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); } catch {}
+      try { socket.destroy(); } catch {}
+      return;
+    }
+    if (!isAllowedLanRemoteAddress(req.socket && req.socket.remoteAddress)) {
+      try { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); } catch {}
+      try { socket.destroy(); } catch {}
+      return;
+    }
+    const gotTok = req.headers[TOKEN_HEADER];
+    if (!timingSafeHexMatch(gotTok, token)) {
+      try { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); } catch {}
+      try { socket.destroy(); } catch {}
+      return;
+    }
+
+    const upstream = net.connect(portNum, '127.0.0.1');
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      try { upstream.destroy(); } catch {}
+      try { socket.destroy(); } catch {}
+    };
+    upstream.on('error', () => {
+      if (!closed && !socket.destroyed && socket.writable) {
+        try { socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'); } catch {}
+      }
+      cleanup();
+    });
+    socket.on('error', cleanup);
+    socket.on('close', cleanup);
+    upstream.on('close', cleanup);
+    upstream.on('connect', () => {
+      const wsKey = req.headers['sec-websocket-key'] || '';
+      const wsVersion = req.headers['sec-websocket-version'] || '13';
+      const lines = [
+        `GET ${req.url || '/api/pc-audio/ws'} HTTP/1.1`,
+        `Host: 127.0.0.1:${portNum}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${wsKey}`,
+        `Sec-WebSocket-Version: ${wsVersion}`,
+      ];
+      if (req.headers['sec-websocket-protocol']) {
+        lines.push(`Sec-WebSocket-Protocol: ${req.headers['sec-websocket-protocol']}`);
+      }
+      if (req.headers['sec-websocket-extensions']) {
+        lines.push(`Sec-WebSocket-Extensions: ${req.headers['sec-websocket-extensions']}`);
+      }
+      upstream.write(lines.join('\r\n') + '\r\n\r\n');
+      if (head && head.length) upstream.write(head);
+      socket.pipe(upstream);
+      upstream.pipe(socket);
+    });
+  });
   server.on('connection', (sock) => {
     sockets.add(sock);
     sock.on('close', () => sockets.delete(sock));
@@ -772,6 +837,9 @@ async function createLanDirectLocalBridge({
 
   server.requestTimeout = 0;
   server.timeout = 0;
+  server.on('upgrade', (req, socket, head) => {
+    proxyClientWsUpgrade(req, socket, head, { host, port: Number(port), token, certSha256 });
+  });
   server.on('connection', (sock) => {
     sockets.add(sock);
     sock.on('close', () => sockets.delete(sock));
@@ -807,6 +875,76 @@ async function createLanDirectLocalBridge({
     activeConnections: 0,
     close,
   };
+}
+
+function proxyClientWsUpgrade(req, socket, head, { host, port, token, certSha256 }) {
+  let reqPath = '/';
+  try {
+    reqPath = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+  } catch {
+    reqPath = '/';
+  }
+  if (reqPath !== '/api/pc-audio/ws') {
+    try { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); } catch {}
+    try { socket.destroy(); } catch {}
+    return;
+  }
+
+  const expectedSha = String(certSha256 || '').trim().toLowerCase();
+  const upstream = tls.connect({
+    host,
+    port: Number(port),
+    rejectUnauthorized: false,
+    ALPNProtocols: ['http/1.1'],
+  });
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    try { upstream.destroy(); } catch {}
+    try { socket.destroy(); } catch {}
+  };
+  upstream.on('error', () => {
+    if (!closed && !socket.destroyed && socket.writable) {
+      try { socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'); } catch {}
+    }
+    cleanup();
+  });
+  socket.on('error', cleanup);
+  socket.on('close', cleanup);
+  upstream.on('close', cleanup);
+
+  upstream.once('secureConnect', () => {
+    const pinErr = verifyPinnedCert(expectedSha, upstream.getPeerCertificate(false));
+    if (pinErr) {
+      if (!closed && !socket.destroyed && socket.writable) {
+        try { socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'); } catch {}
+      }
+      cleanup();
+      return;
+    }
+    const wsKey = req.headers['sec-websocket-key'] || '';
+    const wsVersion = req.headers['sec-websocket-version'] || '13';
+    const lines = [
+      `GET ${req.url || '/api/pc-audio/ws'} HTTP/1.1`,
+      `Host: ${host}:${port}`,
+      `${TOKEN_HEADER}: ${token}`,
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      `Sec-WebSocket-Key: ${wsKey}`,
+      `Sec-WebSocket-Version: ${wsVersion}`,
+    ];
+    if (req.headers['sec-websocket-protocol']) {
+      lines.push(`Sec-WebSocket-Protocol: ${req.headers['sec-websocket-protocol']}`);
+    }
+    if (req.headers['sec-websocket-extensions']) {
+      lines.push(`Sec-WebSocket-Extensions: ${req.headers['sec-websocket-extensions']}`);
+    }
+    upstream.write(lines.join('\r\n') + '\r\n\r\n');
+    if (head && head.length) upstream.write(head);
+    socket.pipe(upstream);
+    upstream.pipe(socket);
+  });
 }
 
 async function createSmartLoopbackRouter({
@@ -1007,6 +1145,62 @@ async function createSmartLoopbackRouter({
 
   server.requestTimeout = 0;
   server.timeout = 0;
+  server.on('upgrade', (req, socket, head) => {
+    const activeLan = lanConfig;
+    if (activeLan) {
+      proxyClientWsUpgrade(req, socket, head, activeLan);
+      return;
+    }
+    let reqPath = '/';
+    try {
+      reqPath = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    } catch {
+      reqPath = '/';
+    }
+    if (reqPath !== '/api/pc-audio/ws') {
+      try { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); } catch {}
+      try { socket.destroy(); } catch {}
+      return;
+    }
+    const forwardTcp = (port) => {
+      const upstream = net.connect(port, '127.0.0.1');
+      let closedFlag = false;
+      const cleanup = () => {
+        if (closedFlag) return;
+        closedFlag = true;
+        try { upstream.destroy(); } catch {}
+        try { socket.destroy(); } catch {}
+      };
+      upstream.on('error', cleanup);
+      socket.on('error', cleanup);
+      socket.on('close', cleanup);
+      upstream.on('close', cleanup);
+      upstream.on('connect', () => {
+        const wsKey = req.headers['sec-websocket-key'] || '';
+        const wsVersion = req.headers['sec-websocket-version'] || '13';
+        const lines = [
+          `GET ${req.url || '/api/pc-audio/ws'} HTTP/1.1`,
+          `Host: 127.0.0.1:${port}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${wsKey}`,
+          `Sec-WebSocket-Version: ${wsVersion}`,
+        ];
+        upstream.write(lines.join('\r\n') + '\r\n\r\n');
+        if (head && head.length) upstream.write(head);
+        socket.pipe(upstream);
+        upstream.pipe(socket);
+      });
+    };
+    if (p2pPortNum) {
+      forwardTcp(p2pPortNum);
+    } else {
+      resolveP2pPort().then(forwardTcp).catch(() => {
+        try { socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'); } catch {}
+        try { socket.destroy(); } catch {}
+      });
+    }
+  });
   server.on('connection', (sock) => {
     sockets.add(sock);
     sock.on('close', () => sockets.delete(sock));

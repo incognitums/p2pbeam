@@ -1806,6 +1806,118 @@ async function main() {
     rankLanIp('192.168.42.129') < rankLanIp('192.168.1.50') &&
     rankLanIp('192.168.137.1', 'USB Ethernet') < rankLanIp('192.168.1.50', 'Wi-Fi'));
 
+  // LAN Direct WebSocket Upgrade Proxy (/api/pc-audio/ws)
+  {
+    const net = require('node:net');
+    const tls = require('node:tls');
+    const lanDirectMod = require('./lib/lan-direct');
+    const wsUpstream = net.createServer((sock) => {
+      sock.once('data', (chunk) => {
+        const text = chunk.toString('utf8');
+        if (text.startsWith('GET /api/pc-audio/ws HTTP/1.1')) {
+          sock.write(
+            'HTTP/1.1 101 Switching Protocols\r\n' +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            'Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n'
+          );
+          sock.write('LAN_WS_OK');
+          sock.on('data', (echo) => sock.write(echo));
+        } else {
+          sock.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+        }
+      });
+    });
+    await new Promise((r) => wsUpstream.listen(0, '127.0.0.1', r));
+    const wsUpstreamPort = wsUpstream.address().port;
+
+    const lanSrv = await lanDirectMod.createLanDirectServer({
+      targetPort: wsUpstreamPort,
+      bindHost: '127.0.0.1',
+      allowLoopback: true
+    });
+    const lanBridge = await lanDirectMod.createLanDirectLocalBridge({
+      host: '127.0.0.1',
+      port: lanSrv.port,
+      token: lanSrv.token,
+      certSha256: lanSrv.certSha256,
+      localPort: 0
+    });
+    try {
+      const okRes = await new Promise((resolve, reject) => {
+        const s = net.connect(lanBridge.localPort, '127.0.0.1', () => {
+          s.write(
+            'GET /api/pc-audio/ws HTTP/1.1\r\n' +
+            `Host: 127.0.0.1:${lanBridge.localPort}\r\n` +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+            'Sec-WebSocket-Version: 13\r\n\r\n'
+          );
+        });
+        let data = '';
+        let sentPing = false;
+        const timer = setTimeout(() => { s.destroy(); resolve(data); }, 2000);
+        s.on('data', (d) => {
+          data += d.toString('utf8');
+          if (!sentPing && data.includes('LAN_WS_OK')) {
+            sentPing = true;
+            s.write('ECHO_BACK');
+          }
+          if (data.includes('ECHO_BACK')) {
+            clearTimeout(timer);
+            s.destroy();
+            resolve(data);
+          }
+        });
+        s.on('error', (e) => { clearTimeout(timer); reject(e); });
+      });
+      check('LAN Direct bridge->TLS server proxies /api/pc-audio/ws HTTP 101 bidirectionally',
+        okRes.includes('HTTP/1.1 101 Switching Protocols') &&
+        okRes.includes('LAN_WS_OK') &&
+        okRes.includes('ECHO_BACK'));
+
+      const badPathRes = await new Promise((resolve) => {
+        const s = net.connect(lanBridge.localPort, '127.0.0.1', () => {
+          s.write(
+            'GET /other-ws HTTP/1.1\r\n' +
+            `Host: 127.0.0.1:${lanBridge.localPort}\r\n` +
+            'Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+          );
+        });
+        let data = '';
+        s.on('data', (d) => { data += d.toString('utf8'); });
+        s.on('end', () => resolve(data));
+        s.on('close', () => resolve(data));
+      });
+      check('LAN Direct bridge rejects non-/api/pc-audio/ws upgrade with 404',
+        badPathRes.startsWith('HTTP/1.1 404'));
+
+      const badTokRes = await new Promise((resolve) => {
+        const s = tls.connect({ host: '127.0.0.1', port: lanSrv.port, rejectUnauthorized: false }, () => {
+          s.write(
+            'GET /api/pc-audio/ws HTTP/1.1\r\n' +
+            `Host: 127.0.0.1:${lanSrv.port}\r\n` +
+            'x-p2pbeam-lan-token: deadbeef\r\n' +
+            'Upgrade: websocket\r\nConnection: Upgrade\r\n' +
+            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+            'Sec-WebSocket-Version: 13\r\n\r\n'
+          );
+        });
+        let data = '';
+        s.on('data', (d) => { data += d.toString('utf8'); });
+        s.on('end', () => resolve(data));
+        s.on('close', () => resolve(data));
+      });
+      check('LAN Direct TLS server rejects invalid token on /api/pc-audio/ws with 403',
+        badTokRes.startsWith('HTTP/1.1 403'));
+    } finally {
+      await lanBridge.close();
+      await lanSrv.close();
+      await new Promise((r) => wsUpstream.close(r));
+    }
+  }
+
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
   if (failed.length) {

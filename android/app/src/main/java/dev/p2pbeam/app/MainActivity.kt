@@ -178,12 +178,21 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private var authToken: String? = null
     private var devicePublicKeyHex: String = ""
     private var connectedPairInput: String = ""
+    private var pendingPcAudioChannel: Pair<String, String>? = null
     private var currentAuthError: JSONObject? = null
     private lateinit var shareStatusPill: TextView
     private lateinit var btnConnectBgWarning: Button
     private lateinit var btnShareBgWarning: Button
     private lateinit var btnShareGrantAccess: Button
     private lateinit var miniPlayerHolder: MiniPlayerHolder
+    private lateinit var pcAudioMiniBarHolder: PcAudioMiniBarHolder
+    private val pcAudioListener = object : PcAudioListener {
+        override fun onPcAudioStateChanged(state: PcAudioState) {
+            if (::pcAudioMiniBarHolder.isInitialized) {
+                PcAudioUi.bindMiniBar(pcAudioMiniBarHolder, state)
+            }
+        }
+    }
     private val audioPlayerListener = object : AudioPlayerListener {
         override fun onAudioStateChanged(state: AudioPlayerState) {
             if (::miniPlayerHolder.isInitialized) {
@@ -334,7 +343,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         if (res.resultCode == RESULT_OK) {
             val qr = res.data?.getStringExtra(ScanQrActivity.EXTRA_QR_TEXT).orEmpty()
             if (qr.isNotBlank()) {
-                previewPairing(qr)
+                if (PcAudioReceiver.parseStreamUrl(qr) != null) {
+                    openPcAudioSheet(initialUrl = qr, autoStart = true)
+                } else {
+                    previewPairing(qr)
+                }
             }
         }
     }
@@ -1242,6 +1255,22 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = d(7) }
         }
+        val btnSessionPcAudio = FileViewUi.pillButton(
+            context = this,
+            text = "🔊",
+            bgHex = "#1E293B",
+            textSizeSp = 15f,
+            padHDp = 9,
+            padVDp = 7,
+            radiusDp = 11,
+            minWidthDp = 40,
+            minHeightDp = 40,
+        ) { openPcAudioSheet() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = d(7) }
+        }
         val btnSessionSettings = FileViewUi.pillButton(
             context = this,
             text = "⚙",
@@ -1261,6 +1290,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         headerTopRow.addView(btnQueue)
         headerTopRow.addView(btnRefresh)
         headerTopRow.addView(btnToggleSearch)
+        headerTopRow.addView(btnSessionPcAudio)
         headerTopRow.addView(btnSessionSettings)
 
         // Optional collapsible Quick Bar (toggled from Overflow sheet or preference)
@@ -1922,9 +1952,15 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         homeStageFrame.addView(sharePage)
         homeStageFrame.addView(sessionPage)
 
+        pcAudioMiniBarHolder = PcAudioUi.createMiniBar(
+            context = this,
+            onOpen = { openPcAudioSheet() },
+            onStop = { PcAudioReceiver.stop(this) },
+        )
         miniPlayerHolder = AudioPlayerUi.createMiniPlayer(this) { openFullAudioPlayer() }
         rootContainer.addView(homeHeader)
         rootContainer.addView(homeStageFrame)
+        rootContainer.addView(pcAudioMiniBarHolder.root)
         rootContainer.addView(miniPlayerHolder.root)
         rootContainer.addView(bottomNavBar)
 
@@ -2082,8 +2118,12 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         }
         TransferManager.addListener(this)
         AudioPlayerManager.addListener(audioPlayerListener)
+        PcAudioReceiver.addListener(pcAudioListener)
         if (::miniPlayerHolder.isInitialized) {
             AudioPlayerUi.bindMiniPlayer(miniPlayerHolder, AudioPlayerManager.getState())
+        }
+        if (::pcAudioMiniBarHolder.isInitialized) {
+            PcAudioUi.bindMiniBar(pcAudioMiniBarHolder, PcAudioReceiver.getState())
         }
         val jobs = TransferManager.getJobsSnapshot()
         val active = TransferManager.getActiveJob()
@@ -2171,10 +2211,12 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         }
         TransferManager.removeListener(this)
         AudioPlayerManager.removeListener(audioPlayerListener)
+        PcAudioReceiver.removeListener(pcAudioListener)
         super.onStop()
     }
 
     override fun onDestroy() {
+        PcAudioReceiver.removeListener(pcAudioListener)
         if (::homeLivePill.isInitialized) setPulseAnim(homeLivePill, false)
         if (::shareStatusPill.isInitialized) setPulseAnim(shareStatusPill, false)
         if (::btnSessionShare.isInitialized) setPulseAnim(btnSessionShare, false)
@@ -3451,7 +3493,23 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         } catch (_: Exception) {
             "0.6.0-slim"
         }
+        val pcAudioState = PcAudioReceiver.getState()
+        val pcAudioSub = when (pcAudioState.connectionState) {
+            PcAudioConnectionState.LIVE -> "Live · ${pcAudioState.host.ifBlank { "PC" }} · ${pcAudioState.sampleRate / 1000} kHz · ${pcAudioState.kbps} kbps"
+            PcAudioConnectionState.CONNECTING -> "Connecting to ${pcAudioState.host.ifBlank { "PC" }}..."
+            PcAudioConnectionState.RECONNECTING -> "Reconnecting to ${pcAudioState.host.ifBlank { "PC" }}..."
+            else -> "Listen live audio from p2pbeam-desktop.exe (Wi-Fi / USB)"
+        }
         val actions = mutableListOf(
+            SheetAction(
+                icon = "🔊",
+                title = "PC Audio Stream",
+                subtitle = pcAudioSub,
+                isSelected = pcAudioState.isActive,
+                onClick = {
+                    openPcAudioSheet()
+                },
+            ),
             SheetAction(
                 icon = "🔐",
                 title = "Share Security",
@@ -4086,6 +4144,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         bottomNavBar.visibility = View.GONE
         connectPage.visibility = View.GONE
         sharePage.visibility = View.GONE
+        val pendingAudio = pendingPcAudioChannel
+        if (pendingAudio != null) {
+            pendingPcAudioChannel = null
+            val (targetHost, chName) = pendingAudio
+            if (targetHost.isBlank() || targetHost.equals(host, ignoreCase = true)) {
+                PcAudioReceiver.startP2pTunnel(applicationContext, fileShareUrl, host, channelName = chName)
+            }
+        }
         sessionPage.visibility = View.VISIBLE
         updateSessionShareButton()
         startSessionWatcher()
@@ -6947,7 +7013,41 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             .show()
     }
 
+    private fun openPcAudioSheet(initialUrl: String? = null, autoStart: Boolean = false) {
+        PcAudioUi.showPcAudioSheet(
+            activity = this,
+            connectedHost = connectedHost,
+            isConnected = isConnectedSession,
+            fileShareUrl = fileShareUrl,
+            initialUrl = initialUrl,
+            autoStart = autoStart,
+            onAutoConnectP2p = { hostName, channelName ->
+                val peers = loadSavedPeers()
+                val peer = peers.firstOrNull { it.hostName.equals(hostName, ignoreCase = true) }
+                    ?: if (peers.size == 1) peers.first() else null
+                if (peer == null) {
+                    false
+                } else {
+                    pendingPcAudioChannel = peer.hostName to channelName
+                    Toast.makeText(
+                        this,
+                        "Connecting to ${peer.hostName} for '$channelName'...",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    connectTunnel(peer.pairInput, peer.hostName, peer.targetsSummary)
+                    true
+                }
+            },
+        ) {
+            ensureCameraAndScan()
+        }
+    }
+
     private fun previewPairing(raw: String) {
+        if (PcAudioReceiver.parseStreamUrl(raw) != null) {
+            openPcAudioSheet(initialUrl = raw, autoStart = true)
+            return
+        }
         statusText.text = "Reading pairing details..."
         thread {
             try {

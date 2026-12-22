@@ -534,6 +534,7 @@ class BeamService : Service() {
             activeShareTransfers = 0
             wantTransferLocks = false
             AudioPlayerManager.stop(applicationContext)
+            PcAudioReceiver.stop(applicationContext)
             cancelSeparateMediaNotification(applicationContext)
             stopLocalShareAsync(applicationContext)
             TransferManager.cancelAll(applicationContext)
@@ -543,9 +544,20 @@ class BeamService : Service() {
 
         when (intent?.action) {
             ACTION_AUDIO_PREV -> AudioPlayerManager.previous(applicationContext)
-            ACTION_AUDIO_TOGGLE -> AudioPlayerManager.togglePlayPause(applicationContext)
+            ACTION_AUDIO_TOGGLE -> {
+                if (PcAudioReceiver.getState().isActive) {
+                    PcAudioReceiver.stop(applicationContext)
+                } else {
+                    AudioPlayerManager.togglePlayPause(applicationContext)
+                }
+            }
             ACTION_AUDIO_NEXT -> AudioPlayerManager.next(applicationContext)
-            ACTION_AUDIO_STOP -> AudioPlayerManager.stop(applicationContext)
+            ACTION_AUDIO_STOP -> {
+                AudioPlayerManager.stop(applicationContext)
+                if (PcAudioReceiver.getState().isActive) {
+                    PcAudioReceiver.stop(applicationContext)
+                }
+            }
         }
 
         if (intent?.action == ACTION_STOP_SHARE) {

@@ -1334,11 +1334,22 @@ object AudioPlayerManager {
         val session = MediaSession(context, "p2pbeam:audio")
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() { resume(context) }
-            override fun onPause() { pause(context) }
+            override fun onPause() {
+                if (PcAudioReceiver.getState().isActive) {
+                    PcAudioReceiver.stop(context)
+                } else {
+                    pause(context)
+                }
+            }
             override fun onSkipToNext() { next(context) }
             override fun onSkipToPrevious() { previous(context) }
             override fun onSeekTo(pos: Long) { seekTo(pos.toInt()) }
-            override fun onStop() { stop(context) }
+            override fun onStop() {
+                if (PcAudioReceiver.getState().isActive) {
+                    PcAudioReceiver.stop(context)
+                }
+                stop(context)
+            }
         })
         session.isActive = true
         mediaSession = session

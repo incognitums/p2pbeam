@@ -172,6 +172,8 @@ impl AudioStreamManager {
         let initial = guard.clone();
         drop(guard);
 
+        write_runtime_file(&initial);
+
         // Replace stop flag cleanly for this session
         self.stop_flag.store(true, Ordering::Relaxed);
         let session_stop = stop_flag;
@@ -244,6 +246,96 @@ impl AudioStreamManager {
         guard.running = false;
         guard.kbps = 0;
         guard.listener_count = 0;
+        drop(guard);
+        remove_runtime_file();
+    }
+}
+
+pub fn runtime_json_path() -> Option<std::path::PathBuf> {
+    Some(crate::api::state_dir_path()?.join("pc-audio.runtime.json"))
+}
+
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn write_runtime_file(status: &AudioStreamStatus) {
+    let Some(path) = runtime_json_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = format!(
+        "{{\"port\":{},\"token\":\"{}\",\"sampleRate\":{},\"channels\":{},\"deviceName\":\"{}\"}}",
+        status.port,
+        escape_json_str(&status.token),
+        status.sample_rate,
+        status.channels,
+        escape_json_str(&status.device_name),
+    );
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json.as_bytes()).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::write(&path, json.as_bytes());
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::write(&path, json.as_bytes());
+    }
+}
+
+pub fn remove_runtime_file() {
+    if let Some(path) = runtime_json_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub fn is_cgnat_ipv4(ip: &str) -> bool {
+    let mut parts = ip.split('.');
+    let Some(a) = parts.next().and_then(|s| s.parse::<u8>().ok()) else {
+        return false;
+    };
+    let Some(b) = parts.next().and_then(|s| s.parse::<u8>().ok()) else {
+        return false;
+    };
+    a == 100 && (64..=127).contains(&b)
+}
+
+pub fn is_private_172_ipv4(ip: &str) -> bool {
+    let mut parts = ip.split('.');
+    let Some(a) = parts.next().and_then(|s| s.parse::<u8>().ok()) else {
+        return false;
+    };
+    let Some(b) = parts.next().and_then(|s| s.parse::<u8>().ok()) else {
+        return false;
+    };
+    a == 172 && (16..=31).contains(&b)
+}
+
+pub fn ip_sort_rank(ip: &str, is_usb: bool) -> u8 {
+    if is_usb || ip.starts_with("192.168.42.") {
+        0
+    } else if ip.starts_with("192.168.") || ip.starts_with("10.") {
+        1
+    } else if is_private_172_ipv4(ip) {
+        2
+    } else if is_cgnat_ipv4(ip) {
+        3
+    } else {
+        4
     }
 }
 
@@ -554,6 +646,7 @@ fn capture_loop(
         s.channels = channels;
         s.device_name = dev_name;
         s.last_error = None;
+        write_runtime_file(&s);
     }
 
     // Target ~20ms PCM16 stereo frames
@@ -663,6 +756,8 @@ pub fn detect_local_ipv4s(usb_hosts: &[String]) -> Vec<IpOption> {
                             let is_usb = ip.starts_with("192.168.42.");
                             let label = if is_usb {
                                 format!("USB Direct ({ip})")
+                            } else if is_cgnat_ipv4(&ip) {
+                                format!("Tailscale / CGNAT ({ip})")
                             } else {
                                 format!("LAN ({ip})")
                             };
@@ -694,7 +789,7 @@ pub fn detect_local_ipv4s(usb_hosts: &[String]) -> Vec<IpOption> {
         }
     }
 
-    out.sort_by_key(|x| if x.is_usb { 0 } else { 1 });
+    out.sort_by_key(|x| ip_sort_rank(&x.ip, x.is_usb));
     if out.is_empty() {
         out.push(IpOption {
             ip: "127.0.0.1".to_string(),
@@ -929,5 +1024,37 @@ mod tests {
         assert_eq!(f_med[1], 126);
         assert_eq!(u16::from_be_bytes([f_med[2], f_med[3]]), 300);
         assert_eq!(f_med.len(), 4 + 300);
+    }
+
+    #[test]
+    fn ip_sort_rank_prioritizes_usb_and_lan_over_cgnat() {
+        let mut ips = vec![
+            IpOption {
+                ip: "100.81.177.10".to_string(),
+                label: "Tailscale / CGNAT (100.81.177.10)".to_string(),
+                is_usb: false,
+            },
+            IpOption {
+                ip: "172.20.10.2".to_string(),
+                label: "LAN (172.20.10.2)".to_string(),
+                is_usb: false,
+            },
+            IpOption {
+                ip: "192.168.1.42".to_string(),
+                label: "LAN (192.168.1.42)".to_string(),
+                is_usb: false,
+            },
+            IpOption {
+                ip: "192.168.42.129".to_string(),
+                label: "USB Direct (192.168.42.129)".to_string(),
+                is_usb: true,
+            },
+        ];
+        ips.sort_by_key(|x| ip_sort_rank(&x.ip, x.is_usb));
+        let ordered: Vec<&str> = ips.iter().map(|x| x.ip.as_str()).collect();
+        assert_eq!(
+            ordered,
+            vec!["192.168.42.129", "192.168.1.42", "172.20.10.2", "100.81.177.10"]
+        );
     }
 }
