@@ -40,7 +40,9 @@ const {
   probeLanDirect,
   createSmartLoopbackRouter,
   sanitizeProxyResponseHeaders,
-  sanitizeForwardPath
+  sanitizeForwardPath,
+  isUsbTetheringIp,
+  getLocalUsbIPv4s
 } = require('./lib/lan-direct');
 const {
   validateTargetEntry,
@@ -587,6 +589,7 @@ async function createServerConsole(options = {}) {
       lanAvailable: Boolean(ps.lanDirect && Array.isArray(ps.lanDirect.hosts) && ps.lanDirect.hosts.length > 0),
       transport: active ? (active.transport || 'p2p') : null,
       lanHost: active ? (active.lanHost || null) : null,
+      usbDirect: Boolean(active && active.lanHost && isUsbTetheringIp(active.lanHost)),
       mounted: Boolean(active && active.mount),
       mountTarget: active && active.mount ? active.mount.target : null,
       mountMethod: active && active.mount ? active.mount.method : null,
@@ -1220,6 +1223,7 @@ async function createServerConsole(options = {}) {
           getClientsSnapshot().catch(() => null)
         ]);
         const devices = clientsSnap ? clientsSnap.devices : readTrustedDevices(state.trustedPath);
+        const usbHosts = getLocalUsbIPv4s();
         sendJson(res, 200, {
           ok: true,
           hostname: hostName,
@@ -1228,6 +1232,10 @@ async function createServerConsole(options = {}) {
           filesOnly: true,
           stateDir,
           transport,
+          usbDirect: {
+            available: usbHosts.length > 0,
+            hosts: usbHosts
+          },
           iroh: gateStartupInfo ? {
             endpointId: gateStartupInfo.irohEndpointId || null,
             directAddr: gateStartupInfo.irohDirectAddr || null

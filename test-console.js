@@ -36,6 +36,7 @@ const { isAllowedHost, isAllowedOrigin } = require('./lib/http-ui');
 const { createServerConsole, serverConsoleOptionsFromArgs } = require('./console-server');
 const { parseDurationMs, startQuickShare } = require('./lib/share');
 const { createClientConsole, classifyClientAuthLog } = require('./console-client');
+const { isUsbTetheringIp, classifyLanHost, rankLanIp } = require('./lib/lan-direct');
 
 const results = [];
 function check(name, ok, detail) {
@@ -1793,6 +1794,17 @@ async function main() {
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
+
+  // USB Direct detection & priority ranking
+  check('USB tethering IP & interface detection',
+    isUsbTetheringIp('192.168.42.129') === true &&
+    isUsbTetheringIp('192.168.1.50', 'Remote NDIS based Internet Sharing Device') === true &&
+    isUsbTetheringIp('192.168.1.50', 'Wi-Fi') === false &&
+    classifyLanHost('192.168.42.129') === 'usb-direct' &&
+    classifyLanHost('192.168.1.50', 'Wi-Fi') === 'lan-direct');
+  check('USB tethering ranks ahead of Wi-Fi',
+    rankLanIp('192.168.42.129') < rankLanIp('192.168.1.50') &&
+    rankLanIp('192.168.137.1', 'USB Ethernet') < rankLanIp('192.168.1.50', 'Wi-Fi'));
 
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

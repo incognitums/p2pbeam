@@ -736,9 +736,14 @@ async function refreshClients() {
       const sBadge = ps.mounted ? mountSyncBadgeHtml(ps.mountSync) : '';
       let tBadge = '';
       if (ps.tunnelActive) {
-        tBadge = ps.transport === 'lan-direct'
-          ? ` <span class="pill ok">⚡ LAN Direct (${esc(ps.lanHost || 'LAN')})</span>`
-          : ` <span class="pill info">🌐 P2P Tunnel</span>`;
+        const isUsb = ps.usbDirect === true || /^192\.168\.42\./.test(String(ps.lanHost || ''));
+        if (ps.transport === 'lan-direct') {
+          tBadge = isUsb
+            ? ` <span class="pill ok">USB Direct (${esc(ps.lanHost || 'USB')})</span>`
+            : ` <span class="pill ok">⚡ LAN Direct (${esc(ps.lanHost || 'LAN')})</span>`;
+        } else {
+          tBadge = ` <span class="pill info">🌐 P2P Tunnel</span>`;
+        }
       } else if (ps.lanAvailable) {
         tBadge = ` <span class="pill info">⚡ LAN Ready</span>`;
       }
@@ -1199,6 +1204,10 @@ async function refresh() {
     { ok: s.hasConnectionPassword || (s.devices && s.devices.length > 0), title: 'Pairing auth ready', sub: (s.devices ? s.devices.length : 0) + ' trusted device(s)' },
     { ok: s.gate.running, title: 'p2pgate P2P tunnel running', sub: s.gate.running ? ('PID ' + s.gate.pid) : 'Click Start (auto-starts File Share too)' }
   ];
+  if (s.usbDirect && s.usbDirect.available) {
+    const usbIp = (Array.isArray(s.usbDirect.hosts) && s.usbDirect.hosts.length > 0) ? s.usbDirect.hosts.join(', ') : 'USB';
+    checks.push({ ok: true, title: 'USB Tethering Ready (' + usbIp + ')', sub: 'USB Direct prioritized ahead of Wi-Fi' });
+  }
   el('readiness-list').innerHTML = checks.map((c) => `
     <div class="row">
       <div>

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod audio_stream;
 mod qr;
 mod tray;
 mod ui_theme;
@@ -178,6 +179,7 @@ enum ActiveTab {
     Pairing,
     ConnectPeer,
     ClientsSecurity,
+    PcAudio,
     Logs,
 }
 
@@ -188,6 +190,7 @@ impl ActiveTab {
             ActiveTab::Pairing => "Pairing & QR",
             ActiveTab::ConnectPeer => "Connect to Peer",
             ActiveTab::ClientsSecurity => "Clients & Security",
+            ActiveTab::PcAudio => "PC Audio",
             ActiveTab::Logs => "Live Logs",
         }
     }
@@ -286,6 +289,14 @@ struct DesktopApp {
 
     // Logs view state
     show_persisted_logs: bool,
+
+    // Live PC Audio Stream state
+    audio_mgr: Arc<audio_stream::AudioStreamManager>,
+    audio_port_input: String,
+    audio_selected_ip: String,
+    audio_ip_options: Vec<audio_stream::IpOption>,
+    audio_qr_texture: Option<TextureHandle>,
+    audio_qr_url: String,
 }
 
 impl DesktopApp {
@@ -356,6 +367,7 @@ impl DesktopApp {
 
         let startup_enabled = is_start_with_windows_enabled();
         let tray = TrayHandles::init(false, startup_enabled).ok();
+        let audio_mgr = Arc::new(audio_stream::AudioStreamManager::new());
 
         // Dedicated background tray-event watcher so tray clicks & Quit always work
         // even when the egui window is hidden in the system tray.
@@ -373,6 +385,7 @@ impl DesktopApp {
             let tray_ctx = cc.egui_ctx.clone();
             let tray_cmd_tx = cmd_tx.clone();
             let tray_state = Arc::clone(&state);
+            let tray_audio_mgr = Arc::clone(&audio_mgr);
             let startup_flag = Arc::new(std::sync::atomic::AtomicBool::new(startup_enabled));
             let startup_flag_cb = Arc::clone(&startup_flag);
 
@@ -467,8 +480,10 @@ impl DesktopApp {
                     } else if ev.id == id_open_state {
                         open_state_folder();
                     } else if ev.id == id_hide_tray {
+                        tray_audio_mgr.stop();
                         std::process::exit(0);
                     } else if ev.id == id_stop_exit {
+                        tray_audio_mgr.stop();
                         ApiClient::new().stop_console_server();
                         std::process::exit(0);
                     }
@@ -511,6 +526,12 @@ impl DesktopApp {
             was_syncing: false,
             sync_finished_banner: None,
             show_persisted_logs: false,
+            audio_mgr,
+            audio_port_input: "18896".to_string(),
+            audio_selected_ip: String::new(),
+            audio_ip_options: Vec::new(),
+            audio_qr_texture: None,
+            audio_qr_url: String::new(),
         }
     }
 
@@ -1497,6 +1518,36 @@ impl eframe::App for DesktopApp {
                     self.active_tab = ActiveTab::ClientsSecurity;
                 }
                 ui.add_space(4.0);
+                let audio_live = self.audio_mgr.is_running();
+                if nav_item(
+                    ui,
+                    self.active_tab == ActiveTab::PcAudio,
+                    "PC Audio",
+                    Some(if audio_live {
+                        ("Live", true)
+                    } else {
+                        ("Idle", false)
+                    }),
+                ) {
+                    self.active_tab = ActiveTab::PcAudio;
+                    let usb_hosts: Vec<String> = status
+                        .as_ref()
+                        .and_then(|s| s.usb_direct.as_ref())
+                        .map(|u| u.hosts.clone())
+                        .unwrap_or_default();
+                    self.audio_ip_options = audio_stream::detect_local_ipv4s(&usb_hosts);
+                    if self.audio_selected_ip.is_empty()
+                        || !self
+                            .audio_ip_options
+                            .iter()
+                            .any(|o| o.ip == self.audio_selected_ip)
+                    {
+                        if let Some(first) = self.audio_ip_options.first() {
+                            self.audio_selected_ip = first.ip.clone();
+                        }
+                    }
+                }
+                ui.add_space(4.0);
                 if nav_item(ui, self.active_tab == ActiveTab::Logs, "Live Logs", None) {
                     self.active_tab = ActiveTab::Logs;
                     let _ = self.cmd_tx.send(WorkerCmd::FetchLogs);
@@ -1673,6 +1724,9 @@ impl eframe::App for DesktopApp {
                             status.as_ref(),
                             clients.as_ref(),
                         );
+                    }
+                    ActiveTab::PcAudio => {
+                        self.render_pc_audio_tab(ui, status.as_ref());
                     }
                     ActiveTab::Logs => {
                         self.render_logs_tab(ui, logs.as_ref());
@@ -1900,6 +1954,17 @@ impl DesktopApp {
                         .map(|p| format!("PID {p}"))
                         .unwrap_or_else(|| "Stopped".into());
                     readiness_row(ui, "p2pgate P2P tunnel running", &gate_sub, gate_running);
+                    if let Some(usb) = status.and_then(|s| s.usb_direct.as_ref()) {
+                        if usb.available {
+                            ui.add_space(6.0);
+                            let usb_sub = if usb.hosts.is_empty() {
+                                "USB Direct prioritized ahead of Wi-Fi".to_string()
+                            } else {
+                                usb.hosts.join(", ")
+                            };
+                            readiness_row(ui, "USB Tethering Direct", &usb_sub, true);
+                        }
+                    }
                 });
             }
         });
@@ -2452,12 +2517,26 @@ impl DesktopApp {
                                 }
                                 if let Some(p) = ps {
                                     if p.transport.as_deref() == Some("lan-direct") {
-                                        let lan_txt = p
-                                            .lan_host
-                                            .as_deref()
-                                            .map(|h| format!("LAN Direct ({h})"))
-                                            .unwrap_or_else(|| "LAN Direct".into());
-                                        pill_info(ui, &lan_txt);
+                                        let is_usb = p.usb_direct
+                                            || p.lan_host
+                                                .as_deref()
+                                                .map(api::is_usb_host)
+                                                .unwrap_or(false);
+                                        if is_usb {
+                                            let usb_txt = p
+                                                .lan_host
+                                                .as_deref()
+                                                .map(|h| format!("USB Direct ({h})"))
+                                                .unwrap_or_else(|| "USB Direct".into());
+                                            pill_live(ui, &usb_txt);
+                                        } else {
+                                            let lan_txt = p
+                                                .lan_host
+                                                .as_deref()
+                                                .map(|h| format!("LAN Direct ({h})"))
+                                                .unwrap_or_else(|| "LAN Direct".into());
+                                            pill_info(ui, &lan_txt);
+                                        }
                                     } else if p.lan_available {
                                         pill_info(ui, "DIRECT");
                                     }
@@ -2942,6 +3021,227 @@ impl DesktopApp {
                             });
                     });
             }
+        });
+    }
+
+    fn render_pc_audio_tab(&mut self, ui: &mut egui::Ui, status: Option<&StatusResponse>) {
+        if self.audio_ip_options.is_empty() {
+            let usb_hosts: Vec<String> = status
+                .and_then(|s| s.usb_direct.as_ref())
+                .map(|u| u.hosts.clone())
+                .unwrap_or_default();
+            self.audio_ip_options = audio_stream::detect_local_ipv4s(&usb_hosts);
+            if let Some(first) = self.audio_ip_options.first() {
+                self.audio_selected_ip = first.ip.clone();
+            }
+        }
+
+        let audio_st = self.audio_mgr.status();
+        let listen_url = if audio_st.running && !audio_st.token.is_empty() {
+            format!(
+                "http://{}:{}/?t={}",
+                self.audio_selected_ip, audio_st.port, audio_st.token
+            )
+        } else {
+            String::new()
+        };
+
+        if !listen_url.is_empty() && listen_url != self.audio_qr_url {
+            if let Ok(img) = qr::qr_to_color_image(&listen_url) {
+                self.audio_qr_texture = Some(ui.ctx().load_texture(
+                    "pc_audio_qr",
+                    img,
+                    TextureOptions::NEAREST,
+                ));
+                self.audio_qr_url = listen_url.clone();
+            }
+        } else if listen_url.is_empty() && !self.audio_qr_url.is_empty() {
+            self.audio_qr_texture = None;
+            self.audio_qr_url.clear();
+        }
+
+        ui.columns(2, |cols| {
+            // Left column: PC AUDIO STREAM
+            cols[0].vertical(|ui| {
+                card_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("PC AUDIO STREAM")
+                                .size(12.0)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if audio_st.running {
+                                pill_live(ui, "Streaming");
+                            } else {
+                                pill_idle(ui, "Stopped");
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+
+                    inner_row_frame().show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(format!("Device: {}", audio_st.device_name))
+                                    .size(12.0)
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} Hz · {}ch PCM16 · {} listener(s) · {} kbps",
+                                    audio_st.sample_rate,
+                                    audio_st.channels,
+                                    audio_st.listener_count,
+                                    audio_st.kbps
+                                ))
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                            );
+                        });
+                    });
+
+                    if let Some(err) = &audio_st.last_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("Error: {err}")).size(11.5).color(COLOR_DANGER));
+                    }
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Network Interface / IP").size(11.5).color(TEXT_MUTED));
+                    let selected_label = self
+                        .audio_ip_options
+                        .iter()
+                        .find(|o| o.ip == self.audio_selected_ip)
+                        .map(|o| o.label.clone())
+                        .unwrap_or_else(|| self.audio_selected_ip.clone());
+                    egui::ComboBox::from_id_salt("pc_audio_ip_combo")
+                        .selected_text(selected_label)
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for opt in &self.audio_ip_options {
+                                let label = if opt.is_usb {
+                                    RichText::new(&opt.label).color(ACCENT_EMERALD).strong()
+                                } else {
+                                    RichText::new(&opt.label)
+                                };
+                                ui.selectable_value(
+                                    &mut self.audio_selected_ip,
+                                    opt.ip.clone(),
+                                    label,
+                                );
+                            }
+                        });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Port").size(11.5).color(TEXT_MUTED));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.audio_port_input)
+                                .desired_width(90.0),
+                        );
+                        if slate_button(ui, "Refresh IPs").clicked() {
+                            let usb_hosts: Vec<String> = status
+                                .and_then(|s| s.usb_direct.as_ref())
+                                .map(|u| u.hosts.clone())
+                                .unwrap_or_default();
+                            self.audio_ip_options = audio_stream::detect_local_ipv4s(&usb_hosts);
+                            if !self
+                                .audio_ip_options
+                                .iter()
+                                .any(|o| o.ip == self.audio_selected_ip)
+                            {
+                                if let Some(first) = self.audio_ip_options.first() {
+                                    self.audio_selected_ip = first.ip.clone();
+                                }
+                            }
+                        }
+                    });
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if success_button_enabled(ui, "Start PC Audio Stream", !audio_st.running)
+                            .clicked()
+                        {
+                            match self.audio_port_input.trim().parse::<u16>() {
+                                Ok(port) if port > 0 => match self.audio_mgr.start(port) {
+                                    Ok(_) => {
+                                        self.set_toast(
+                                            format!("PC Audio Stream started on port {port}"),
+                                            false,
+                                        );
+                                    }
+                                    Err(e) => self.set_toast(e, true),
+                                },
+                                _ => self.set_toast("Invalid port (use 1-65535)", true),
+                            }
+                        }
+                        if danger_button_enabled(ui, "Stop Stream", audio_st.running).clicked() {
+                            self.audio_mgr.stop();
+                            self.set_toast("PC Audio Stream stopped", false);
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(
+                            "Connect phone via Wi-Fi or USB Tethering, scan QR with any browser (no app required). Allow TCP port 18896 in Windows Firewall if blocked.",
+                        )
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                    );
+                });
+            });
+
+            // Right column: BROWSER LISTEN QR
+            cols[1].vertical(|ui| {
+                card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("BROWSER LISTEN QR")
+                            .size(12.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(10.0);
+                    if audio_st.running && !listen_url.is_empty() {
+                        ui.vertical_centered(|ui| {
+                            if let Some(tex) = &self.audio_qr_texture {
+                                Frame::new()
+                                    .fill(Color32::WHITE)
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.image((tex.id(), Vec2::new(220.0, 220.0)));
+                                    });
+                            }
+                        });
+                        ui.add_space(10.0);
+                        let mut url_ro = listen_url.clone();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut url_ro)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(ui.available_width()),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if primary_button(ui, "Copy URL").clicked() {
+                                self.copy_text(&listen_url, "Copied PC Audio URL");
+                            }
+                            if slate_button(ui, "Open in Browser").clicked() {
+                                open_url_in_browser(&listen_url);
+                            }
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new(
+                                "Start PC Audio Stream to generate a Browser Listen QR code.",
+                            )
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                        );
+                    }
+                });
+            });
         });
     }
 

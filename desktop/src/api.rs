@@ -101,6 +101,15 @@ pub struct SecurityInfo {
     pub restart_pending: bool,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsbDirectStatus {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+}
+
 /// Matches `GET /api/status` in console-server.js
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +129,8 @@ pub struct StatusResponse {
     pub clients_summary: Option<ClientsSummary>,
     #[serde(default)]
     pub security: Option<SecurityInfo>,
+    #[serde(default)]
+    pub usb_direct: Option<UsbDirectStatus>,
     #[serde(default)]
     pub master_key_hint: Option<String>,
 }
@@ -153,6 +164,8 @@ pub struct PeerShareInfo {
     pub lan_available: bool,
     #[serde(default)]
     pub lan_host: Option<String>,
+    #[serde(default)]
+    pub usb_direct: bool,
     #[serde(default)]
     pub mounted: bool,
     #[serde(default)]
@@ -469,6 +482,10 @@ pub struct PeerPreviewResponse {
 
 #[derive(Debug, Clone, Serialize)]
 struct EmptyBody {}
+
+pub fn is_usb_host(ip: &str) -> bool {
+    ip.starts_with("192.168.42.")
+}
 
 pub fn state_dir_path() -> Option<PathBuf> {
     if let Ok(state_dir) = env::var("P2PBEAM_STATE_DIR") {
@@ -1025,5 +1042,20 @@ mod tests {
         let found = resolve_console_server_from_marker(&marker);
         assert_eq!(found, Some(server_js));
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn parse_status_response_with_usb_direct() {
+        let json = r#"{
+            "ok": true,
+            "hostname": "USB-PC",
+            "usbDirect": { "available": true, "hosts": ["192.168.42.129"] }
+        }"#;
+        let st: StatusResponse = serde_json::from_str(json).expect("should parse usbDirect");
+        let usb = st.usb_direct.expect("usb_direct should be Some");
+        assert!(usb.available);
+        assert_eq!(usb.hosts, vec!["192.168.42.129"]);
+        assert!(is_usb_host("192.168.42.129"));
+        assert!(!is_usb_host("192.168.1.50"));
     }
 }
