@@ -40,11 +40,42 @@ mod win32_show {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
     #[link(name = "user32")]
     extern "system" {
         fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
         fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn SystemParametersInfoW(
+            ui_action: u32,
+            ui_param: u32,
+            pv_param: *mut Rect,
+            f_win_ini: u32,
+        ) -> i32;
+    }
+
+    const SPI_GETWORKAREA: u32 = 0x0030;
+
+    pub fn work_area_bottom_right() -> Option<(f32, f32)> {
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect, 0) };
+        if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
+            Some((rect.right as f32, rect.bottom as f32))
+        } else {
+            None
+        }
     }
 
     const SW_SHOW: i32 = 5;
@@ -1348,13 +1379,20 @@ impl eframe::App for DesktopApp {
             let card_w = 380.0;
             let mut close_card = false;
             let mut open_console = false;
-            let vp_builder = ViewportBuilder::default()
+            let mut vp_builder = ViewportBuilder::default()
                 .with_title("p2pbeam Air-Drive Sync")
                 .with_decorations(false)
                 .with_always_on_top()
                 .with_taskbar(false)
                 .with_resizable(false)
                 .with_inner_size([card_w, card_h]);
+            #[cfg(windows)]
+            if let Some((wa_right, wa_bottom)) = win32_show::work_area_bottom_right() {
+                let ppp = ctx.pixels_per_point().max(1.0);
+                let x = ((wa_right / ppp) - card_w - 16.0).max(16.0);
+                let y = ((wa_bottom / ppp) - card_h - 16.0).max(16.0);
+                vp_builder = vp_builder.with_position([x, y]);
+            }
             ctx.show_viewport_immediate(
                 ViewportId::from_hash_of("sync_card"),
                 vp_builder,
@@ -1374,7 +1412,7 @@ impl eframe::App for DesktopApp {
                                 .inner_margin(Margin::symmetric(12, 10)),
                         )
                         .show(sub_ctx, |ui| {
-                            ui.horizontal(|ui| {
+                            let header_resp = ui.horizontal(|ui| {
                                 let title_txt = if is_syncing {
                                     "Syncing Cache -> Device (Do not disconnect)"
                                 } else {
@@ -1385,7 +1423,15 @@ impl eframe::App for DesktopApp {
                                 } else {
                                     TEXT_PRIMARY
                                 };
-                                ui.label(RichText::new(title_txt).size(12.5).strong().color(title_col));
+                                let title_resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(title_txt).size(12.5).strong().color(title_col),
+                                    )
+                                    .sense(egui::Sense::click_and_drag()),
+                                );
+                                if title_resp.drag_started() {
+                                    sub_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                                }
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1401,6 +1447,14 @@ impl eframe::App for DesktopApp {
                                     },
                                 );
                             });
+                            let drag_zone = ui.interact(
+                                header_resp.response.rect,
+                                egui::Id::new("sync_card_drag_zone"),
+                                egui::Sense::drag(),
+                            );
+                            if drag_zone.drag_started() {
+                                sub_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
                             ui.add_space(6.0);
                             if sync_lines.is_empty() {
                                 ui.label(

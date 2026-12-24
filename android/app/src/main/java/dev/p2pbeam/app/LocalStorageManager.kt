@@ -18,9 +18,15 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 enum class LocalBackend {
     ALL_FILES,
@@ -774,6 +780,17 @@ object LocalStorageManager {
         val appContext = context.applicationContext
         val dest = getActiveDestination(appContext)
         val mime = guessMimeType(safeName, isApk)
+        return createDownloadTarget(appContext, dest, safeName, mime, relativeSubdir)
+    }
+
+    private fun createDownloadTarget(
+        context: Context,
+        dest: LocalLocation,
+        safeName: String,
+        mime: String,
+        relativeSubdir: String = "",
+    ): DownloadTarget {
+        val appContext = context.applicationContext
         val subdirSegments = sanitizeSubdirSegments(relativeSubdir)
         val subdirSuffix = if (subdirSegments.isEmpty()) "" else "/" + subdirSegments.joinToString("/")
 
@@ -1171,6 +1188,310 @@ object LocalStorageManager {
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    data class LocalBatchOpResult(
+        val succeeded: Int,
+        val skipped: Int,
+        val failed: Int,
+        val lastError: String? = null,
+    )
+
+    fun copyOrMoveEntries(
+        context: Context,
+        entries: List<LocalEntry>,
+        destLocation: LocalLocation,
+        isMove: Boolean,
+    ): LocalBatchOpResult {
+        var succeeded = 0
+        var skipped = 0
+        var failed = 0
+        var lastError: String? = null
+
+        val destRealDir = resolveRealDirForLocation(context, destLocation)
+        val destCanon = destRealDir?.let { runCatching { it.canonicalPath }.getOrNull() }
+
+        for (entry in entries) {
+            try {
+                // Guard: prevent moving/copying a directory into itself or a subfolder
+                val srcFile = entry.filePath?.let { File(it) }
+                if (entry.isDir && srcFile != null && destCanon != null) {
+                    val srcCanon = runCatching { srcFile.canonicalPath }.getOrNull()
+                    if (srcCanon != null && (destCanon == srcCanon || destCanon.startsWith(srcCanon + File.separator))) {
+                        failed++
+                        lastError = "Cannot ${if (isMove) "move" else "copy"} folder into itself: ${entry.name}"
+                        continue
+                    }
+                }
+                // Guard: same directory move is a no-op skip
+                if (isMove && srcFile != null && destCanon != null) {
+                    val srcParentCanon = runCatching { srcFile.parentFile?.canonicalPath }.getOrNull()
+                    if (srcParentCanon != null && srcParentCanon == destCanon) {
+                        skipped++
+                        continue
+                    }
+                }
+
+                val ok = when {
+                    srcFile != null && srcFile.exists() && destRealDir != null && destRealDir.isDirectory -> {
+                        val target = resolveUniqueFile(destRealDir, entry.name)
+                        if (isMove) {
+                            if (srcFile.renameTo(target)) {
+                                notifyMediaScan(context, target)
+                                notifyMediaScan(context, srcFile)
+                                true
+                            } else {
+                                copyFileOrDirRecursive(srcFile, target)
+                                deleteFileOrDirRecursive(srcFile)
+                                notifyMediaScan(context, target)
+                                true
+                            }
+                        } else {
+                            copyFileOrDirRecursive(srcFile, target)
+                            notifyMediaScan(context, target)
+                            true
+                        }
+                    }
+                    else -> {
+                        if (entry.isDir) {
+                            // Cross-backend directory copy/move is only supported on direct File paths
+                            failed++
+                            lastError = "Folder ${if (isMove) "move" else "copy"} requires direct file access: ${entry.name}"
+                            continue
+                        }
+                        val srcUri = entry.contentUri
+                        if (srcUri == null) {
+                            failed++
+                            lastError = "Source unavailable: ${entry.name}"
+                            continue
+                        }
+                        val mime = entry.mimeType.ifBlank { "application/octet-stream" }
+                        val target = createDownloadTarget(context, destLocation, entry.name, mime)
+                        try {
+                            context.contentResolver.openInputStream(srcUri)?.use { input ->
+                                copyStreamBuffered(input, target.outputStream)
+                            } ?: throw IllegalStateException("Cannot open source stream")
+                            target.outputStream.flush()
+                            target.outputStream.close()
+                            target.directFile?.let { notifyMediaScan(context, it) }
+                            if (isMove) {
+                                deleteEntry(context, entry)
+                            }
+                            true
+                        } catch (e: Exception) {
+                            runCatching { target.outputStream.close() }
+                            target.cleanupOnError()
+                            throw e
+                        }
+                    }
+                }
+                if (ok) succeeded++ else failed++
+            } catch (e: Exception) {
+                failed++
+                lastError = e.message ?: "Operation failed for ${entry.name}"
+            }
+        }
+        return LocalBatchOpResult(succeeded, skipped, failed, lastError)
+    }
+
+    fun extractZip(
+        context: Context,
+        entry: LocalEntry,
+        destLocation: LocalLocation,
+        createSubfolder: Boolean,
+    ): Result<Int> = runCatching {
+        val baseDir = resolveRealDirForLocation(context, destLocation)
+        val folderName = entry.name.removeSuffix(".zip").removeSuffix(".ZIP").trim().ifEmpty { "extracted" }
+        val inputStream: InputStream = when {
+            entry.filePath != null && File(entry.filePath).isFile -> FileInputStream(File(entry.filePath))
+            entry.contentUri != null -> context.contentResolver.openInputStream(entry.contentUri)
+                ?: error("Cannot open zip stream")
+            else -> error("Zip file is unavailable")
+        }
+
+        val targetRootDir = if (baseDir != null && baseDir.isDirectory) {
+            if (createSubfolder) resolveUniqueFile(baseDir, folderName).apply { mkdirs() } else baseDir
+        } else {
+            null
+        }
+        val targetRootCanon = targetRootDir?.canonicalPath
+
+        var extractedCount = 0
+        inputStream.use { raw ->
+            ZipInputStream(raw.buffered(65536)).use { zis ->
+                var zipEntry: ZipEntry? = zis.nextEntry
+                while (zipEntry != null) {
+                    val rawName = zipEntry.name.replace('\\', '/')
+                    // Zip Slip guard: reject absolute paths and any '..' segment
+                    if (rawName.startsWith("/") || rawName.contains(":") || rawName.split('/').any { it == ".." }) {
+                        throw SecurityException("Unsafe zip entry blocked: $rawName")
+                    }
+                    val cleanRel = rawName.trim('/').split('/').filter { it.isNotBlank() && it != "." }.joinToString("/")
+                    if (cleanRel.isNotEmpty()) {
+                        if (targetRootDir != null && targetRootCanon != null) {
+                            val outFile = File(targetRootDir, cleanRel)
+                            val outCanon = outFile.canonicalPath
+                            if (outCanon != targetRootCanon && !outCanon.startsWith(targetRootCanon + File.separator)) {
+                                throw SecurityException("Zip Slip blocked: $rawName")
+                            }
+                            if (zipEntry.isDirectory) {
+                                outFile.mkdirs()
+                            } else {
+                                outFile.parentFile?.mkdirs()
+                                FileOutputStream(outFile).use { fos ->
+                                    copyStreamBuffered(zis, fos)
+                                }
+                                notifyMediaScan(context, outFile)
+                                extractedCount++
+                            }
+                        } else if (!zipEntry.isDirectory) {
+                            val flatName = cleanRel.substringAfterLast('/')
+                            val mime = guessMimeType(flatName, flatName.endsWith(".apk", ignoreCase = true))
+                            val target = createDownloadTarget(context, destLocation, flatName, mime)
+                            try {
+                                copyStreamBuffered(zis, target.outputStream)
+                                target.outputStream.flush()
+                                target.outputStream.close()
+                                target.directFile?.let { notifyMediaScan(context, it) }
+                                extractedCount++
+                            } catch (e: Exception) {
+                                runCatching { target.outputStream.close() }
+                                target.cleanupOnError()
+                                throw e
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    zipEntry = zis.nextEntry
+                }
+            }
+        }
+        extractedCount
+    }
+
+    fun compressToZip(
+        context: Context,
+        entries: List<LocalEntry>,
+        destLocation: LocalLocation,
+        zipFileName: String,
+    ): Result<String> = runCatching {
+        val cleanBase = zipFileName.trim().ifEmpty { "archive" }.let {
+            if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip"
+        }
+        val destDir = resolveRealDirForLocation(context, destLocation)
+        val outFile: File?
+        val target: DownloadTarget?
+        val finalName: String
+        val rawOut: OutputStream
+
+        if (destDir != null && destDir.isDirectory) {
+            outFile = resolveUniqueFile(destDir, cleanBase)
+            finalName = outFile.name
+            rawOut = FileOutputStream(outFile)
+            target = null
+        } else {
+            outFile = null
+            target = createDownloadTarget(context, destLocation, cleanBase, "application/zip")
+            finalName = target.finalName
+            rawOut = target.outputStream
+        }
+
+        try {
+            ZipOutputStream(rawOut.buffered(65536)).use { zos ->
+                for (entry in entries) {
+                    val srcFile = entry.filePath?.let { File(it) }
+                    if (srcFile != null && srcFile.exists()) {
+                        addFileToZip(zos, srcFile, srcFile.name)
+                    } else if (!entry.isDir && entry.contentUri != null) {
+                        context.contentResolver.openInputStream(entry.contentUri)?.use { input ->
+                            zos.putNextEntry(ZipEntry(entry.name))
+                            copyStreamBuffered(input, zos)
+                            zos.closeEntry()
+                        }
+                    }
+                }
+            }
+            outFile?.let { notifyMediaScan(context, it) }
+            target?.directFile?.let { notifyMediaScan(context, it) }
+        } catch (e: Exception) {
+            runCatching { rawOut.close() }
+            outFile?.delete()
+            target?.cleanupOnError()
+            throw e
+        }
+        finalName
+    }
+
+    fun computeSha256(context: Context, entry: LocalEntry): Result<String> = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val input: InputStream = when {
+            entry.filePath != null && File(entry.filePath).isFile -> FileInputStream(File(entry.filePath))
+            entry.contentUri != null -> context.contentResolver.openInputStream(entry.contentUri)
+                ?: error("Cannot open file stream")
+            else -> error("File is unavailable")
+        }
+        input.use { stream ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun copyStreamBuffered(input: InputStream, output: OutputStream) {
+        val buf = ByteArray(65536)
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            output.write(buf, 0, n)
+        }
+    }
+
+    private fun copyFileOrDirRecursive(src: File, dst: File) {
+        if (src.isDirectory) {
+            if (!dst.exists()) dst.mkdirs()
+            src.listFiles()?.forEach { child ->
+                copyFileOrDirRecursive(child, File(dst, child.name))
+            }
+        } else {
+            dst.parentFile?.mkdirs()
+            FileInputStream(src).use { input ->
+                FileOutputStream(dst).use { output ->
+                    copyStreamBuffered(input, output)
+                }
+            }
+        }
+    }
+
+    private fun deleteFileOrDirRecursive(target: File) {
+        if (target.isDirectory) {
+            target.listFiles()?.forEach { deleteFileOrDirRecursive(it) }
+        }
+        target.delete()
+    }
+
+    private fun addFileToZip(zos: ZipOutputStream, file: File, entryPath: String) {
+        if (file.isDirectory) {
+            val dirEntry = if (entryPath.endsWith("/")) entryPath else "$entryPath/"
+            val children = file.listFiles()
+            if (children.isNullOrEmpty()) {
+                zos.putNextEntry(ZipEntry(dirEntry))
+                zos.closeEntry()
+            } else {
+                children.forEach { child ->
+                    addFileToZip(zos, child, "$dirEntry${child.name}")
+                }
+            }
+        } else {
+            zos.putNextEntry(ZipEntry(entryPath))
+            FileInputStream(file).use { input ->
+                copyStreamBuffered(input, zos)
+            }
+            zos.closeEntry()
         }
     }
 

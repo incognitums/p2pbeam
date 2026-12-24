@@ -736,6 +736,66 @@ async function main() {
       await audioProxySrv.close();
       await new Promise((r) => mockAudioSrv.close(r));
     }
+
+    // ─── ORDER-AS: POST /api/move & POST /api/copy tests ───────────────
+    const mcDir = path.join(tmp, 'move-copy-share');
+    fs.mkdirSync(path.join(mcDir, 'src', 'nested'), { recursive: true });
+    fs.mkdirSync(path.join(mcDir, 'dest'), { recursive: true });
+    fs.writeFileSync(path.join(mcDir, 'src', 'a.txt'), 'hello-a', 'utf8');
+    fs.writeFileSync(path.join(mcDir, 'src', 'nested', 'b.txt'), 'hello-b', 'utf8');
+    fs.writeFileSync(path.join(mcDir, 'dest', 'a.txt'), 'existing-a', 'utf8');
+
+    const mcFullSrv = await createFileShareServer({ shareDir: mcDir, port: 0, accessMode: 'full', allowLoopbackLanDirect: true });
+    const mcRoSrv = await createFileShareServer({ shareDir: mcDir, port: 0, accessMode: 'readonly', allowLoopbackLanDirect: true });
+    const mcUpSrv = await createFileShareServer({ shareDir: mcDir, port: 0, accessMode: 'upload', allowLoopbackLanDirect: true });
+    const postJson = (port, urlPath, obj) => {
+      const body = JSON.stringify(obj);
+      return req(port, urlPath, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+        body
+      });
+    };
+    try {
+      // Blocked in readonly and upload modes
+      const roMove = await postJson(mcRoSrv.port, '/api/move', { items: ['src/a.txt'], toDir: 'dest' });
+      check('POST /api/move blocked in readonly mode (403)', roMove.status === 403);
+      const upCopy = await postJson(mcUpSrv.port, '/api/copy', { items: ['src/a.txt'], toDir: 'dest' });
+      check('POST /api/copy blocked in upload mode (403)', upCopy.status === 403);
+
+      // Copy file with auto-rename on conflict
+      const cpRes = await postJson(mcFullSrv.port, '/api/copy', { items: ['src/a.txt', 'src/nested'], toDir: 'dest', conflict: 'rename' });
+      const cpJson = JSON.parse(cpRes.buf.toString('utf8'));
+      check('POST /api/copy copies file & folder with auto-rename',
+        cpRes.status === 200 &&
+        cpJson.ok === true &&
+        cpJson.copied.length === 2 &&
+        fs.existsSync(path.join(mcDir, 'src', 'a.txt')) &&
+        fs.existsSync(path.join(mcDir, 'dest', 'a (1).txt')) &&
+        fs.existsSync(path.join(mcDir, 'dest', 'nested', 'b.txt')));
+
+      // Block path traversal on copy
+      const travRes = await postJson(mcFullSrv.port, '/api/copy', { items: ['../secret.txt'], toDir: 'dest' });
+      check('POST /api/copy blocks path traversal', travRes.status === 400 || travRes.status === 403);
+
+      // Move folder into itself -> blocked
+      const selfRes = await postJson(mcFullSrv.port, '/api/move', { items: ['src'], toDir: 'src/nested' });
+      check('POST /api/move blocks moving folder into itself', selfRes.status === 400);
+
+      // Move file across subfolder with auto-rename
+      const mvRes = await postJson(mcFullSrv.port, '/api/move', { items: ['src/a.txt'], toDir: 'dest', conflict: 'rename' });
+      const mvJson = JSON.parse(mvRes.buf.toString('utf8'));
+      check('POST /api/move moves file across subfolder with auto-rename',
+        mvRes.status === 200 &&
+        mvJson.ok === true &&
+        mvJson.moved.length === 1 &&
+        !fs.existsSync(path.join(mcDir, 'src', 'a.txt')) &&
+        fs.existsSync(path.join(mcDir, 'dest', 'a (2).txt')));
+    } finally {
+      await mcFullSrv.close();
+      await mcRoSrv.close();
+      await mcUpSrv.close();
+    }
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   }

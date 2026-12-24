@@ -162,7 +162,19 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private lateinit var btnMultiSelectAll: TextView
     private lateinit var btnMultiPrimaryAction: TextView
     private lateinit var btnMultiDeleteAction: TextView
+    private lateinit var btnMultiMoveAction: TextView
+    private lateinit var btnMultiCopyAction: TextView
+    private lateinit var btnMultiZipAction: TextView
     private lateinit var btnMultiCancelAction: TextView
+    private lateinit var clipboardBar: LinearLayout
+    private lateinit var clipboardTextTv: TextView
+    private lateinit var btnClipboardPaste: TextView
+    private lateinit var btnClipboardClear: TextView
+    private enum class FileClipboardOp { MOVE, COPY }
+    private data class LocalClipboard(val op: FileClipboardOp, val entries: List<LocalEntry>, val sourceLocation: LocalLocation)
+    private data class RemoteClipboard(val op: FileClipboardOp, val relPaths: List<String>, val sourceRemotePath: String)
+    private var localClipboard: LocalClipboard? = null
+    private var remoteClipboard: RemoteClipboard? = null
     private var isMultiSelectMode: Boolean = false
     private val selectedRemoteNames = linkedSetOf<String>()
     private val selectedLocalKeys = linkedSetOf<String>()
@@ -1873,15 +1885,136 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             radiusDp = 9,
             bold = true,
         ) { exitMultiSelectMode() }
+        btnMultiMoveAction = FileViewUi.pillButton(
+            context = this,
+            text = "✂️ Move",
+            bgHex = "#1E3A8A",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 11.5f,
+            padHDp = 9,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { runMultiClipboardAction(FileClipboardOp.MOVE) }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(5) }
+        }
+        btnMultiCopyAction = FileViewUi.pillButton(
+            context = this,
+            text = "📋 Copy",
+            bgHex = "#1E293B",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 11.5f,
+            padHDp = 9,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { runMultiClipboardAction(FileClipboardOp.COPY) }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(5) }
+        }
+        btnMultiZipAction = FileViewUi.pillButton(
+            context = this,
+            text = "🗜️ Zip",
+            bgHex = "#4C1D95",
+            textColorHex = "#F5F3FF",
+            textSizeSp = 11.5f,
+            padHDp = 9,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { showMultiCompressZipDialog() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(5) }
+        }
+        val multiBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(btnMultiSelectAll)
+            addView(btnMultiPrimaryAction)
+            addView(btnMultiMoveAction)
+            addView(btnMultiCopyAction)
+            addView(btnMultiZipAction)
+            addView(btnMultiDeleteAction)
+            addView(btnMultiCancelAction)
+        }
+        val multiBtnScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            addView(multiBtnRow)
+        }
         multiSelectBar.addView(multiSelectCountTv)
-        multiSelectBar.addView(btnMultiSelectAll)
-        multiSelectBar.addView(btnMultiPrimaryAction)
-        multiSelectBar.addView(btnMultiDeleteAction)
-        multiSelectBar.addView(btnMultiCancelAction)
+        multiSelectBar.addView(multiBtnScroll)
+
+        // Clipboard Bar for Move / Copy -> Paste Here
+        clipboardBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#102033"))
+                setStroke(d(1), Color.parseColor("#2563EB"))
+            }
+            setPadding(d(10), d(8), d(10), d(8))
+        }
+        clipboardTextTv = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = d(8)
+            }
+        }
+        btnClipboardPaste = FileViewUi.pillButton(
+            context = this,
+            text = "📥 Paste Here",
+            bgHex = "#10B981",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 11.5f,
+            padHDp = 11,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) { pasteClipboardHere() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = d(6) }
+        }
+        btnClipboardClear = FileViewUi.pillButton(
+            context = this,
+            text = "✕",
+            bgHex = "#334155",
+            textColorHex = "#E2E8F0",
+            textSizeSp = 12f,
+            padHDp = 10,
+            padVDp = 7,
+            radiusDp = 9,
+            bold = true,
+        ) {
+            if (activeTab == FileTab.LOCAL) localClipboard = null else remoteClipboard = null
+            syncClipboardBar()
+        }
+        clipboardBar.addView(clipboardTextTv)
+        clipboardBar.addView(btnClipboardPaste)
+        clipboardBar.addView(btnClipboardClear)
 
         sessionPage.addView(headerCard)
         sessionPage.addView(toolbar)
         sessionPage.addView(fileScroll)
+        sessionPage.addView(clipboardBar)
         sessionPage.addView(multiSelectBar)
         sessionPage.addView(bottomActionBar)
         sessionPage.addView(localActionBar)
@@ -4268,6 +4401,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             localActionBar.visibility = View.GONE
             updateAccessBadge(currentAccessMode)
         }
+        syncClipboardBar()
     }
 
     private fun refreshDestinationStrip() {
@@ -4655,6 +4789,60 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ),
             )
         }
+        actions.add(
+            SheetAction(
+                icon = "✂️",
+                title = "Move",
+                subtitle = "Move ${entry.name} to another folder",
+                onClick = {
+                    localClipboard = LocalClipboard(FileClipboardOp.MOVE, listOf(entry), loc)
+                    syncClipboardBar()
+                    Toast.makeText(this, "Navigate to destination folder and tap Paste Here", Toast.LENGTH_SHORT).show()
+                },
+            ),
+        )
+        actions.add(
+            SheetAction(
+                icon = "📋",
+                title = "Copy",
+                subtitle = "Copy ${entry.name} to another folder",
+                onClick = {
+                    localClipboard = LocalClipboard(FileClipboardOp.COPY, listOf(entry), loc)
+                    syncClipboardBar()
+                    Toast.makeText(this, "Navigate to destination folder and tap Paste Here", Toast.LENGTH_SHORT).show()
+                },
+            ),
+        )
+        if (!entry.isDir && entry.name.endsWith(".zip", ignoreCase = true)) {
+            actions.add(
+                SheetAction(
+                    icon = "📦",
+                    title = "Extract Here",
+                    subtitle = "Unzip into current folder",
+                    accentHex = "#1E1B4B",
+                    strokeHex = "#6366F1",
+                    onClick = { runLocalExtractZip(entry, createSubfolder = false) },
+                ),
+            )
+            actions.add(
+                SheetAction(
+                    icon = "📂",
+                    title = "Extract to Folder",
+                    subtitle = "Unzip into a new subfolder",
+                    accentHex = "#1E1B4B",
+                    strokeHex = "#6366F1",
+                    onClick = { runLocalExtractZip(entry, createSubfolder = true) },
+                ),
+            )
+        }
+        actions.add(
+            SheetAction(
+                icon = "ℹ️",
+                title = "Details & SHA-256",
+                subtitle = "Inspect path, size, date and checksum",
+                onClick = { showLocalDetailsDialog(entry, loc) },
+            ),
+        )
         actions.add(
             SheetAction(
                 icon = "✏️",
@@ -5538,6 +5726,30 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         if (currentAccessMode == "full") {
             actions.add(
                 SheetAction(
+                    icon = "✂️",
+                    title = "Move",
+                    subtitle = "Move on remote peer",
+                    onClick = {
+                        remoteClipboard = RemoteClipboard(FileClipboardOp.MOVE, listOf(rel), currentRemotePath)
+                        syncClipboardBar()
+                        Toast.makeText(this, "Navigate to destination folder and tap Paste Here", Toast.LENGTH_SHORT).show()
+                    },
+                ),
+            )
+            actions.add(
+                SheetAction(
+                    icon = "📋",
+                    title = "Copy",
+                    subtitle = "Copy on remote peer",
+                    onClick = {
+                        remoteClipboard = RemoteClipboard(FileClipboardOp.COPY, listOf(rel), currentRemotePath)
+                        syncClipboardBar()
+                        Toast.makeText(this, "Navigate to destination folder and tap Paste Here", Toast.LENGTH_SHORT).show()
+                    },
+                ),
+            )
+            actions.add(
+                SheetAction(
                     icon = "✏️",
                     title = "Rename",
                     subtitle = "Rename on remote peer",
@@ -5556,6 +5768,14 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ),
             )
         }
+        actions.add(
+            SheetAction(
+                icon = "ℹ️",
+                title = "Details",
+                subtitle = "Inspect remote path, size and date",
+                onClick = { showRemoteDetailsDialog(entry, rel) },
+            ),
+        )
 
         val subtitle = if (isDir) {
             "Remote Folder • /$rel"
@@ -7665,6 +7885,13 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             btnMultiDeleteAction.visibility = if (currentAccessMode == "full") View.VISIBLE else View.GONE
             btnMultiDeleteAction.alpha = if (canDel) 1f else 0.45f
             btnMultiDeleteAction.isEnabled = canDel
+            btnMultiMoveAction.visibility = if (currentAccessMode == "full") View.VISIBLE else View.GONE
+            btnMultiMoveAction.alpha = if (canDel) 1f else 0.45f
+            btnMultiMoveAction.isEnabled = canDel
+            btnMultiCopyAction.visibility = if (currentAccessMode == "full") View.VISIBLE else View.GONE
+            btnMultiCopyAction.alpha = if (canDel) 1f else 0.45f
+            btnMultiCopyAction.isEnabled = canDel
+            btnMultiZipAction.visibility = View.GONE
             btnMultiPrimaryAction.background = FileViewUi.ripplePill("#16A34A", pillRad)
         } else {
             val count = selectedLocalKeys.size
@@ -7678,7 +7905,302 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             btnMultiDeleteAction.visibility = View.VISIBLE
             btnMultiDeleteAction.alpha = if (canDelLocal) 1f else 0.45f
             btnMultiDeleteAction.isEnabled = canDelLocal
+            btnMultiMoveAction.visibility = View.VISIBLE
+            btnMultiMoveAction.alpha = if (canDelLocal) 1f else 0.45f
+            btnMultiMoveAction.isEnabled = canDelLocal
+            btnMultiCopyAction.visibility = View.VISIBLE
+            btnMultiCopyAction.alpha = if (canDelLocal) 1f else 0.45f
+            btnMultiCopyAction.isEnabled = canDelLocal
+            btnMultiZipAction.visibility = View.VISIBLE
+            btnMultiZipAction.alpha = if (canDelLocal) 1f else 0.45f
+            btnMultiZipAction.isEnabled = canDelLocal
         }
+    }
+
+    private fun syncClipboardBar() {
+        if (!::clipboardBar.isInitialized) return
+        if (activeTab == FileTab.LOCAL) {
+            val clip = localClipboard
+            if (clip == null || clip.entries.isEmpty()) {
+                clipboardBar.visibility = View.GONE
+                return
+            }
+            val opLabel = if (clip.op == FileClipboardOp.MOVE) "✂️ Move" else "📋 Copy"
+            clipboardTextTv.text = "$opLabel ${clip.entries.size} item(s)"
+            btnClipboardPaste.visibility = View.VISIBLE
+            clipboardBar.visibility = View.VISIBLE
+        } else {
+            val clip = remoteClipboard
+            if (clip == null || clip.relPaths.isEmpty() || currentAccessMode != "full") {
+                clipboardBar.visibility = View.GONE
+                return
+            }
+            val opLabel = if (clip.op == FileClipboardOp.MOVE) "✂️ Move" else "📋 Copy"
+            clipboardTextTv.text = "$opLabel ${clip.relPaths.size} item(s)"
+            btnClipboardPaste.visibility = View.VISIBLE
+            clipboardBar.visibility = View.VISIBLE
+        }
+    }
+
+    private fun runMultiClipboardAction(op: FileClipboardOp) {
+        if (activeTab == FileTab.LOCAL) {
+            val loc = currentLocalLocation ?: return
+            val chosen = currentLocalEntries.filter { selectedLocalKeys.contains(localEntryKey(it)) }
+            if (chosen.isEmpty()) {
+                Toast.makeText(this, "Select at least one item", Toast.LENGTH_SHORT).show()
+                return
+            }
+            localClipboard = LocalClipboard(op, chosen, loc)
+            exitMultiSelectMode()
+            syncClipboardBar()
+            Toast.makeText(this, "Navigate to destination folder and tap Paste Here", Toast.LENGTH_SHORT).show()
+        } else {
+            if (currentAccessMode != "full") {
+                Toast.makeText(this, "Full access mode required", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val chosen = currentEntries.filter { selectedRemoteNames.contains(it.name) }
+            if (chosen.isEmpty()) {
+                Toast.makeText(this, "Select at least one item", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val rels = chosen.map { joinRel(currentRemotePath, it.name) }
+            remoteClipboard = RemoteClipboard(op, rels, currentRemotePath)
+            exitMultiSelectMode()
+            syncClipboardBar()
+            Toast.makeText(this, "Navigate to destination folder and tap Paste Here", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun pasteClipboardHere() {
+        if (activeTab == FileTab.LOCAL) {
+            val clip = localClipboard ?: return
+            val dest = currentLocalLocation ?: return
+            btnClipboardPaste.isEnabled = false
+            Toast.makeText(
+                this,
+                if (clip.op == FileClipboardOp.MOVE) "Moving ${clip.entries.size} item(s)..." else "Copying ${clip.entries.size} item(s)...",
+                Toast.LENGTH_SHORT,
+            ).show()
+            thread {
+                val res = LocalStorageManager.copyOrMoveEntries(
+                    applicationContext,
+                    clip.entries,
+                    dest,
+                    isMove = (clip.op == FileClipboardOp.MOVE),
+                )
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    btnClipboardPaste.isEnabled = true
+                    if (res.succeeded > 0 || clip.op == FileClipboardOp.MOVE) {
+                        localClipboard = null
+                    }
+                    syncClipboardBar()
+                    val msg = buildString {
+                        append(if (clip.op == FileClipboardOp.MOVE) "Moved" else "Copied")
+                        append(" ${res.succeeded}")
+                        if (res.skipped > 0) append(", skipped ${res.skipped}")
+                        if (res.failed > 0) append(", failed ${res.failed}")
+                        if (!res.lastError.isNullOrBlank()) append(" (${res.lastError})")
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    loadLocalList()
+                }
+            }
+        } else {
+            val clip = remoteClipboard ?: return
+            if (currentAccessMode != "full") {
+                Toast.makeText(this, "Remote peer is not in Full Access mode", Toast.LENGTH_SHORT).show()
+                return
+            }
+            btnClipboardPaste.isEnabled = false
+            val endpoint = if (clip.op == FileClipboardOp.MOVE) "/api/move" else "/api/copy"
+            val toDir = currentRemotePath
+            thread {
+                try {
+                    val payload = JSONObject().apply {
+                        put("items", org.json.JSONArray(clip.relPaths))
+                        put("toDir", toDir)
+                        put("conflict", "rename")
+                    }
+                    val conn = (java.net.URL("$fileShareUrl$endpoint").openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 10000
+                        readTimeout = 30000
+                        setRequestProperty("Content-Type", "application/json")
+                    }
+                    conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    val bodyStr = runCatching {
+                        (if (code in 200..299) conn.inputStream else conn.errorStream)
+                            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    }.getOrDefault("")
+                    val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                    val doneArr = json?.optJSONArray(if (clip.op == FileClipboardOp.MOVE) "moved" else "copied")
+                    val skippedArr = json?.optJSONArray("skipped")
+                    val errArr = json?.optJSONArray("errors")
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        btnClipboardPaste.isEnabled = true
+                        if (code in 200..299 && json?.optBoolean("ok", false) == true) {
+                            remoteClipboard = null
+                            syncClipboardBar()
+                            val okCount = doneArr?.length() ?: 0
+                            val skipCount = skippedArr?.length() ?: 0
+                            val errCount = errArr?.length() ?: 0
+                            val msg = buildString {
+                                append(if (clip.op == FileClipboardOp.MOVE) "Moved" else "Copied")
+                                append(" $okCount")
+                                if (skipCount > 0) append(", skipped $skipCount")
+                                if (errCount > 0) append(", errors $errCount")
+                            }
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                            loadRemoteList(currentRemotePath)
+                        } else {
+                            val err = json?.optString("error")?.ifBlank { null } ?: "HTTP $code"
+                            Toast.makeText(this, "Paste failed: $err", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        btnClipboardPaste.isEnabled = true
+                        Toast.makeText(this, "Paste failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runLocalExtractZip(entry: LocalEntry, createSubfolder: Boolean) {
+        val loc = currentLocalLocation ?: return
+        Toast.makeText(this, "Extracting ${entry.name}...", Toast.LENGTH_SHORT).show()
+        thread {
+            val res = LocalStorageManager.extractZip(applicationContext, entry, loc, createSubfolder)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                res.onSuccess { count ->
+                    Toast.makeText(this, "Extracted $count file(s) from ${entry.name}", Toast.LENGTH_LONG).show()
+                    loadLocalList()
+                }.onFailure { err ->
+                    Toast.makeText(this, "Extract failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun showMultiCompressZipDialog() {
+        val loc = currentLocalLocation ?: return
+        val chosen = currentLocalEntries.filter { selectedLocalKeys.contains(localEntryKey(it)) }
+        if (chosen.isEmpty()) {
+            Toast.makeText(this, "Select at least one item", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dateStamp = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+        val input = EditText(this).apply {
+            setText("archive-$dateStamp.zip")
+            selectAll()
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Compress ${chosen.size} item(s) to .zip")
+            .setView(input)
+            .setPositiveButton("Compress") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { "archive-$dateStamp.zip" }
+                Toast.makeText(this, "Compressing to $name...", Toast.LENGTH_SHORT).show()
+                thread {
+                    val res = LocalStorageManager.compressToZip(applicationContext, chosen, loc, name)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        res.onSuccess { finalName ->
+                            Toast.makeText(this, "Created $finalName", Toast.LENGTH_LONG).show()
+                            exitMultiSelectMode()
+                            loadLocalList()
+                        }.onFailure { err ->
+                            Toast.makeText(this, "Compress failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showLocalDetailsDialog(entry: LocalEntry, loc: LocalLocation) {
+        val fullPath = entry.filePath ?: entry.contentUri?.toString() ?: "${loc.displayPath}/${entry.name}"
+        val d = formatEpochDate(entry.mtimeMs).ifEmpty { "-" }
+        val infoTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 13f
+            setPadding(FileViewUi.dp(context, 18), FileViewUi.dp(context, 12), FileViewUi.dp(context, 18), FileViewUi.dp(context, 8))
+            setTextIsSelectable(true)
+            text = buildString {
+                appendLine("Name: ${entry.name}")
+                appendLine("Type: ${if (entry.isDir) "Folder" else entry.mimeType.ifBlank { "File" }}")
+                if (!entry.isDir) appendLine("Size: ${TransferManager.fmtBytes(entry.size)} (${entry.size} bytes)")
+                appendLine("Modified: $d")
+                appendLine("Path: $fullPath")
+            }.trimEnd()
+        }
+        val builder = android.app.AlertDialog.Builder(this)
+            .setTitle("Details")
+            .setView(infoTv)
+            .setNegativeButton("Close", null)
+            .setNeutralButton("Copy Path") { _, _ ->
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("path", fullPath))
+                Toast.makeText(this, "Path copied", Toast.LENGTH_SHORT).show()
+            }
+        if (!entry.isDir) {
+            builder.setPositiveButton("Calculate SHA-256") { _, _ ->
+                Toast.makeText(this, "Calculating SHA-256...", Toast.LENGTH_SHORT).show()
+                thread {
+                    val res = LocalStorageManager.computeSha256(applicationContext, entry)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        res.onSuccess { sha ->
+                            android.app.AlertDialog.Builder(this)
+                                .setTitle("SHA-256: ${entry.name}")
+                                .setMessage(sha)
+                                .setPositiveButton("Copy Hash") { _, _ ->
+                                    val cm = getSystemService(android.content.ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("sha256", sha))
+                                    Toast.makeText(this, "SHA-256 copied", Toast.LENGTH_SHORT).show()
+                                }
+                                .setNegativeButton("Close", null)
+                                .show()
+                        }.onFailure { err ->
+                            Toast.makeText(this, "SHA-256 failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
+        builder.show()
+    }
+
+    private fun showRemoteDetailsDialog(entry: RemoteEntry, rel: String) {
+        val d = formatEpochDate(entry.mtimeMs).ifEmpty { "-" }
+        val remotePath = "/$rel"
+        val text = buildString {
+            appendLine("Name: ${entry.name}")
+            appendLine("Type: ${if (entry.type == "dir") "Remote Folder" else "Remote File"}")
+            if (entry.type != "dir") appendLine("Size: ${TransferManager.fmtBytes(entry.size)} (${entry.size} bytes)")
+            appendLine("Modified: $d")
+            appendLine("Path: $remotePath")
+        }.trimEnd()
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Remote Details")
+            .setMessage(text)
+            .setPositiveButton("Copy Path") { _, _ ->
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("remote-path", remotePath))
+                Toast.makeText(this, "Path copied", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun runMultiPrimaryAction() {

@@ -114,6 +114,31 @@ function resolveInRoot(rootReal, inputRel) {
   return missing.length ? path.join(realProbe, ...missing.reverse()) : realProbe;
 }
 
+function isSubPath(parentPath, childPath) {
+  const norm = (p) => {
+    const resolved = path.resolve(p).replace(/[\\/]+$/, '');
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const p = norm(parentPath);
+  const c = norm(childPath);
+  if (c === p) return true;
+  const sep = process.platform === 'win32' ? path.sep.toLowerCase() : path.sep;
+  return c.startsWith(p + sep);
+}
+
+function resolveUniqueTargetPath(dirPath, baseName) {
+  const initial = path.join(dirPath, baseName);
+  if (!fs.existsSync(initial)) return initial;
+  const dot = baseName.lastIndexOf('.');
+  const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
+  const ext = dot > 0 ? baseName.slice(dot) : '';
+  for (let i = 1; i <= 500; i++) {
+    const candidate = path.join(dirPath, `${stem} (${i})${ext}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(dirPath, `${stem}_${Date.now()}${ext}`);
+}
+
 function isApkBuffer(buf, filename) {
   return /\.apk$/i.test(filename || '');
 }
@@ -1432,6 +1457,174 @@ async function createFileShareServer(options = {}) {
         await fsp.rename(srcPath, dstPath);
         recordTransfer('rename', `${safeFrom} -> ${safeTo}`, 0, null);
         sendJson(res, 200, { ok: true, from: safeFrom, to: safeTo });
+        return;
+      }
+
+      if (req.method === 'POST' && (p === '/api/move' || p === '/api/copy')) {
+        if (!canManage) {
+          sendJson(res, 403, { ok: false, error: 'MANAGE_DISABLED' });
+          return;
+        }
+        const isMove = p === '/api/move';
+        const body = await readJsonBody(req);
+        const rawItems = Array.isArray(body.items) ? body.items : [];
+        if (rawItems.length === 0) {
+          sendJson(res, 400, { ok: false, error: 'NO_ITEMS' });
+          return;
+        }
+        if (rawItems.length > 500) {
+          sendJson(res, 400, { ok: false, error: 'TOO_MANY_ITEMS' });
+          return;
+        }
+        const conflictRaw = String(body.conflict || 'rename').trim().toLowerCase();
+        const conflict = (conflictRaw === 'skip' || conflictRaw === 'overwrite' || conflictRaw === 'rename')
+          ? conflictRaw
+          : 'rename';
+        const rawToDir = String(body.toDir == null ? '' : body.toDir).trim();
+        const safeToDir = rawToDir ? sanitizeRelativePath(rawToDir) : '';
+        const dstDirPath = resolveInRoot(shareReal, safeToDir);
+        let dstDirStat;
+        try {
+          dstDirStat = await fsp.lstat(dstDirPath);
+        } catch (err) {
+          if (err.code === 'ENOENT') {
+            sendJson(res, 400, { ok: false, error: 'NOT_A_DIRECTORY' });
+            return;
+          }
+          throw err;
+        }
+        if (dstDirStat.isSymbolicLink()) {
+          sendJson(res, 403, { ok: false, error: 'SYMLINK_FORBIDDEN' });
+          return;
+        }
+        if (!dstDirStat.isDirectory()) {
+          sendJson(res, 400, { ok: false, error: 'NOT_A_DIRECTORY' });
+          return;
+        }
+
+        const completed = [];
+        const skipped = [];
+        const errors = [];
+        let lastStatus = 200;
+
+        for (const rawItem of rawItems) {
+          let safeFrom;
+          try {
+            safeFrom = sanitizeRelativePath(rawItem);
+          } catch (err) {
+            errors.push({ item: String(rawItem), error: err.message });
+            continue;
+          }
+          let srcPath;
+          try {
+            srcPath = resolveInRoot(shareReal, safeFrom);
+          } catch (err) {
+            if (err.code === 'E_PATH_OUTSIDE') lastStatus = 403;
+            errors.push({ item: safeFrom, error: err.message });
+            continue;
+          }
+          if (srcPath === shareReal) {
+            lastStatus = 403;
+            errors.push({ item: safeFrom, error: 'CANNOT_MOVE_ROOT' });
+            continue;
+          }
+          let lst;
+          try {
+            lst = await fsp.lstat(srcPath);
+          } catch (err) {
+            errors.push({ item: safeFrom, error: err.message });
+            continue;
+          }
+          if (lst.isSymbolicLink()) {
+            lastStatus = 403;
+            errors.push({ item: safeFrom, error: 'SYMLINK_FORBIDDEN' });
+            continue;
+          }
+
+          const baseName = path.basename(srcPath);
+          const candidateDst = path.join(dstDirPath, baseName);
+          if (lst.isDirectory() && isSubPath(srcPath, dstDirPath)) {
+            lastStatus = 400;
+            errors.push({ item: safeFrom, error: 'INVALID_TARGET' });
+            continue;
+          }
+          const srcParent = path.dirname(srcPath);
+          const sameDir = (process.platform === 'win32'
+            ? path.resolve(srcParent).toLowerCase() === path.resolve(dstDirPath).toLowerCase()
+            : path.resolve(srcParent) === path.resolve(dstDirPath));
+
+          if (isMove && sameDir) {
+            skipped.push(safeFrom);
+            continue;
+          }
+
+          let finalDst = candidateDst;
+          if (fs.existsSync(finalDst)) {
+            if (conflict === 'skip') {
+              skipped.push(safeFrom);
+              continue;
+            }
+            if (conflict === 'rename') {
+              finalDst = resolveUniqueTargetPath(dstDirPath, baseName);
+            }
+          }
+
+          try {
+            if (isMove) {
+              try {
+                if (conflict === 'overwrite' && fs.existsSync(finalDst) && finalDst !== srcPath) {
+                  await fsp.rm(finalDst, { recursive: true, force: true });
+                }
+                await fsp.rename(srcPath, finalDst);
+              } catch (err) {
+                if (err.code === 'EXDEV') {
+                  await fsp.cp(srcPath, finalDst, {
+                    recursive: true,
+                    force: conflict === 'overwrite',
+                    errorOnExist: false,
+                    filter: (src) => {
+                      try { return !fs.lstatSync(src).isSymbolicLink(); } catch { return false; }
+                    }
+                  });
+                  await fsp.rm(srcPath, { recursive: true, force: false });
+                } else {
+                  throw err;
+                }
+              }
+            } else {
+              await fsp.cp(srcPath, finalDst, {
+                recursive: true,
+                force: conflict === 'overwrite',
+                errorOnExist: false,
+                filter: (src) => {
+                  try { return !fs.lstatSync(src).isSymbolicLink(); } catch { return false; }
+                }
+              });
+            }
+            const relDst = path.relative(shareReal, finalDst).split(path.sep).join('/');
+            completed.push({ from: safeFrom, to: relDst });
+          } catch (err) {
+            errors.push({ item: safeFrom, error: err.message });
+          }
+        }
+
+        if (completed.length === 0 && skipped.length === 0 && errors.length > 0) {
+          sendJson(res, lastStatus !== 200 ? lastStatus : 400, {
+            ok: false,
+            error: errors[0].error,
+            [isMove ? 'moved' : 'copied']: completed,
+            skipped,
+            errors
+          });
+          return;
+        }
+        recordTransfer(isMove ? 'move' : 'copy', `${completed.length} item(s) -> ${safeToDir || '/'}`, 0, null);
+        sendJson(res, 200, {
+          ok: true,
+          [isMove ? 'moved' : 'copied']: completed,
+          skipped,
+          errors
+        });
         return;
       }
 
