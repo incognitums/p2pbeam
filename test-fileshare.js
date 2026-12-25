@@ -791,6 +791,51 @@ async function main() {
         mvJson.moved.length === 1 &&
         !fs.existsSync(path.join(mcDir, 'src', 'a.txt')) &&
         fs.existsSync(path.join(mcDir, 'dest', 'a (2).txt')));
+
+      // Quick Clipboard Sync tests
+      const clipEmpty = await req(mcFullSrv.port, '/api/clipboard');
+      const clipEmptyJson = JSON.parse(clipEmpty.buf.toString('utf8'));
+      check('GET /api/clipboard returns empty initially',
+        clipEmpty.status === 200 && clipEmptyJson.ok === true && clipEmptyJson.latest === null && Array.isArray(clipEmptyJson.items) && clipEmptyJson.items.length === 0);
+
+      const clipBad = await postJson(mcFullSrv.port, '/api/clipboard', { text: '   ', sender: 'phone' });
+      check('POST /api/clipboard rejects empty text (400)', clipBad.status === 400);
+
+      const clipTooBig = await postJson(mcFullSrv.port, '/api/clipboard', { text: 'x'.repeat(70000), sender: 'phone' });
+      check('POST /api/clipboard rejects oversize text (413)', clipTooBig.status === 413);
+
+      const clipPost1 = await postJson(mcFullSrv.port, '/api/clipboard', { text: 'hello from phone', sender: 'OPPO' });
+      const clipPost1Json = JSON.parse(clipPost1.buf.toString('utf8'));
+      const clipPost2 = await postJson(mcFullSrv.port, '/api/clipboard', { text: 'https://example.com', sender: 'PC' });
+      const clipPost2Json = JSON.parse(clipPost2.buf.toString('utf8'));
+      const clipDup = await postJson(mcFullSrv.port, '/api/clipboard', { text: 'https://example.com', sender: 'PC' });
+      const clipDupJson = JSON.parse(clipDup.buf.toString('utf8'));
+      check('POST /api/clipboard stores, orders latest-first, and deduplicates consecutive identical text',
+        clipPost1.status === 200 &&
+        clipPost1Json.item.sender === 'OPPO' &&
+        clipPost2.status === 200 &&
+        clipPost2Json.items.length === 2 &&
+        clipPost2Json.items[0].text === 'https://example.com' &&
+        clipDup.status === 200 &&
+        clipDupJson.items.length === 2);
+
+      const clipDel = await req(mcFullSrv.port, `/api/clipboard?id=${encodeURIComponent(clipPost2Json.item.id)}`, { method: 'DELETE' });
+      const clipDelJson = JSON.parse(clipDel.buf.toString('utf8'));
+      check('DELETE /api/clipboard?id=... removes only target item',
+        clipDel.status === 200 &&
+        clipDelJson.ok === true &&
+        clipDelJson.deleted === true &&
+        clipDelJson.items.length === 1 &&
+        clipDelJson.items[0].text === 'hello from phone');
+
+      const clipClear = await postJson(mcFullSrv.port, '/api/clipboard/clear', {});
+      const clipClearJson = JSON.parse(clipClear.buf.toString('utf8'));
+      check('POST /api/clipboard/clear empties clipboard history',
+        clipClear.status === 200 &&
+        clipClearJson.ok === true &&
+        clipClearJson.cleared === 1 &&
+        clipClearJson.items.length === 0 &&
+        clipClearJson.latest === null);
     } finally {
       await mcFullSrv.close();
       await mcRoSrv.close();

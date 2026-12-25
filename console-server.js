@@ -1426,6 +1426,70 @@ async function createServerConsole(options = {}) {
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/clipboard') {
+        if (!fileShareHandle || typeof fileShareHandle.getClipboard !== 'function') {
+          sendJson(res, 200, { ok: true, latest: null, items: [] });
+          return;
+        }
+        sendJson(res, 200, { ok: true, ...fileShareHandle.getClipboard() });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/clipboard') {
+        if (!fileShareHandle || typeof fileShareHandle.setClipboard !== 'function') {
+          sendJson(res, 503, { ok: false, error: 'FILE_SHARE_STOPPED' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const text = typeof body.text === 'string' ? body.text : '';
+        if (!text.trim()) {
+          sendJson(res, 400, { ok: false, error: 'EMPTY_TEXT' });
+          return;
+        }
+        if (text.length > 65536) {
+          sendJson(res, 413, { ok: false, error: 'TEXT_TOO_LARGE' });
+          return;
+        }
+        const sender = typeof body.sender === 'string' && body.sender.trim()
+          ? body.sender.trim().slice(0, 64)
+          : os.hostname();
+        const resClip = fileShareHandle.setClipboard(text, sender);
+        sendJson(res, 200, { ok: true, ...resClip });
+        return;
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/clipboard') {
+        if (!fileShareHandle || typeof fileShareHandle.clearClipboard !== 'function') {
+          sendJson(res, 200, { ok: true, latest: null, items: [] });
+          return;
+        }
+        const id = url.searchParams.get('id') || '';
+        const out = id ? fileShareHandle.deleteClipboardItem(id) : fileShareHandle.clearClipboard();
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/clipboard/delete') {
+        if (!fileShareHandle || typeof fileShareHandle.deleteClipboardItem !== 'function') {
+          sendJson(res, 503, { ok: false, error: 'FILE_SHARE_STOPPED' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const out = fileShareHandle.deleteClipboardItem(body && body.id);
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/clipboard/clear') {
+        if (!fileShareHandle || typeof fileShareHandle.clearClipboard !== 'function') {
+          sendJson(res, 503, { ok: false, error: 'FILE_SHARE_STOPPED' });
+          return;
+        }
+        const out = fileShareHandle.clearClipboard();
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/clients/revoke') {
         const body = await readJsonBody(req);
         const r = await kickAndRevokeClient(body.key, {

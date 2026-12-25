@@ -251,6 +251,30 @@ pub struct AuditHistoryEntry {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ClipboardItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub sender: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardResponse {
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub latest: Option<ClipboardItem>,
+    #[serde(default)]
+    pub items: Vec<ClipboardItem>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MountSyncInfo {
     #[serde(default)]
     pub pending_files: u64,
@@ -811,6 +835,27 @@ impl ApiClient {
 
     pub fn peer_client_logs_clear(&self) -> Result<ActionResponse, String> {
         self.post_json("/api/peer-client/logs/clear", &EmptyBody {})
+    }
+
+    pub fn get_clipboard(&self) -> Result<ClipboardResponse, String> {
+        self.get_json("/api/clipboard")
+    }
+
+    pub fn post_clipboard(&self, text: &str, sender: &str) -> Result<ClipboardResponse, String> {
+        let body = serde_json::json!({
+            "text": text,
+            "sender": sender,
+        });
+        self.post_json("/api/clipboard", &body)
+    }
+
+    pub fn delete_clipboard_item(&self, id: &str) -> Result<ClipboardResponse, String> {
+        let body = serde_json::json!({ "id": id });
+        self.post_json("/api/clipboard/delete", &body)
+    }
+
+    pub fn clear_clipboard(&self) -> Result<ClipboardResponse, String> {
+        self.post_json("/api/clipboard/clear", &EmptyBody {})
     }
 
     pub fn peer_client_airdrive_mount(&self, local_port: Option<u16>) -> Result<ActionResponse, String> {

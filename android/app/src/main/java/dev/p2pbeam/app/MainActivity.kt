@@ -307,6 +307,41 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         }
     }
 
+    private val exportBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        thread {
+            val res = AppBackupManager.exportToUri(applicationContext, uri)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                res.onSuccess {
+                    Toast.makeText(this, "Backup exported successfully", Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(this, "Export failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private val importBackupLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        thread {
+            val res = AppBackupManager.importFromUri(applicationContext, uri)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                res.onSuccess { sum ->
+                    renderSavedPeers()
+                    Toast.makeText(
+                        this,
+                        "Restored ${sum.savedPeers} device(s), ${sum.playlists} playlist(s), ${sum.bookmarks} bookmark(s), ${sum.audioChannels} channel(s)",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(this, "Import failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     private val openTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             LocalStorageManager.setSafDestination(applicationContext, uri)
@@ -416,6 +451,11 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+        }
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
+            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
 
         val hd = { v: Int -> FileViewUi.dp(this, v) }
@@ -1390,8 +1430,29 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         ) {
             if (isConnectedSession) confirmDisconnect() else showConnectPage()
         }
+        val btnQuickClipboard = FileViewUi.pillButton(
+            context = this,
+            text = "📋 Note",
+            bgHex = "#1E293B",
+            textSizeSp = 11.5f,
+            padHDp = 9,
+            padVDp = 4,
+            radiusDp = 8,
+        ) {
+            if (!isConnectedSession) {
+                Toast.makeText(this, "Connect to a PC first to sync notes", Toast.LENGTH_SHORT).show()
+            } else {
+                showClipboardSyncDialog()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = d(6) }
+        }
         quickBtnRow.addView(btnQuickLogs)
         quickBtnRow.addView(btnQuickStorage)
+        quickBtnRow.addView(btnQuickClipboard)
         quickBtnRow.addView(quickSpacer)
         quickBtnRow.addView(btnQuickDisconnect)
         quickBar.addView(quickInfoRow)
@@ -3652,6 +3713,34 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 },
             ),
             SheetAction(
+                icon = "📋",
+                title = "Quick Clipboard Sync",
+                subtitle = "Send or receive text/links between PC and phone",
+                onClick = {
+                    if (!isConnectedSession) {
+                        Toast.makeText(this, "Connect to a PC first to sync clipboard", Toast.LENGTH_SHORT).show()
+                    } else {
+                        showClipboardSyncDialog()
+                    }
+                },
+            ),
+            SheetAction(
+                icon = "📸",
+                title = "Photo / Folder Backup",
+                subtitle = if (PhotoBackupManager.isAutoBackupEnabled(applicationContext)) {
+                    "Auto-backup ON · ${PhotoBackupManager.getConfig(applicationContext).remoteDir}"
+                } else {
+                    "Incremental backup from phone folder to PC (Zero-Cloud)"
+                },
+                onClick = { showPhotoBackupDialog() },
+            ),
+            SheetAction(
+                icon = "💾",
+                title = "Backup / Restore Data",
+                subtitle = "Export or import Saved Devices, Playlists, Bookmarks & Audio Channels (.json)",
+                onClick = { showBackupRestoreDialog() },
+            ),
+            SheetAction(
                 icon = "🔐",
                 title = "Share Security",
                 subtitle = "Lock: ${if (securityPrefs.requireAuthToShare) "ON" else "OFF"} · Auto-Stop: ${ShareSecurityPrefs.autoStopLabel(securityPrefs.autoStopMinutes)} · Fresh QR: ${if (securityPrefs.freshCodeEverySession) "ON" else "OFF"} · App Lock: ${if (securityPrefs.lockAppOnOpen) "ON" else "OFF"}",
@@ -4297,6 +4386,19 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         updateSessionShareButton()
         startSessionWatcher()
         loadRemoteList("")
+        if (PhotoBackupManager.shouldRunAutoBackup(applicationContext) && currentAccessMode != "readonly") {
+            thread {
+                val res = PhotoBackupManager.runIncrementalBackup(applicationContext, fileShareUrl)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    res.onSuccess { r ->
+                        if (r.queued > 0) {
+                            Toast.makeText(this, "Auto-backup queued ${r.queued} new file(s)", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun openOfflineLocalManager() {
@@ -4515,23 +4617,44 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 lowName.endsWith(".jpg") || lowName.endsWith(".jpeg") ||
                     lowName.endsWith(".png") || lowName.endsWith(".webp") || lowName.endsWith(".gif")
                 )
-            val thumbKey = if (isThumbImage) {
+            val isThumbVideo = !entry.isDir && entry.filePath != null && (
+                lowName.endsWith(".mp4") || lowName.endsWith(".mkv") ||
+                    lowName.endsWith(".webm") || lowName.endsWith(".mov") || lowName.endsWith(".3gp")
+                )
+            val thumbKey = if (isThumbImage || isThumbVideo) {
                 entry.filePath ?: entry.contentUri?.toString()
             } else {
                 null
             }
-            val thumbLoader: (() -> android.graphics.Bitmap?)? = if (thumbKey != null) {
-                {
-                    FileViewUi.decodeScaledBitmap({
-                        when {
-                            entry.filePath != null -> File(entry.filePath).inputStream()
-                            entry.contentUri != null -> contentResolver.openInputStream(entry.contentUri)
-                            else -> null
-                        }
-                    })
+            val thumbLoader: (() -> android.graphics.Bitmap?)? = when {
+                thumbKey != null && isThumbImage -> {
+                    {
+                        FileViewUi.decodeScaledBitmap({
+                            when {
+                                entry.filePath != null -> File(entry.filePath).inputStream()
+                                entry.contentUri != null -> contentResolver.openInputStream(entry.contentUri)
+                                else -> null
+                            }
+                        })
+                    }
                 }
-            } else {
-                null
+                thumbKey != null && isThumbVideo -> {
+                    {
+                        val mmr = android.media.MediaMetadataRetriever()
+                        try {
+                            mmr.setDataSource(entry.filePath)
+                            val frame = mmr.getFrameAtTime(1_000_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            if (frame != null) {
+                                android.graphics.Bitmap.createScaledBitmap(frame, 96, 96, true)
+                            } else null
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            runCatching { mmr.release() }
+                        }
+                    }
+                }
+                else -> null
             }
 
             val isMedia = !entry.isDir && !entry.isApk &&
@@ -5532,6 +5655,26 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             }
             detailButtons.add("Actions ▾" to { showEntryActions(entry) })
 
+            val lowName = entry.name.lowercase(Locale.US)
+            val isRemoteThumbImg = !isDir && entry.size in 1L..(8L * 1024L * 1024L) && (
+                lowName.endsWith(".jpg") || lowName.endsWith(".jpeg") ||
+                    lowName.endsWith(".png") || lowName.endsWith(".webp") || lowName.endsWith(".gif")
+                )
+            val remoteThumbKey = if (isRemoteThumbImg) "remote:$connectedHost:$rel:${entry.size}" else null
+            val remoteThumbLoader: (() -> android.graphics.Bitmap?)? = if (isRemoteThumbImg) {
+                {
+                    FileViewUi.decodeScaledBitmap({
+                        val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 5000
+                            readTimeout = 8000
+                        }
+                        if (conn.responseCode in 200..299) conn.inputStream else null
+                    })
+                }
+            } else {
+                null
+            }
+
             DisplayFileItem(
                 name = entry.name,
                 isDir = isDir,
@@ -5546,6 +5689,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 primaryIconResId = R.drawable.ic_download_tray,
                 primaryShowTextWithIcon = isDir,
                 showMoreButton = !isMultiSelectMode,
+                thumbKey = remoteThumbKey,
+                thumbLoader = remoteThumbLoader,
                 selectable = isMultiSelectMode,
                 selected = isSelected,
                 onToggleSelect = { toggleRemoteSelection(entry.name) },
@@ -8566,6 +8711,404 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         }
     }
 
+    private fun showBackupRestoreDialog() {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd", Locale.US).format(java.util.Date())
+        AlertDialog.Builder(this)
+            .setTitle("Backup / Restore Data")
+            .setMessage(
+                "Export or restore your Saved Devices, Playlists, Audio Bookmarks, Saved PC Audio Channels, and Photo Backup settings.\n\n" +
+                    "Auth tokens and private identity keys are never exported.",
+            )
+            .setPositiveButton("Export (.json)") { _, _ ->
+                suppressNextAppLock = true
+                exportBackupLauncher.launch("p2pbeam-backup-$stamp.json")
+            }
+            .setNeutralButton("Import (.json)") { _, _ ->
+                suppressNextAppLock = true
+                importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showClipboardSyncDialog() {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val localClip = runCatching { cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty() }.getOrDefault("")
+
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+        val hd = { v: Int -> FileViewUi.dp(this, v) }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(hd(18), hd(14), hd(18), hd(24))
+        }
+
+        // Header row
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = hd(10) }
+        }
+        headerRow.addView(TextView(this).apply {
+            text = "📋 Clipboard Sync"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F8FAFC"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val btnClear = TextView(this).apply {
+            text = "Clear"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setPadding(hd(10), hd(6), hd(10), hd(6))
+            background = FileViewUi.ripplePill("#2A1215", hd(8).toFloat())
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = hd(8) }
+        }
+        val btnRefresh = TextView(this).apply {
+            text = "↻ Refresh"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(hd(10), hd(6), hd(10), hd(6))
+            background = FileViewUi.ripplePill("#1E293B", hd(8).toFloat())
+            isClickable = true
+            isFocusable = true
+        }
+        headerRow.addView(btnClear)
+        headerRow.addView(btnRefresh)
+        root.addView(headerRow)
+
+        val inputEt = EditText(this).apply {
+            hint = "Type or paste text / link to send to PC..."
+            setText(localClip)
+            minLines = 2
+            maxLines = 4
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            setPadding(hd(12), hd(10), hd(12), hd(10))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.parseColor("#1E293B"))
+                setStroke(hd(1), Color.parseColor("#334155"))
+                cornerRadius = hd(10).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = hd(10) }
+        }
+        root.addView(inputEt)
+
+        val btnSend = FileViewUi.pillButton(
+            context = this,
+            text = "Send to PC",
+            bgHex = "#2563EB",
+            textColorHex = "#FFFFFF",
+            textSizeSp = 13.5f,
+            padHDp = 14,
+            padVDp = 10,
+            radiusDp = 10,
+            bold = true,
+        ) {}
+        btnSend.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = hd(14) }
+        root.addView(btnSend)
+
+        root.addView(TextView(this).apply {
+            text = "Recent History (Last 10)"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = hd(8) }
+        })
+
+        val historyContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val historyLoading = TextView(this).apply {
+            text = "Loading history..."
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#64748B"))
+        }
+        historyContainer.addView(historyLoading)
+        root.addView(historyContainer)
+
+        fun loadHistory() {
+            thread {
+                val res = runCatching {
+                    val conn = (URL("$fileShareUrl/api/clipboard").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 8000
+                        setRequestProperty("Connection", "close")
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.bufferedReader()?.readText().orEmpty()
+                    conn.disconnect()
+                    code to body
+                }
+                runOnUiThread {
+                    if (!dialog.isShowing) return@runOnUiThread
+                    historyContainer.removeAllViews()
+                    val pair = res.getOrNull()
+                    if (pair == null || pair.first !in 200..299) {
+                        val errTxt = pair?.let { "HTTP ${it.first}" } ?: (res.exceptionOrNull()?.message ?: "network error")
+                        historyContainer.addView(TextView(this).apply {
+                            text = "Could not load clipboard history ($errTxt)"
+                            textSize = 12.5f
+                            setTextColor(Color.parseColor("#F87171"))
+                        })
+                        return@runOnUiThread
+                    }
+                    val items = runCatching { JSONObject(pair.second).optJSONArray("items") }.getOrNull()
+                    val count = minOf(items?.length() ?: 0, 10)
+                    if (items == null || count == 0) {
+                        historyContainer.addView(TextView(this).apply {
+                            text = "No synced notes yet. Send one above or from PC."
+                            textSize = 12.5f
+                            setTextColor(Color.parseColor("#64748B"))
+                        })
+                        return@runOnUiThread
+                    }
+                    for (i in 0 until count) {
+                        val obj = items.optJSONObject(i) ?: continue
+                        val itemId = obj.optString("id")
+                        val txt = obj.optString("text")
+                        val sender = obj.optString("sender", "peer")
+                        val num = i + 1
+                        val row = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(hd(12), hd(9), hd(12), hd(9))
+                            background = android.graphics.drawable.GradientDrawable().apply {
+                                setColor(Color.parseColor("#1E293B"))
+                                setStroke(hd(1), Color.parseColor("#334155"))
+                                cornerRadius = hd(10).toFloat()
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { bottomMargin = hd(6) }
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                copyToClipboard("Synced Note #$num", txt)
+                            }
+                        }
+                        val metaRow = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                        }
+                        metaRow.addView(TextView(this).apply {
+                            text = "#$num"
+                            textSize = 11.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(Color.parseColor("#38BDF8"))
+                            setPadding(0, 0, hd(8), 0)
+                        })
+                        metaRow.addView(TextView(this).apply {
+                            text = sender
+                            textSize = 11.5f
+                            setTextColor(Color.parseColor("#10B981"))
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                        metaRow.addView(TextView(this).apply {
+                            text = "Tap to copy"
+                            textSize = 11f
+                            setTextColor(Color.parseColor("#64748B"))
+                            setPadding(0, 0, hd(8), 0)
+                        })
+                        if (itemId.isNotBlank()) {
+                            metaRow.addView(TextView(this).apply {
+                                text = "✕"
+                                textSize = 12f
+                                setTypeface(null, Typeface.BOLD)
+                                setTextColor(Color.parseColor("#FCA5A5"))
+                                setPadding(hd(8), hd(2), hd(8), hd(2))
+                                background = FileViewUi.ripplePill("#2A1215", hd(6).toFloat())
+                                isClickable = true
+                                isFocusable = true
+                                setOnClickListener {
+                                    thread {
+                                        val delRes = runCatching {
+                                            fileSharePostJson("/api/clipboard/delete", JSONObject().put("id", itemId))
+                                        }
+                                        runOnUiThread {
+                                            val pair = delRes.getOrNull()
+                                            if (pair != null && pair.first in 200..299 && pair.second.optBoolean("ok", true)) {
+                                                Toast.makeText(this@MainActivity, "Deleted #$num", Toast.LENGTH_SHORT).show()
+                                                loadHistory()
+                                            } else {
+                                                val err = pair?.let { it.second.optString("error", "HTTP ${it.first}") }
+                                                    ?: (delRes.exceptionOrNull()?.message ?: "network error")
+                                                Toast.makeText(this@MainActivity, "Delete failed: $err", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            })
+                        }
+                        val preview = if (txt.length > 180) txt.take(180) + "..." else txt
+                        row.addView(metaRow)
+                        row.addView(TextView(this).apply {
+                            text = preview
+                            textSize = 13f
+                            setTextColor(Color.parseColor("#E2E8F0"))
+                            setPadding(0, hd(4), 0, 0)
+                        })
+                        historyContainer.addView(row)
+                    }
+                }
+            }
+        }
+
+        btnRefresh.setOnClickListener { loadHistory() }
+        btnClear.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Clear clipboard history?")
+                .setMessage("Remove all synced notes from PC and phone?")
+                .setPositiveButton("Clear All") { _, _ ->
+                    thread {
+                        val clrRes = runCatching {
+                            fileSharePostJson("/api/clipboard/clear", JSONObject())
+                        }
+                        runOnUiThread {
+                            val pair = clrRes.getOrNull()
+                            if (pair != null && pair.first in 200..299 && pair.second.optBoolean("ok", true)) {
+                                Toast.makeText(this, "Clipboard history cleared", Toast.LENGTH_SHORT).show()
+                                loadHistory()
+                            } else {
+                                val err = pair?.let { it.second.optString("error", "HTTP ${it.first}") }
+                                    ?: (clrRes.exceptionOrNull()?.message ?: "network error")
+                                Toast.makeText(this, "Clear failed: $err", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        btnSend.setOnClickListener {
+            val text = inputEt.text?.toString().orEmpty()
+            if (text.isBlank()) {
+                Toast.makeText(this, "Enter text first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            btnSend.isEnabled = false
+            thread {
+                val res = runCatching {
+                    val payload = JSONObject().put("text", text).put("sender", Build.MODEL ?: "Android")
+                    fileSharePostJson("/api/clipboard", payload)
+                }
+                runOnUiThread {
+                    btnSend.isEnabled = true
+                    val pair = res.getOrNull()
+                    if (pair != null && pair.first in 200..299 && pair.second.optBoolean("ok", true)) {
+                        Toast.makeText(this, "Sent note to PC", Toast.LENGTH_SHORT).show()
+                        inputEt.setText("")
+                        loadHistory()
+                    } else {
+                        val err = pair?.let { it.second.optString("error", "HTTP ${it.first}") }
+                            ?: (res.exceptionOrNull()?.message ?: "network error")
+                        Toast.makeText(this, "Failed to send note: $err", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(root)
+        }
+        dialog.setContentView(scroll)
+        dialog.show()
+        loadHistory()
+    }
+
+    private fun showPhotoBackupDialog() {
+        val cfg = PhotoBackupManager.getConfig(applicationContext)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(FileViewUi.dp(this@MainActivity, 18), FileViewUi.dp(this@MainActivity, 12), FileViewUi.dp(this@MainActivity, 18), 0)
+        }
+        val srcInput = EditText(this).apply {
+            hint = "Local source folder path"
+            setText(cfg.sourcePath)
+            isSingleLine = true
+            setTextColor(Color.parseColor("#F1F5F9"))
+        }
+        val dstInput = EditText(this).apply {
+            hint = "Remote folder (e.g. PhoneBackup/MyPhone)"
+            setText(cfg.remoteDir)
+            isSingleLine = true
+            setTextColor(Color.parseColor("#F1F5F9"))
+        }
+        val autoSwitch = android.widget.CheckBox(this).apply {
+            text = "Auto-backup when connected (incremental)"
+            isChecked = cfg.enabled
+            setTextColor(Color.parseColor("#E2E8F0"))
+        }
+        container.addView(TextView(this).apply { text = "Local folder:"; textSize = 12f; setTextColor(Color.parseColor("#94A3B8")) })
+        container.addView(srcInput)
+        container.addView(TextView(this).apply { text = "Remote PC folder:"; textSize = 12f; setTextColor(Color.parseColor("#94A3B8")); setPadding(0, 12, 0, 0) })
+        container.addView(dstInput)
+        container.addView(autoSwitch)
+
+        AlertDialog.Builder(this)
+            .setTitle("📸 Photo / Folder Backup")
+            .setView(container)
+            .setPositiveButton("Backup Now") { _, _ ->
+                PhotoBackupManager.saveConfig(
+                    applicationContext,
+                    autoSwitch.isChecked,
+                    srcInput.text?.toString().orEmpty(),
+                    dstInput.text?.toString().orEmpty(),
+                )
+                if (!isConnectedSession || currentAccessMode == "readonly") {
+                    Toast.makeText(this, "Saved! Connect to PC (upload/full mode) to run backup.", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                Toast.makeText(this, "Scanning for new files...", Toast.LENGTH_SHORT).show()
+                thread {
+                    val res = PhotoBackupManager.runIncrementalBackup(applicationContext, fileShareUrl)
+                    runOnUiThread {
+                        res.onSuccess { r ->
+                            Toast.makeText(
+                                this,
+                                "Backup: ${r.queued} queued, ${r.skippedAlreadyExists} already on PC (${r.remoteDir})",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }.onFailure { err ->
+                            Toast.makeText(this, "Backup failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .setNeutralButton("Save Only") { _, _ ->
+                PhotoBackupManager.saveConfig(
+                    applicationContext,
+                    autoSwitch.isChecked,
+                    srcInput.text?.toString().orEmpty(),
+                    dstInput.text?.toString().orEmpty(),
+                )
+                Toast.makeText(this, "Backup settings saved", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun confirmApkInstall(apkFile: File, sha256: String) {
         if (!BuildConfig.ENABLE_IN_APP_UPDATER) {
             AlertDialog.Builder(this)
@@ -8574,6 +9117,15 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                     "File: ${apkFile.name}\nPath: ${apkFile.absolutePath}\nSHA-256: $sha256\n\n" +
                         "Verify this checksum matches the sender. To install this APK, open it from your device's Files app.",
                 )
+                .setNeutralButton("📂 Open in Files") { _, _ ->
+                    suppressNextAppLock = true
+                    val opened = runCatching {
+                        startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+                    }.isSuccess
+                    if (!opened) {
+                        Toast.makeText(this, "Open your Files app > Download/p2pbeam", Toast.LENGTH_LONG).show()
+                    }
+                }
                 .setPositiveButton("OK", null)
                 .show()
             return

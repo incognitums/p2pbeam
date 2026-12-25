@@ -211,6 +211,7 @@ enum ActiveTab {
     ConnectPeer,
     ClientsSecurity,
     PcAudio,
+    Clipboard,
     Logs,
 }
 
@@ -222,6 +223,7 @@ impl ActiveTab {
             ActiveTab::ConnectPeer => "Connect to Peer",
             ActiveTab::ClientsSecurity => "Clients & Security",
             ActiveTab::PcAudio => "PC Audio",
+            ActiveTab::Clipboard => "Clipboard",
             ActiveTab::Logs => "Live Logs",
         }
     }
@@ -234,6 +236,7 @@ struct AppState {
     peer_status: Option<PeerClientStatusResponse>,
     peer_preview: Option<PeerPreviewResponse>,
     logs: Option<LogsResponse>,
+    clipboard: Option<api::ClipboardResponse>,
     pairing_code: Option<String>,
     pairing_dirty: bool,
     toast: Option<(String, bool, Instant)>,
@@ -272,6 +275,10 @@ enum WorkerCmd {
     PickPeerFile,
     OpenWebConsole,
     FetchLogs,
+    FetchClipboard,
+    SendClipboard { text: String },
+    DeleteClipboardItem { id: String },
+    ClearClipboard,
     RestartConsoleServer,
 }
 
@@ -290,6 +297,8 @@ struct DesktopApp {
     fs_access_mode: String,
     fs_max_file_mb: String,
     fs_daily_quota_mb: String,
+    clipboard_draft: String,
+    clipboard_copied_feedback: Option<(usize, Instant)>,
 
     // Pairing form state
     pair_passphrase: String,
@@ -537,6 +546,8 @@ impl DesktopApp {
             fs_access_mode: "upload".to_string(),
             fs_max_file_mb: "4096".to_string(),
             fs_daily_quota_mb: "20480".to_string(),
+            clipboard_draft: String::new(),
+            clipboard_copied_feedback: None,
             pair_passphrase: String::new(),
             peer_pair_input: String::new(),
             peer_passphrase: String::new(),
@@ -652,6 +663,9 @@ fn refresh_snapshot(client: &ApiClient, state: &Arc<Mutex<AppState>>) {
     }
     if let Ok(c) = client.get_clients() {
         state.lock().unwrap().clients = Some(c);
+    }
+    if let Ok(cb) = client.get_clipboard() {
+        state.lock().unwrap().clipboard = Some(cb);
     }
     if let Ok(ps) = client.peer_client_status() {
         state.lock().unwrap().peer_status = Some(ps);
@@ -1031,6 +1045,44 @@ fn handle_worker_cmd(client: &ApiClient, state: &Arc<Mutex<AppState>>, cmd: Work
                 state.lock().unwrap().logs = Some(logs);
             }
             Err(e) => set_worker_toast(state, e, true),
+        },
+        WorkerCmd::FetchClipboard => match client.get_clipboard() {
+            Ok(cb) => {
+                state.lock().unwrap().clipboard = Some(cb);
+                set_worker_toast(state, "Clipboard refreshed", false);
+            }
+            Err(e) => set_worker_toast(state, format!("Clipboard fetch failed: {e}"), true),
+        },
+        WorkerCmd::SendClipboard { text } => {
+            let sender = state
+                .lock()
+                .unwrap()
+                .status
+                .as_ref()
+                .map(|s| s.hostname.clone())
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "PC".to_string());
+            match client.post_clipboard(&text, &sender) {
+                Ok(cb) => {
+                    state.lock().unwrap().clipboard = Some(cb);
+                    set_worker_toast(state, "Sent note to phone", false);
+                }
+                Err(e) => set_worker_toast(state, format!("Clipboard send failed: {e}"), true),
+            }
+        }
+        WorkerCmd::DeleteClipboardItem { id } => match client.delete_clipboard_item(&id) {
+            Ok(cb) => {
+                state.lock().unwrap().clipboard = Some(cb);
+                set_worker_toast(state, "Removed clipboard item", false);
+            }
+            Err(e) => set_worker_toast(state, format!("Delete failed: {e}"), true),
+        },
+        WorkerCmd::ClearClipboard => match client.clear_clipboard() {
+            Ok(cb) => {
+                state.lock().unwrap().clipboard = Some(cb);
+                set_worker_toast(state, "Cleared all clipboard history", false);
+            }
+            Err(e) => set_worker_toast(state, format!("Clear failed: {e}"), true),
         },
         WorkerCmd::RestartConsoleServer => match client.restart_console_server() {
             Ok(st) => {
@@ -1602,6 +1654,29 @@ impl eframe::App for DesktopApp {
                     }
                 }
                 ui.add_space(4.0);
+                let clip_count = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .clipboard
+                    .as_ref()
+                    .map(|c| c.items.len().min(10))
+                    .unwrap_or(0);
+                let clip_badge = if clip_count > 0 {
+                    Some((format!("{clip_count}"), false))
+                } else {
+                    None
+                };
+                if nav_item(
+                    ui,
+                    self.active_tab == ActiveTab::Clipboard,
+                    "Clipboard",
+                    clip_badge.as_ref().map(|(s, a)| (s.as_str(), *a)),
+                ) {
+                    self.active_tab = ActiveTab::Clipboard;
+                    let _ = self.cmd_tx.send(WorkerCmd::FetchClipboard);
+                }
+                ui.add_space(4.0);
                 if nav_item(ui, self.active_tab == ActiveTab::Logs, "Live Logs", None) {
                     self.active_tab = ActiveTab::Logs;
                     let _ = self.cmd_tx.send(WorkerCmd::FetchLogs);
@@ -1751,21 +1826,6 @@ impl eframe::App for DesktopApp {
                     });
                 });
 
-                if let Some((msg, is_err)) = toast {
-                    ui.add_space(6.0);
-                    let col = if is_err { COLOR_DANGER } else { ACCENT_EMERALD };
-                    ui.horizontal(|ui| {
-                        status_dot(ui, col, 3.5);
-                        ui.label(RichText::new(msg).size(12.0).color(col));
-                    });
-                } else if let Some(err) = last_error.as_deref() {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        status_dot(ui, COLOR_DANGER, 3.5);
-                        ui.label(RichText::new(err).size(12.0).color(COLOR_DANGER));
-                    });
-                }
-
                 ui.add_space(12.0);
 
                 ScrollArea::vertical().show(ui, |ui| match self.active_tab {
@@ -1792,11 +1852,46 @@ impl eframe::App for DesktopApp {
                     ActiveTab::PcAudio => {
                         self.render_pc_audio_tab(ui, status.as_ref());
                     }
+                    ActiveTab::Clipboard => {
+                        self.render_clipboard_tab(ui, fs_running);
+                    }
                     ActiveTab::Logs => {
                         self.render_logs_tab(ui, logs.as_ref());
                     }
                 });
             });
+
+        // Floating non-shifting toast / error overlay (bottom-right)
+        let overlay_toast: Option<(String, bool)> = toast
+            .map(|(m, e)| (m, e))
+            .or_else(|| last_error.as_deref().map(|e| (e.to_string(), true)));
+        if let Some((msg, is_err)) = overlay_toast {
+            let fg = if is_err { COLOR_DANGER } else { ACCENT_EMERALD };
+            let bg = Color32::from_rgb(0x11, 0x19, 0x2B);
+            egui::Area::new(egui::Id::new("main_toast_overlay"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-20.0, -18.0])
+                .order(egui::Order::Foreground)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0, fg))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(14, 9))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 4],
+                            blur: 14,
+                            spread: 0,
+                            color: Color32::from_black_alpha(120),
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                status_dot(ui, fg, 3.5);
+                                ui.label(RichText::new(msg).size(12.0).strong().color(fg));
+                            });
+                        });
+                });
+        }
     }
 }
 
@@ -3315,6 +3410,177 @@ impl DesktopApp {
                     }
                 });
             });
+        });
+    }
+
+    fn render_clipboard_tab(&mut self, ui: &mut egui::Ui, fs_running: bool) {
+        let items: Vec<api::ClipboardItem> = self
+            .state
+            .lock()
+            .unwrap()
+            .clipboard
+            .as_ref()
+            .map(|c| c.items.iter().take(10).cloned().collect())
+            .unwrap_or_default();
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("SEND NOTE / LINK TO PHONE")
+                        .size(12.0)
+                        .strong()
+                        .color(ACCENT_CYAN),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Refresh").clicked() {
+                        let _ = self.cmd_tx.send(WorkerCmd::FetchClipboard);
+                    }
+                    if danger_button_enabled(ui, "Clear All", fs_running && !items.is_empty()).clicked() {
+                        self.clipboard_copied_feedback = None;
+                        let _ = self.cmd_tx.send(WorkerCmd::ClearClipboard);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.clipboard_draft)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Type or paste text / link to send to your phone..."),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if primary_button_enabled(ui, "Send to Phone", fs_running).clicked() {
+                    let to_send = self.clipboard_draft.trim().to_string();
+                    if !to_send.is_empty() {
+                        let _ = self.cmd_tx.send(WorkerCmd::SendClipboard { text: to_send });
+                        self.clipboard_draft.clear();
+                    }
+                }
+                if ui.add_enabled(fs_running, egui::Button::new("Paste & Send")).clicked() {
+                    let cb_text = arboard::Clipboard::new()
+                        .and_then(|mut cb| cb.get_text())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    if !cb_text.is_empty() {
+                        let _ = self.cmd_tx.send(WorkerCmd::SendClipboard { text: cb_text });
+                    } else {
+                        set_worker_toast(&self.state, "Windows clipboard is empty", true);
+                    }
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("RECENT CLIPBOARD HISTORY (LAST 10)")
+                        .size(12.0)
+                        .strong()
+                        .color(ACCENT_CYAN),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pill_info(ui, &format!("{}", items.len()));
+                });
+            });
+            ui.add_space(8.0);
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("No synced clipboard items yet. Send a note from PC or phone to start.")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
+            } else {
+                let mut clear_feedback = false;
+                for (idx, item) in items.iter().enumerate() {
+                    let num = idx + 1;
+                    let is_copied = match self.clipboard_copied_feedback {
+                        Some((copied_idx, ts)) if copied_idx == idx => {
+                            if ts.elapsed() < Duration::from_secs(2) {
+                                ui.ctx().request_repaint_after(Duration::from_millis(250));
+                                true
+                            } else {
+                                clear_feedback = true;
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    inner_row_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            pill_info(ui, &format!("#{num}"));
+                            pill_live(ui, if item.sender.is_empty() { "peer" } else { &item.sender });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let del_btn = egui::Button::new(
+                                    RichText::new("X")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(COLOR_DANGER),
+                                )
+                                .fill(Color32::from_rgb(0x2A, 0x12, 0x15))
+                                .stroke(Stroke::new(1.0, Color32::from_rgb(0x7F, 0x1D, 0x1D)))
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .min_size(Vec2::new(30.0, 26.0));
+                                if ui.add(del_btn).clicked() {
+                                    self.clipboard_copied_feedback = None;
+                                    let _ = self.cmd_tx.send(WorkerCmd::DeleteClipboardItem {
+                                        id: item.id.clone(),
+                                    });
+                                }
+                                let (btn_text, btn_fill, btn_stroke) = if is_copied {
+                                    (
+                                        "Copied!",
+                                        ui_theme::BTN_SUCCESS,
+                                        Stroke::new(1.0, ACCENT_EMERALD),
+                                    )
+                                } else {
+                                    (
+                                        "Copy",
+                                        ui_theme::BTN_SLATE,
+                                        Stroke::new(1.0, ACCENT_CYAN),
+                                    )
+                                };
+                                let btn = egui::Button::new(
+                                    RichText::new(btn_text)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(btn_fill)
+                                .stroke(btn_stroke)
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .min_size(Vec2::new(76.0, 26.0));
+                                if ui.add(btn).clicked() {
+                                    ui.ctx().copy_text(item.text.clone());
+                                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                                        let _ = cb.set_text(item.text.clone());
+                                    }
+                                    self.clipboard_copied_feedback = Some((idx, Instant::now()));
+                                    set_worker_toast(
+                                        &self.state,
+                                        format!("Copied #{num} to clipboard"),
+                                        false,
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        let preview = if item.text.chars().count() > 300 {
+                            format!("{}...", item.text.chars().take(300).collect::<String>())
+                        } else {
+                            item.text.clone()
+                        };
+                        ui.label(RichText::new(preview).size(12.5).color(TEXT_PRIMARY));
+                    });
+                    ui.add_space(6.0);
+                }
+                if clear_feedback {
+                    self.clipboard_copied_feedback = None;
+                }
+            }
         });
     }
 

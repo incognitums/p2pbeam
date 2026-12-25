@@ -623,6 +623,61 @@ object FileViewUi {
                 textSize = 20f
                 setPadding(0, 0, dp(context, 10), 0)
             }
+            val thumbKey = item.thumbKey
+            val thumbLoader = item.thumbLoader
+            if (thumbKey != null && thumbLoader != null) {
+                val thumbSize = dp(context, 40)
+                val thumbFrame = FrameLayout(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(thumbSize, thumbSize).apply {
+                        marginEnd = dp(context, 10)
+                    }
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#162036"))
+                        cornerRadius = dp(context, 8).toFloat()
+                    }
+                    clipToOutline = true
+                }
+                iconTv.setPadding(0, 0, 0, 0)
+                iconTv.gravity = Gravity.CENTER
+                iconTv.layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                val thumbIv = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    tag = thumbKey
+                    visibility = View.GONE
+                }
+                val cached = thumbCache.get(thumbKey)
+                if (cached != null) {
+                    thumbIv.setImageBitmap(cached)
+                    thumbIv.visibility = View.VISIBLE
+                    iconTv.visibility = View.GONE
+                } else {
+                    thumbExecutor.execute {
+                        val bmp = runCatching { thumbLoader() }.getOrNull()
+                        if (bmp != null) {
+                            thumbCache.put(thumbKey, bmp)
+                            mainHandler.post {
+                                if (thumbIv.tag == thumbKey) {
+                                    thumbIv.setImageBitmap(bmp)
+                                    thumbIv.visibility = View.VISIBLE
+                                    iconTv.visibility = View.GONE
+                                }
+                            }
+                        }
+                    }
+                }
+                thumbFrame.addView(iconTv)
+                thumbFrame.addView(thumbIv)
+                tapArea.addView(thumbFrame)
+            } else {
+                tapArea.addView(iconTv)
+            }
             val infoCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -641,7 +696,6 @@ object FileViewUi {
                 setTextColor(Color.parseColor(if (item.isApk) "#FBBF24" else "#8B9DC3"))
                 setPadding(0, dp(context, 2), 0, 0)
             })
-            tapArea.addView(iconTv)
             tapArea.addView(infoCol)
             rowCard.addView(tapArea)
 

@@ -45,7 +45,47 @@ pub fn apply_dark_navy_theme(ctx: &egui::Context) {
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.interact_size.y = 30.0;
     ctx.set_style(style);
+
+    install_system_thai_fallback_font(ctx);
 }
+
+#[cfg(windows)]
+fn install_system_thai_fallback_font(ctx: &egui::Context) {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let fonts_dir = std::path::Path::new(&windir).join("Fonts");
+    let candidates = ["LeelawUI.ttf", "leelawad.ttf", "tahoma.ttf"];
+    let mut loaded: Option<Vec<u8>> = None;
+    for name in candidates {
+        let p = fonts_dir.join(name);
+        if let Ok(bytes) = std::fs::read(&p) {
+            if !bytes.is_empty() {
+                loaded = Some(bytes);
+                break;
+            }
+        }
+    }
+    if let Some(bytes) = loaded {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "thai_fallback".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .push("thai_fallback".to_owned());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .push("thai_fallback".to_owned());
+        ctx.set_fonts(fonts);
+    }
+}
+
+#[cfg(not(windows))]
+fn install_system_thai_fallback_font(_ctx: &egui::Context) {}
 
 pub fn card_frame() -> Frame {
     Frame::new()
