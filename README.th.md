@@ -31,13 +31,19 @@
 
 ---
 
-## จุดเด่นหลัก (`v0.6.21` CLI / `v0.6.21-slim` Android)
+## จุดเด่นหลัก (`v0.6.30` CLI & Desktop / `v0.6.30-slim` Android)
 
+- **แอป Desktop แบบ Native Rust (`p2pbeam-desktop.exe`):** หน้าต่าง Windows แท้ (`eframe`/`egui`, ไฟล์เดียว ~6 MB, รองรับฟอนต์ภาษาไทย), **System Tray** (`Start with Windows` & `Restart Console Server`), Sidebar เลื่อนได้ไม่ทับ footer, **Floating Air-Drive Sync Card** ลากย้ายตำแหน่งได้ และตัวติดตั้ง Shortcut (`desktop/Install-p2pbeam-Desktop.cmd`)
+- **USB Direct (`🔌 USB Tethering`):** ตรวจจับอะแดปเตอร์ **Remote NDIS / USB tethering** บน Windows อัตโนมัติ (จัดลำดับความเร็วเหนือ Wi-Fi) พร้อมป้าย `USB Direct` และปุ่มทางลัด **`🔌 USB Tethering`** บน Android
+- **Live PC Audio Streaming (PC → Android / Browser):** สตรีมเสียงจาก PC มาฟังบนมือถือหรือเบราว์เซอร์ผ่าน **P2P Tunnel** เข้ารหัสหรือ **LAN Direct** WebSocket proxy พร้อม **Persistent Mini-Bar**, **Saved Channels** (แตะเดียวต่อ P2P อัตโนมัติ) และปุ่มควบคุมหน้า Lock Screen
+- **Remote PC Keyboard (`⌨️ Type`):** พิมพ์ไทย/อังกฤษจาก PC (แท็บ `Keyboard`) เข้าแอปใดก็ได้บน Android ผ่านคีย์บอร์ด `p2pbeam Remote Keyboard` IME — มี **สวิตช์ ON/OFF**, **Live Checklist**, ป้าย **`Ready Devices`** คลิกเลือกเครื่องได้, เลือกเครื่องปลายทางรายเครื่อง, **Live Keystroke Mode** และปุ่ม **`Send` (`Ctrl+Enter = Send` + ปุ่ม `➤` บน IME; แนะนำเปิด *"ส่งข้อความด้วยปุ่ม Enter"* ในตั้งค่าแชท LINE)**
+- **Clipboard Sync (ประวัติ 10 รายการ + เลือกเครื่องปลายทาง):** แท็บ **`Clipboard`** แยกเฉพาะบน Desktop และหน้าต่าง **`📋 Note`** บน Android พร้อม Copy, Delete, Clear All และการเลือกส่งเจาะจงรายเครื่อง
+- **ชุดจัดการไฟล์ครบ & ฟีเจอร์ใช้งานประจำวัน (Zero-Cloud):** **Move / Copy / New Folder** ทั้ง Remote & Local, **แตกไฟล์ `.zip`** (กัน Zip Slip) และ **บีบอัดเป็น `.zip`**, **รายละเอียดไฟล์ & SHA-256**, thumbnail มุมโค้งในหน้ารายการ, **Auto Photo Backup** แบบเพิ่มเฉพาะไฟล์ใหม่ และ **Backup / Restore การตั้งค่า** (`.json`, ไม่ส่งออก token/key ลับ)
 - **แท็บ "Connect to Peer" ใน Server Console (Windows ↔ Linux):** วาง Pairing Code (`B2.` / `BEAM1.` / `BEAM1E.`) หรือโหลดไฟล์ `.p2pbeam` จาก PC/NAS/มือถือเครื่องอื่นได้โดยตรงจากหน้า Server Console (`18889`) ไม่ต้องเปิด client UI แยก — พร้อมระบบสลับไปใช้ free loopback port อัตโนมัติเมื่อพอร์ต `18894` ชน, ปุ่มเปิด Web Share, Mount Air-Drive, การ์ดสถานะซิงก์ VFS cache และปุ่ม **Clear Logs**
 - **Direct P2P + Encrypted LAN Direct (`⚡ LAN`) + ทางเลือก Iroh QUIC (`--transport iroh`):** เชื่อมข้ามอินเทอร์เน็ตด้วย `HyperDHT` E2EE (ค่าเริ่มต้น) และสลับขึ้นทางด่วนในวง LAN ให้อัตโนมัติผ่าน **TLS 1.3 (ECDSA P-256 + SHA-256 Certificate Pinning + Token 256-bit)** พร้อมสลับกลับ P2P ทันทีโดยไม่หลุดเมื่อย้ายเครือข่าย — พร้อมตัวคัดกรอง Auth error แบบ strict whitelist, serialized tunnel recovery, loopback P2P `keepAlive: false` (แก้ปัญหา stale `ECONNRESET`), การกรอง log เมื่อฝั่ง client ยกเลิก request เอง และแพ็ก `p2pgate-rs` มาให้เสริมในตัว (`--transport iroh` พร้อมหมุน slot รายชั่วโมงและป้าย `🚀 Iroh DIRECT` / `☁️ Iroh RELAY`)
 - **Air-Drive (WebDAV `/dav/`, ตัวเลือกอักษรไดรฟ์ `Auto` / `Z:`–`D:`, โหมด `Network` / `Local` และการ์ดสถานะซิงก์ VFS Cache):** แมพโฟลเดอร์ของ PC/NAS เป็นไดรฟ์บนมือถือหรือ PC และแชร์โฟลเดอร์มือถือขึ้น Windows Explorer ได้ในคลิกเดียว พร้อม **ตัวเลือกอักษรไดรฟ์ (`Auto` + `Z:`–`D:`)**, **ตัวเลือกโหมดไดรฟ์บน Windows (`Network Drive (Fast)` ผ่าน `--network-mode` เพื่อเปิดโฟลเดอร์สื่อ/NAS เร็วขึ้นไม่ค้างสแกน ID3 และ `Local Drive (Compat)` สำหรับแอปที่ไม่รองรับ Network Drive)**, **การ์ดสถานะการซิงก์ไฟล์จาก VFS cache (`⏳ Syncing cache → device` / `✓ Cache synced`) พร้อมแจ้งเตือนก่อนถอดไดรฟ์** ผ่าน loopback `rclone --rc` (ทั้งใน Console และ Windows Tray), **แสดงพื้นที่ดิสก์จริงตามมาตรฐาน RFC 4331**, **`🚀 Enable Unlimited (rclone)`** (`rclone + WinFsp` ปรับจูน `--vfs-read-chunk-streams=1`, `--vfs-read-chunk-size=256K` ขยายอัตโนมัติถึง `64M`, `--buffer-size=0`, `--dir-cache-time=5m`, `--attr-timeout=1m`), **`🔓 Unlock 4 GB`**, `SmartLoopbackRouter` และการบันทึก WebDAV `download` เฉพาะเมื่อมีการส่งข้อมูลจริง (`> 512 KB` หรือจบทั้งไฟล์)
 - **กรองไฟล์/โฟลเดอร์ระบบ NAS และ OS อัตโนมัติ:** ซ่อนโฟลเดอร์และไฟล์เมทาดาต้าอย่าง `@eaDir`, `#recycle`, `#snapshot`, `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini` อัตโนมัติทั้งหน้า Web UI, การดาวน์โหลดโฟลเดอร์เป็น `.zip` และ WebDAV Air-Drive (ปิดตัวกรองได้ด้วย `P2PBEAM_SHOW_SYSTEM_FILES=1` หรือเพิ่มชื่อเองผ่าน `P2PBEAM_IGNORE_NAMES`)
-- **Android App (`v0.6.21-slim`, ~20.96 MB, `arm64-v8a` — รวม `p2pgate-rs` Iroh QUIC engine ตัวเล็กในตัว):**
+- **Android App (`v0.6.30-slim`, ~21 MB, `arm64-v8a` — รวม `p2pgate-rs` Iroh QUIC engine ตัวเล็กในตัว):**
   - **เลือกหลายไฟล์พร้อมกัน & แชร์เข้าแอป (`Share → p2pbeam`):** กดค้างหรือแตะปุ่ม `☑` ในแท็บ **Files** (ทั้ง Remote และ Local) เพื่อ Download / Upload / Delete หลายรายการพร้อมกัน และรองรับกด **Share → p2pbeam** จากแอปอื่น (Gallery, LINE, Telegram) ส่งเข้าคิวอัปโหลดได้ทันที
   - **ดาวน์โหลดทั้งโฟลเดอร์แบบรักษาโครงสร้าง (ไม่ต้อง `.zip`):** กด **Download Folder** ที่โฟลเดอร์เพื่อคิวดาวน์โหลดไฟล์และโฟลเดอร์ย่อยทั้งหมดลง `ALL_FILES`, `SAF_TREE` หรือ `MediaStore` โดยคงลำดับชั้นโฟลเดอร์เดิมไว้ทั้งหมด (รองรับโฟลเดอร์ขนาดใหญ่โดยไม่ติดข้อจำกัด RAM ของ `.zip`)
   - **รองรับดาวน์โหลดชื่อไฟล์ภาษาไทย/Unicode และหน้าต่าง Dark-Navy ทั้งแอป:** ส่ง Header แบบ RFC 5987 `filename*` ทั้ง `/api/download` และ `/api/download-zip` พร้อมใช้ `/dav/` เป็นหลักสำหรับชื่อไฟล์ non-ASCII (ทำงานร่วมกับเซิร์ฟเวอร์รุ่น `<= v0.6.14` ได้), ตัดชื่อไฟล์ temp `.part` กันชน 255 bytes, เพิ่มสวิตช์ **`🐞 Debug Logging`** แบบเลือกเปิดเอง (rotation 1 MB, `crash.log`, เซ็นเซอร์คีย์ลับก่อนแชร์/ส่งออก `.log`) และปรับหน้าต่าง Dialog/ช่องกรอกข้อความเป็นธีม Dark Navy ทั้งหมด
@@ -61,7 +67,7 @@
 | :---: | :---: |
 | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-pairing.png" width="420" alt="Pairing & QR Generator" /> | <img src="https://raw.githubusercontent.com/incognitums/p2pbeam/main/assets/screenshots/console-security.png" width="420" alt="Clients & Security" /> |
 
-### แอป Android (`v0.6.21-slim`)
+### แอป Android (`v0.6.30-slim`)
 
 | Connect & Peers | Remote (`Full · ⚡ LAN`) | Local Upload (`SAF`) | Phone Air-Drive |
 | :---: | :---: | :---: | :---: |
@@ -77,7 +83,7 @@
 
 ### สิ่งที่ต้องมี
 - **PC / Server:** `Node.js >= 20` (บน Windows แนะนำติดตั้ง **WinFsp** เพิ่มหากต้องการแมพไดรฟ์ผ่าน `rclone` แบบไม่จำกัดขนาดไฟล์)
-- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.21-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
+- **Android:** ดาวน์โหลด `p2pbeam-android-0.6.30-slim.apk` (`arm64-v8a`) ได้จาก [GitHub Releases](https://github.com/incognitums/p2pbeam/releases)
 
 ### ติดตั้ง (PC / Linux / macOS / NAS / Termux)
 ```sh
@@ -171,7 +177,10 @@ p2pbeam --version
 
 ---
 
-## 4. Android App (`v0.6.21-slim`)
+## 4. Android App (`v0.6.30-slim`)
+
+- **Remote PC Keyboard (`⌨️ Type`), Live PC Audio & Clipboard Sync (`📋 Note`):** เปิด **`p2pbeam Remote Keyboard`** (ปุ่มด่วน `⌨️ Type` พร้อมสวิตช์ ON/OFF และ Live Checklist) เพื่อรับข้อความไทย/อังกฤษและปุ่ม **`Send` (`➤`)** จาก PC, ฟัง **Live PC Audio** พร้อม Saved Channels (แตะเดียวต่อ P2P อัตโนมัติ) และปุ่มควบคุมหน้า Lock Screen, และซิงก์โน้ตผ่าน **`📋 Note`** (ประวัติ 10 รายการ + เลือกเครื่องปลายทางรายเครื่อง)
+- **ชุดจัดการไฟล์ครบ, Auto Photo Backup & Settings Backup:** Move, Copy, New Folder, แตกไฟล์ `.zip` (กัน Zip Slip), บีบอัดเป็น `.zip`, รายละเอียดไฟล์ & SHA-256, thumbnail มุมโค้ง, ปุ่มทางลัด **`🔌 USB Tethering`**, **Auto Photo Backup** แบบเพิ่มเฉพาะไฟล์ใหม่ และ **Backup / Restore การตั้งค่า** (`.json`, ไม่ส่งออก token/key ลับ)
 
 - **Multi-Select & System Share-Sheet (`Share → p2pbeam`):** กดปุ่ม `☑` หรือกดค้างในแท็บ **Files** (Remote & Local) เพื่อเลือกหลายไฟล์/โฟลเดอร์แล้ว Download / Upload / Delete พร้อมกัน และรับไฟล์จากแอปอื่นผ่านระบบแชร์ Android (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) ได้ทันที
 
