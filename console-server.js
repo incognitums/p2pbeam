@@ -1431,7 +1431,8 @@ async function createServerConsole(options = {}) {
           sendJson(res, 200, { ok: true, latest: null, items: [] });
           return;
         }
-        sendJson(res, 200, { ok: true, ...fileShareHandle.getClipboard() });
+        const device = url.searchParams.get('device') || '';
+        sendJson(res, 200, { ok: true, ...fileShareHandle.getClipboard(device) });
         return;
       }
 
@@ -1453,7 +1454,8 @@ async function createServerConsole(options = {}) {
         const sender = typeof body.sender === 'string' && body.sender.trim()
           ? body.sender.trim().slice(0, 64)
           : os.hostname();
-        const resClip = fileShareHandle.setClipboard(text, sender);
+        const target = typeof body.target === 'string' ? body.target : '';
+        const resClip = fileShareHandle.setClipboard(text, sender, target);
         sendJson(res, 200, { ok: true, ...resClip });
         return;
       }
@@ -1487,6 +1489,45 @@ async function createServerConsole(options = {}) {
         }
         const out = fileShareHandle.clearClipboard();
         sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/keyboard/targets') {
+        if (!fileShareHandle || typeof fileShareHandle.getKeyboardTargets !== 'function') {
+          sendJson(res, 200, { ok: true, activeDevices: [] });
+          return;
+        }
+        sendJson(res, 200, { ok: true, ...fileShareHandle.getKeyboardTargets() });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/keyboard/presence') {
+        if (!fileShareHandle || typeof fileShareHandle.setKeyboardPresence !== 'function') {
+          sendJson(res, 503, { ok: false, error: 'FILE_SHARE_STOPPED' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const out = fileShareHandle.setKeyboardPresence(body && body.device, Boolean(body && body.enabled));
+          sendJson(res, 200, { ok: true, ...out });
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/keyboard/send') {
+        if (!fileShareHandle || typeof fileShareHandle.pushKeyboardEvent !== 'function') {
+          sendJson(res, 503, { ok: false, error: 'FILE_SHARE_STOPPED' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const out = fileShareHandle.pushKeyboardEvent(body);
+          sendJson(res, 200, { ok: true, ...out });
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
         return;
       }
 

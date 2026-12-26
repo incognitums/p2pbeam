@@ -206,10 +206,28 @@ pub fn danger_button_enabled(ui: &mut Ui, text: &str, enabled: bool) -> egui::Re
 }
 
 pub fn slate_button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(
-        Button::new(RichText::new(text).color(TEXT_PRIMARY))
-            .fill(BTN_SLATE)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+    slate_button_enabled(ui, text, true)
+}
+
+pub fn slate_button_enabled(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
+    let (bg, fg, stroke_col) = if enabled {
+        (
+            BTN_SLATE,
+            TEXT_PRIMARY,
+            Color32::from_rgb(0x47, 0x55, 0x69),
+        )
+    } else {
+        (
+            BTN_SLATE.gamma_multiply(0.55),
+            Color32::from_rgba_unmultiplied(0xE8, 0xEE, 0xFC, 110),
+            BORDER_SUBTLE,
+        )
+    };
+    ui.add_enabled(
+        enabled,
+        Button::new(RichText::new(text).color(fg))
+            .fill(bg)
+            .stroke(Stroke::new(1.0, stroke_col))
             .corner_radius(CornerRadius::same(8))
             .min_size(Vec2::new(0.0, 30.0)),
     )

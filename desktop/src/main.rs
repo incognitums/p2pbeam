@@ -24,7 +24,7 @@ use tray::TrayHandles;
 use ui_theme::{
     apply_dark_navy_theme, card_frame, danger_button, danger_button_enabled, inner_row_frame,
     pill_danger, pill_idle, pill_info, pill_live, primary_button, primary_button_enabled,
-    slate_button, status_dot, success_button, success_button_enabled, ACCENT_CYAN, ACCENT_EMERALD,
+    slate_button, slate_button_enabled, status_dot, success_button, success_button_enabled, ACCENT_CYAN, ACCENT_EMERALD,
     BG_CARD, BG_MAIN, BG_SIDEBAR, BORDER_SUBTLE, COLOR_DANGER, COLOR_WARN, TEXT_MUTED,
     TEXT_PRIMARY,
 };
@@ -212,6 +212,7 @@ enum ActiveTab {
     ClientsSecurity,
     PcAudio,
     Clipboard,
+    Keyboard,
     Logs,
 }
 
@@ -224,6 +225,7 @@ impl ActiveTab {
             ActiveTab::ClientsSecurity => "Clients & Security",
             ActiveTab::PcAudio => "PC Audio",
             ActiveTab::Clipboard => "Clipboard",
+            ActiveTab::Keyboard => "Keyboard",
             ActiveTab::Logs => "Live Logs",
         }
     }
@@ -237,6 +239,7 @@ struct AppState {
     peer_preview: Option<PeerPreviewResponse>,
     logs: Option<LogsResponse>,
     clipboard: Option<api::ClipboardResponse>,
+    keyboard_targets: Vec<String>,
     pairing_code: Option<String>,
     pairing_dirty: bool,
     toast: Option<(String, bool, Instant)>,
@@ -276,9 +279,11 @@ enum WorkerCmd {
     OpenWebConsole,
     FetchLogs,
     FetchClipboard,
-    SendClipboard { text: String },
+    SendClipboard { text: String, target: String },
     DeleteClipboardItem { id: String },
     ClearClipboard,
+    SendKeyboardText { text: String, press_enter: bool, target: String },
+    SendKeyboardKey { key: String, target: String },
     RestartConsoleServer,
 }
 
@@ -298,7 +303,13 @@ struct DesktopApp {
     fs_max_file_mb: String,
     fs_daily_quota_mb: String,
     clipboard_draft: String,
+    clipboard_target: String,
     clipboard_copied_feedback: Option<(usize, Instant)>,
+    kb_input: String,
+    kb_target: String,
+    kb_live_mode: bool,
+    kb_press_enter_on_send: bool,
+    kb_last_sent: String,
 
     // Pairing form state
     pair_passphrase: String,
@@ -547,7 +558,13 @@ impl DesktopApp {
             fs_max_file_mb: "4096".to_string(),
             fs_daily_quota_mb: "20480".to_string(),
             clipboard_draft: String::new(),
+            clipboard_target: String::new(),
             clipboard_copied_feedback: None,
+            kb_input: String::new(),
+            kb_target: String::new(),
+            kb_live_mode: false,
+            kb_press_enter_on_send: true,
+            kb_last_sent: String::new(),
             pair_passphrase: String::new(),
             peer_pair_input: String::new(),
             peer_passphrase: String::new(),
@@ -666,6 +683,9 @@ fn refresh_snapshot(client: &ApiClient, state: &Arc<Mutex<AppState>>) {
     }
     if let Ok(cb) = client.get_clipboard() {
         state.lock().unwrap().clipboard = Some(cb);
+    }
+    if let Ok(kt) = client.get_keyboard_targets() {
+        state.lock().unwrap().keyboard_targets = kt.active_devices;
     }
     if let Ok(ps) = client.peer_client_status() {
         state.lock().unwrap().peer_status = Some(ps);
@@ -1053,7 +1073,7 @@ fn handle_worker_cmd(client: &ApiClient, state: &Arc<Mutex<AppState>>, cmd: Work
             }
             Err(e) => set_worker_toast(state, format!("Clipboard fetch failed: {e}"), true),
         },
-        WorkerCmd::SendClipboard { text } => {
+        WorkerCmd::SendClipboard { text, target } => {
             let sender = state
                 .lock()
                 .unwrap()
@@ -1062,10 +1082,15 @@ fn handle_worker_cmd(client: &ApiClient, state: &Arc<Mutex<AppState>>, cmd: Work
                 .map(|s| s.hostname.clone())
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| "PC".to_string());
-            match client.post_clipboard(&text, &sender) {
+            match client.post_clipboard(&text, &sender, &target) {
                 Ok(cb) => {
                     state.lock().unwrap().clipboard = Some(cb);
-                    set_worker_toast(state, "Sent note to phone", false);
+                    let msg = if target.is_empty() {
+                        "Sent note to all phones".to_string()
+                    } else {
+                        format!("Sent note to {target}")
+                    };
+                    set_worker_toast(state, msg, false);
                 }
                 Err(e) => set_worker_toast(state, format!("Clipboard send failed: {e}"), true),
             }
@@ -1084,6 +1109,26 @@ fn handle_worker_cmd(client: &ApiClient, state: &Arc<Mutex<AppState>>, cmd: Work
             }
             Err(e) => set_worker_toast(state, format!("Clear failed: {e}"), true),
         },
+        WorkerCmd::SendKeyboardText { text, press_enter, target } => {
+            match client.send_keyboard_text(&text, press_enter, &target) {
+                Ok(_) => {
+                    if press_enter {
+                        let msg = if target.is_empty() {
+                            "Sent text + Enter to all active phones".to_string()
+                        } else {
+                            format!("Sent text + Enter to {target}")
+                        };
+                        set_worker_toast(state, msg, false);
+                    }
+                }
+                Err(e) => set_worker_toast(state, format!("Keyboard send failed: {e}"), true),
+            }
+        }
+        WorkerCmd::SendKeyboardKey { key, target } => {
+            if let Err(e) = client.send_keyboard_key(&key, &target) {
+                set_worker_toast(state, format!("Key send failed: {e}"), true);
+            }
+        }
         WorkerCmd::RestartConsoleServer => match client.restart_console_server() {
             Ok(st) => {
                 let mut guard = state.lock().unwrap();
@@ -1171,7 +1216,7 @@ fn nav_item(
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1581,106 +1626,117 @@ impl eframe::App for DesktopApp {
                     });
                 });
 
-                ui.add_space(16.0);
+                ui.add_space(12.0);
 
-                if nav_item(
-                    ui,
-                    self.active_tab == ActiveTab::FileShare,
-                    "File Share",
-                    Some((if fs_running { "Live" } else { "Idle" }, fs_running)),
-                ) {
-                    self.active_tab = ActiveTab::FileShare;
-                }
-                ui.add_space(4.0);
-                if nav_item(
-                    ui,
-                    self.active_tab == ActiveTab::Pairing,
-                    "Pairing & QR",
-                    None,
-                ) {
-                    self.active_tab = ActiveTab::Pairing;
-                }
-                ui.add_space(4.0);
-                if nav_item(
-                    ui,
-                    self.active_tab == ActiveTab::ConnectPeer,
-                    "Connect to Peer",
-                    Some((if peer_live { "Live" } else { "Idle" }, peer_live)),
-                ) {
-                    self.active_tab = ActiveTab::ConnectPeer;
-                }
-                ui.add_space(4.0);
-                let clients_badge_owned = if online_count > 0 {
-                    Some(format!("{online_count} online"))
-                } else {
-                    None
-                };
-                if nav_item(
-                    ui,
-                    self.active_tab == ActiveTab::ClientsSecurity,
-                    "Clients & Security",
-                    clients_badge_owned.as_deref().map(|t| (t, true)),
-                ) {
-                    self.active_tab = ActiveTab::ClientsSecurity;
-                }
-                ui.add_space(4.0);
-                let audio_live = self.audio_mgr.is_running();
-                if nav_item(
-                    ui,
-                    self.active_tab == ActiveTab::PcAudio,
-                    "PC Audio",
-                    Some(if audio_live {
-                        ("Live", true)
-                    } else {
-                        ("Idle", false)
-                    }),
-                ) {
-                    self.active_tab = ActiveTab::PcAudio;
-                    let usb_hosts: Vec<String> = status
-                        .as_ref()
-                        .and_then(|s| s.usb_direct.as_ref())
-                        .map(|u| u.hosts.clone())
-                        .unwrap_or_default();
-                    self.audio_ip_options = audio_stream::detect_local_ipv4s(&usb_hosts);
-                    if self.audio_selected_ip.is_empty()
-                        || !self
-                            .audio_ip_options
-                            .iter()
-                            .any(|o| o.ip == self.audio_selected_ip)
-                    {
-                        if let Some(first) = self.audio_ip_options.first() {
-                            self.audio_selected_ip = first.ip.clone();
+                let nav_max_h = (ui.available_height() - 140.0).max(160.0);
+                ScrollArea::vertical()
+                    .id_salt("sidebar_nav")
+                    .max_height(nav_max_h)
+                    .show(ui, |ui| {
+                        if nav_item(
+                            ui,
+                            self.active_tab == ActiveTab::FileShare,
+                            "File Share",
+                            Some((if fs_running { "Live" } else { "Idle" }, fs_running)),
+                        ) {
+                            self.active_tab = ActiveTab::FileShare;
                         }
-                    }
-                }
-                ui.add_space(4.0);
-                let clip_count = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .clipboard
-                    .as_ref()
-                    .map(|c| c.items.len().min(10))
-                    .unwrap_or(0);
-                let clip_badge = if clip_count > 0 {
-                    Some((format!("{clip_count}"), false))
-                } else {
-                    None
-                };
-                if nav_item(
-                    ui,
-                    self.active_tab == ActiveTab::Clipboard,
-                    "Clipboard",
-                    clip_badge.as_ref().map(|(s, a)| (s.as_str(), *a)),
-                ) {
-                    self.active_tab = ActiveTab::Clipboard;
-                    let _ = self.cmd_tx.send(WorkerCmd::FetchClipboard);
-                }
-                ui.add_space(4.0);
-                if nav_item(ui, self.active_tab == ActiveTab::Logs, "Live Logs", None) {
-                    self.active_tab = ActiveTab::Logs;
-                    let _ = self.cmd_tx.send(WorkerCmd::FetchLogs);
-                }
+                        ui.add_space(2.0);
+                        if nav_item(
+                            ui,
+                            self.active_tab == ActiveTab::Pairing,
+                            "Pairing & QR",
+                            None,
+                        ) {
+                            self.active_tab = ActiveTab::Pairing;
+                        }
+                        ui.add_space(2.0);
+                        if nav_item(
+                            ui,
+                            self.active_tab == ActiveTab::ConnectPeer,
+                            "Connect to Peer",
+                            Some((if peer_live { "Live" } else { "Idle" }, peer_live)),
+                        ) {
+                            self.active_tab = ActiveTab::ConnectPeer;
+                        }
+                        ui.add_space(2.0);
+                        let clients_badge_owned = if online_count > 0 {
+                            Some(format!("{online_count} online"))
+                        } else {
+                            None
+                        };
+                        if nav_item(
+                            ui,
+                            self.active_tab == ActiveTab::ClientsSecurity,
+                            "Clients & Security",
+                            clients_badge_owned.as_deref().map(|t| (t, true)),
+                        ) {
+                            self.active_tab = ActiveTab::ClientsSecurity;
+                        }
+                        ui.add_space(2.0);
+                        let audio_live = self.audio_mgr.is_running();
+                        if nav_item(
+                            ui,
+                            self.active_tab == ActiveTab::PcAudio,
+                            "PC Audio",
+                            Some(if audio_live {
+                                ("Live", true)
+                            } else {
+                                ("Idle", false)
+                            }),
+                        ) {
+                            self.active_tab = ActiveTab::PcAudio;
+                            let usb_hosts: Vec<String> = status
+                                .as_ref()
+                                .and_then(|s| s.usb_direct.as_ref())
+                                .map(|u| u.hosts.clone())
+                                .unwrap_or_default();
+                            self.audio_ip_options = audio_stream::detect_local_ipv4s(&usb_hosts);
+                            if self.audio_selected_ip.is_empty()
+                                || !self
+                                    .audio_ip_options
+                                    .iter()
+                                    .any(|o| o.ip == self.audio_selected_ip)
+                            {
+                                if let Some(first) = self.audio_ip_options.first() {
+                                    self.audio_selected_ip = first.ip.clone();
+                                }
+                            }
+                        }
+                        ui.add_space(2.0);
+                        let clip_count = self
+                            .state
+                            .lock()
+                            .unwrap()
+                            .clipboard
+                            .as_ref()
+                            .map(|c| c.items.len().min(10))
+                            .unwrap_or(0);
+                        let clip_badge = if clip_count > 0 {
+                            Some((format!("{clip_count}"), false))
+                        } else {
+                            None
+                        };
+                        if nav_item(
+                            ui,
+                            self.active_tab == ActiveTab::Clipboard,
+                            "Clipboard",
+                            clip_badge.as_ref().map(|(s, a)| (s.as_str(), *a)),
+                        ) {
+                            self.active_tab = ActiveTab::Clipboard;
+                            let _ = self.cmd_tx.send(WorkerCmd::FetchClipboard);
+                        }
+                        ui.add_space(2.0);
+                        if nav_item(ui, self.active_tab == ActiveTab::Keyboard, "Keyboard", None) {
+                            self.active_tab = ActiveTab::Keyboard;
+                            let _ = self.cmd_tx.send(WorkerCmd::RefreshAll);
+                        }
+                        ui.add_space(2.0);
+                        if nav_item(ui, self.active_tab == ActiveTab::Logs, "Live Logs", None) {
+                            self.active_tab = ActiveTab::Logs;
+                            let _ = self.cmd_tx.send(WorkerCmd::FetchLogs);
+                        }
+                    });
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.add_space(2.0);
@@ -1854,6 +1910,9 @@ impl eframe::App for DesktopApp {
                     }
                     ActiveTab::Clipboard => {
                         self.render_clipboard_tab(ui, fs_running);
+                    }
+                    ActiveTab::Keyboard => {
+                        self.render_keyboard_tab(ui, fs_running);
                     }
                     ActiveTab::Logs => {
                         self.render_logs_tab(ui, logs.as_ref());
@@ -3413,7 +3472,28 @@ impl DesktopApp {
         });
     }
 
+    fn collect_device_targets(&self) -> (Vec<String>, Vec<String>) {
+        let guard = self.state.lock().unwrap();
+        let active_kb = guard.keyboard_targets.clone();
+        let mut names = active_kb.clone();
+        if let Some(ref c) = guard.clients {
+            for cli in &c.connected {
+                let lbl = cli.label.trim();
+                let name = if !lbl.is_empty() {
+                    lbl.to_string()
+                } else {
+                    cli.key.chars().take(10).collect::<String>()
+                };
+                if !name.is_empty() && !names.iter().any(|n| n == &name) {
+                    names.push(name);
+                }
+            }
+        }
+        (names, active_kb)
+    }
+
     fn render_clipboard_tab(&mut self, ui: &mut egui::Ui, fs_running: bool) {
+        let (device_targets, _) = self.collect_device_targets();
         let items: Vec<api::ClipboardItem> = self
             .state
             .lock()
@@ -3441,6 +3521,24 @@ impl DesktopApp {
                     }
                 });
             });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Target:").size(12.0).color(TEXT_MUTED));
+                let sel_label = if self.clipboard_target.is_empty() {
+                    "All Devices".to_string()
+                } else {
+                    self.clipboard_target.clone()
+                };
+                egui::ComboBox::from_id_salt("clipboard_target_combo")
+                    .selected_text(sel_label)
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.clipboard_target, String::new(), "All Devices");
+                        for dev in &device_targets {
+                            ui.selectable_value(&mut self.clipboard_target, dev.clone(), dev);
+                        }
+                    });
+            });
             ui.add_space(8.0);
             ui.add(
                 egui::TextEdit::multiline(&mut self.clipboard_draft)
@@ -3453,7 +3551,10 @@ impl DesktopApp {
                 if primary_button_enabled(ui, "Send to Phone", fs_running).clicked() {
                     let to_send = self.clipboard_draft.trim().to_string();
                     if !to_send.is_empty() {
-                        let _ = self.cmd_tx.send(WorkerCmd::SendClipboard { text: to_send });
+                        let _ = self.cmd_tx.send(WorkerCmd::SendClipboard {
+                            text: to_send,
+                            target: self.clipboard_target.clone(),
+                        });
                         self.clipboard_draft.clear();
                     }
                 }
@@ -3464,7 +3565,10 @@ impl DesktopApp {
                         .trim()
                         .to_string();
                     if !cb_text.is_empty() {
-                        let _ = self.cmd_tx.send(WorkerCmd::SendClipboard { text: cb_text });
+                        let _ = self.cmd_tx.send(WorkerCmd::SendClipboard {
+                            text: cb_text,
+                            target: self.clipboard_target.clone(),
+                        });
                     } else {
                         set_worker_toast(&self.state, "Windows clipboard is empty", true);
                     }
@@ -3513,6 +3617,9 @@ impl DesktopApp {
                         ui.horizontal(|ui| {
                             pill_info(ui, &format!("#{num}"));
                             pill_live(ui, if item.sender.is_empty() { "peer" } else { &item.sender });
+                            if !item.target.is_empty() {
+                                pill_idle(ui, &format!("-> {}", item.target));
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let del_btn = egui::Button::new(
                                     RichText::new("X")
@@ -3581,6 +3688,299 @@ impl DesktopApp {
                     self.clipboard_copied_feedback = None;
                 }
             }
+        });
+    }
+
+    fn render_keyboard_tab(&mut self, ui: &mut egui::Ui, fs_running: bool) {
+        let (device_targets, active_kb) = self.collect_device_targets();
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("REMOTE PC KEYBOARD -> PHONE")
+                        .size(12.0)
+                        .strong()
+                        .color(ACCENT_CYAN),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if slate_button(ui, "Refresh").clicked() {
+                        let _ = self.cmd_tx.send(WorkerCmd::RefreshAll);
+                    }
+                    ui.add_space(6.0);
+                    if fs_running {
+                        pill_live(ui, "Ready");
+                    } else {
+                        pill_idle(ui, "File Share Stopped");
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            if !active_kb.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Ready Devices:").size(12.0).color(TEXT_MUTED));
+                    for dev in &active_kb {
+                        let selected = self.kb_target == *dev;
+                        let bg = if selected {
+                            Color32::from_rgba_unmultiplied(0x16, 0xA3, 0x4A, 90)
+                        } else {
+                            Color32::from_rgba_unmultiplied(0x16, 0xA3, 0x4A, 38)
+                        };
+                        let border = if selected {
+                            Color32::from_rgb(0x4A, 0xDE, 0x80)
+                        } else {
+                            Color32::from_rgba_unmultiplied(0x22, 0xC5, 0x5E, 120)
+                        };
+                        let btn = egui::Button::new(
+                            RichText::new(format!("{dev} · Ready"))
+                                .size(11.5)
+                                .strong()
+                                .color(Color32::from_rgb(0x86, 0xEF, 0xAC)),
+                        )
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0, border))
+                        .corner_radius(CornerRadius::same(12));
+                        if ui.add(btn).clicked() {
+                            self.kb_target = dev.clone();
+                        }
+                    }
+                });
+            } else {
+                Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 28))
+                    .stroke(Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 110),
+                    ))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "No phone has Remote Keyboard turned ON yet. Open p2pbeam -> tap ⌨️ Type -> turn ON & switch keyboard.",
+                            )
+                            .size(11.5)
+                            .color(Color32::from_rgb(0xFC, 0xD3, 0x4D)),
+                        );
+                    });
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Target Device:").size(12.0).color(TEXT_MUTED));
+                let sel_text = if self.kb_target.is_empty() {
+                    "All Active Phones".to_string()
+                } else if active_kb.iter().any(|d| d == &self.kb_target) {
+                    format!("{} (IME active)", self.kb_target)
+                } else {
+                    self.kb_target.clone()
+                };
+                egui::ComboBox::from_id_salt("kb_target_combo")
+                    .selected_text(sel_text)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.kb_target, String::new(), "All Active Phones");
+                        for dev in &device_targets {
+                            let label = if active_kb.iter().any(|d| d == dev) {
+                                format!("{dev} (IME active)")
+                            } else {
+                                dev.clone()
+                            };
+                            ui.selectable_value(&mut self.kb_target, dev.clone(), label);
+                        }
+                    });
+                ui.add_space(12.0);
+                ui.checkbox(&mut self.kb_live_mode, "Live Keystroke Mode");
+                ui.add_space(12.0);
+                ui.checkbox(&mut self.kb_press_enter_on_send, "Ctrl+Enter = Send");
+            });
+            ui.add_space(8.0);
+
+            let kb_edit_id = egui::Id::new("kb_input_edit");
+            let has_focus = ui.memory(|m| m.has_focus(kb_edit_id));
+            let ctrl_enter = fs_running
+                && has_focus
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter));
+            let live_shift_enter = fs_running
+                && has_focus
+                && self.kb_live_mode
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
+            let live_enter = fs_running
+                && has_focus
+                && self.kb_live_mode
+                && !ctrl_enter
+                && !live_shift_enter
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+
+            let input_resp = ui.add(
+                egui::TextEdit::multiline(&mut self.kb_input)
+                    .id(kb_edit_id)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(if self.kb_live_mode {
+                        "Type here to stream characters live to your phone..."
+                    } else {
+                        "Compose Thai/English text here, then press Ctrl+Enter or click Send..."
+                    }),
+            );
+
+            if ctrl_enter {
+                if !self.kb_input.is_empty() {
+                    let text_out = self.kb_input.clone();
+                    self.kb_last_sent = text_out.clone();
+                    self.kb_input.clear();
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardText {
+                        text: text_out,
+                        press_enter: false,
+                        target: self.kb_target.clone(),
+                    });
+                }
+                if self.kb_press_enter_on_send {
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardKey {
+                        key: "send".to_string(),
+                        target: self.kb_target.clone(),
+                    });
+                }
+            } else if self.kb_live_mode && fs_running {
+                if live_shift_enter {
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardKey {
+                        key: "newline".to_string(),
+                        target: self.kb_target.clone(),
+                    });
+                } else if live_enter {
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardKey {
+                        key: "enter".to_string(),
+                        target: self.kb_target.clone(),
+                    });
+                } else if !self.kb_input.is_empty() {
+                    let text_out = self.kb_input.clone();
+                    self.kb_input.clear();
+                    self.kb_last_sent = text_out.clone();
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardText {
+                        text: text_out,
+                        press_enter: false,
+                        target: self.kb_target.clone(),
+                    });
+                } else if input_resp.has_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Backspace))
+                {
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardKey {
+                        key: "backspace".to_string(),
+                        target: self.kb_target.clone(),
+                    });
+                }
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let can_send = fs_running && !self.kb_input.is_empty();
+                if primary_button_enabled(ui, "Send Text", can_send).clicked() {
+                    let text_out = self.kb_input.clone();
+                    self.kb_last_sent = text_out.clone();
+                    self.kb_input.clear();
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardText {
+                        text: text_out,
+                        press_enter: false,
+                        target: self.kb_target.clone(),
+                    });
+                }
+                if success_button_enabled(ui, "Send + Enter", can_send).clicked() {
+                    let text_out = self.kb_input.clone();
+                    self.kb_last_sent = text_out.clone();
+                    self.kb_input.clear();
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardText {
+                        text: text_out,
+                        press_enter: false,
+                        target: self.kb_target.clone(),
+                    });
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardKey {
+                        key: "send".to_string(),
+                        target: self.kb_target.clone(),
+                    });
+                }
+                if slate_button_enabled(ui, "Paste PC Clipboard", fs_running).clicked() {
+                    let cb_text = arboard::Clipboard::new()
+                        .and_then(|mut cb| cb.get_text())
+                        .unwrap_or_default();
+                    if !cb_text.is_empty() {
+                        self.kb_last_sent = cb_text.clone();
+                        let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardText {
+                            text: cb_text,
+                            press_enter: false,
+                            target: self.kb_target.clone(),
+                        });
+                    } else {
+                        set_worker_toast(&self.state, "Windows clipboard is empty", true);
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Quick Keys:").size(12.0).color(TEXT_MUTED));
+                if success_button_enabled(ui, "Send (Ctrl+Enter)", fs_running).clicked() {
+                    if !self.kb_input.is_empty() {
+                        let text_out = self.kb_input.clone();
+                        self.kb_last_sent = text_out.clone();
+                        self.kb_input.clear();
+                        let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardText {
+                            text: text_out,
+                            press_enter: false,
+                            target: self.kb_target.clone(),
+                        });
+                    }
+                    let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardKey {
+                        key: "send".to_string(),
+                        target: self.kb_target.clone(),
+                    });
+                }
+                for (label, key_name) in [
+                    ("Enter", "enter"),
+                    ("Newline", "newline"),
+                    ("Backspace", "backspace"),
+                    ("Tab", "tab"),
+                    ("Clear Field", "clear"),
+                ] {
+                    if slate_button_enabled(ui, label, fs_running).clicked() {
+                        let _ = self.cmd_tx.send(WorkerCmd::SendKeyboardKey {
+                            key: key_name.to_string(),
+                            target: self.kb_target.clone(),
+                        });
+                    }
+                }
+            });
+
+            if !self.kb_last_sent.is_empty() {
+                ui.add_space(8.0);
+                let prev = if self.kb_last_sent.chars().count() > 80 {
+                    format!("{}...", self.kb_last_sent.chars().take(80).collect::<String>())
+                } else {
+                    self.kb_last_sent.clone()
+                };
+                ui.label(
+                    RichText::new(format!("Last sent: {prev}"))
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                );
+            }
+        });
+
+        ui.add_space(12.0);
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("HOW TO USE ON ANDROID")
+                    .size(12.0)
+                    .strong()
+                    .color(ACCENT_CYAN),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "1. On phone: p2pbeam Settings -> Remote PC Keyboard -> Enable 'p2pbeam Remote Keyboard'\n\
+                     2. Open any app (LINE, Browser, Facebook) and switch keyboard to 'p2pbeam Remote Keyboard'\n\
+                     3. Type Thai/English here and click Send or press Ctrl+Enter\n\
+                     4. Chat apps (LINE): Press Ctrl+Enter or click Send. In LINE Settings -> Chats, turn ON \"Enter key sends\" for instant Send.",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
         });
     }
 
@@ -3713,8 +4113,8 @@ fn main() -> eframe::Result<()> {
     let icon_rgba = tray::build_tray_icon_rgba(true, false);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1040.0, 680.0])
-            .with_min_inner_size([860.0, 560.0])
+            .with_inner_size([1040.0, 720.0])
+            .with_min_inner_size([860.0, 640.0])
             .with_title(MAIN_WINDOW_TITLE)
             .with_visible(!start_in_tray)
             .with_icon(IconData {

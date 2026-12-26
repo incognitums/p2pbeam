@@ -836,6 +836,78 @@ async function main() {
         clipClearJson.cleared === 1 &&
         clipClearJson.items.length === 0 &&
         clipClearJson.latest === null);
+
+      // Remote Keyboard long-poll tests
+      const kbInit = await req(mcFullSrv.port, '/api/keyboard/poll?since=-1&waitMs=0');
+      const kbInitJson = JSON.parse(kbInit.buf.toString('utf8'));
+      check('GET /api/keyboard/poll?since=-1 returns latestSeq and empty events',
+        kbInit.status === 200 && kbInitJson.ok === true && Array.isArray(kbInitJson.events) && kbInitJson.events.length === 0);
+
+      const kbBadKey = await postJson(mcFullSrv.port, '/api/keyboard/send', { type: 'key', key: 'invalid_key' });
+      const kbBadText = await postJson(mcFullSrv.port, '/api/keyboard/send', { type: 'text', text: '' });
+      check('POST /api/keyboard/send rejects invalid key or empty text (400)',
+        kbBadKey.status === 400 && kbBadText.status === 400);
+
+      const pollPromise = req(mcFullSrv.port, `/api/keyboard/poll?since=${kbInitJson.latestSeq}&waitMs=3000`);
+      await new Promise((r) => setTimeout(r, 80));
+      const kbSend = await postJson(mcFullSrv.port, '/api/keyboard/send', { type: 'text', text: 'สวัสดี', pressEnter: true });
+      const kbPoll = await pollPromise;
+      const kbPollJson = JSON.parse(kbPoll.buf.toString('utf8'));
+      check('POST /api/keyboard/send wakes long-poll and queues text + enter key',
+        kbSend.status === 200 &&
+        kbPoll.status === 200 &&
+        kbPollJson.events.length === 2 &&
+        kbPollJson.events[0].type === 'text' &&
+        kbPollJson.events[0].text === 'สวัสดี' &&
+        kbPollJson.events[1].type === 'key' &&
+        kbPollJson.events[1].key === 'enter');
+
+      // Per-device targeting tests (Keyboard + Clipboard)
+      await req(mcFullSrv.port, '/api/keyboard/poll?since=-1&waitMs=0&device=PhoneA');
+      await req(mcFullSrv.port, '/api/keyboard/poll?since=-1&waitMs=0&device=PhoneB');
+      const kbTargetsRes = await req(mcFullSrv.port, '/api/keyboard/targets');
+      const kbTargetsJson = JSON.parse(kbTargetsRes.buf.toString('utf8'));
+      const kbSeqStart = kbPollJson.latestSeq;
+      await postJson(mcFullSrv.port, '/api/keyboard/send', { type: 'text', text: 'onlyA', target: 'PhoneA' });
+      const pollA = JSON.parse((await req(mcFullSrv.port, `/api/keyboard/poll?since=${kbSeqStart}&waitMs=0&device=PhoneA`)).buf.toString('utf8'));
+      const pollB = JSON.parse((await req(mcFullSrv.port, `/api/keyboard/poll?since=${kbSeqStart}&waitMs=0&device=PhoneB`)).buf.toString('utf8'));
+      check('Keyboard target routing delivers only to target device and tracks active devices',
+        kbTargetsRes.status === 200 &&
+        kbTargetsJson.activeDevices.includes('PhoneA') &&
+        kbTargetsJson.activeDevices.includes('PhoneB') &&
+        pollA.events.length === 1 && pollA.events[0].text === 'onlyA' &&
+        pollB.events.length === 0);
+
+      // Explicit keyboard presence ON/OFF tests
+      const presOn = await postJson(mcFullSrv.port, '/api/keyboard/presence', { device: 'PhoneC', enabled: true });
+      const targetsOn = JSON.parse((await req(mcFullSrv.port, '/api/keyboard/targets')).buf.toString('utf8'));
+      const presOff = await postJson(mcFullSrv.port, '/api/keyboard/presence', { device: 'PhoneC', enabled: false });
+      const targetsOff = JSON.parse((await req(mcFullSrv.port, '/api/keyboard/targets')).buf.toString('utf8'));
+      check('POST /api/keyboard/presence adds and removes device in targets',
+        presOn.status === 200 &&
+        targetsOn.activeDevices.includes('PhoneC') &&
+        presOff.status === 200 &&
+        !targetsOff.activeDevices.includes('PhoneC'));
+
+      // Explicit chat 'send' key action test
+      const sendKeyStart = JSON.parse((await req(mcFullSrv.port, '/api/keyboard/poll?since=-1&waitMs=0')).buf.toString('utf8')).latestSeq;
+      const sendKeyRes = await postJson(mcFullSrv.port, '/api/keyboard/send', { type: 'key', key: 'send' });
+      const sendKeyPoll = JSON.parse((await req(mcFullSrv.port, `/api/keyboard/poll?since=${sendKeyStart}&waitMs=0`)).buf.toString('utf8'));
+      check('POST /api/keyboard/send accepts and delivers key=send',
+        sendKeyRes.status === 200 &&
+        sendKeyPoll.events.length === 1 &&
+        sendKeyPoll.events[0].type === 'key' &&
+        sendKeyPoll.events[0].key === 'send');
+
+      await postJson(mcFullSrv.port, '/api/clipboard', { text: 'for-all', sender: 'PC', target: '' });
+      await postJson(mcFullSrv.port, '/api/clipboard', { text: 'secret-A', sender: 'PC', target: 'PhoneA' });
+      const clipA = JSON.parse((await req(mcFullSrv.port, '/api/clipboard?device=PhoneA')).buf.toString('utf8'));
+      const clipB = JSON.parse((await req(mcFullSrv.port, '/api/clipboard?device=PhoneB')).buf.toString('utf8'));
+      check('Clipboard target filtering shows targeted note only to recipient device plus broadcasts',
+        clipA.items.some((i) => i.text === 'secret-A') &&
+        clipA.items.some((i) => i.text === 'for-all') &&
+        !clipB.items.some((i) => i.text === 'secret-A') &&
+        clipB.items.some((i) => i.text === 'for-all'));
     } finally {
       await mcFullSrv.close();
       await mcRoSrv.close();

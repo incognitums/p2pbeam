@@ -972,17 +972,22 @@ async function createFileShareServer(options = {}) {
   const clipboardItems = [];
   let clipboardSeq = 1;
 
-  function getClipboard() {
+  function getClipboard(rawDevice = '') {
+    const device = String(rawDevice || '').trim();
+    const list = device
+      ? clipboardItems.filter((it) => !it.target || it.target === device || it.sender === device)
+      : clipboardItems.slice();
     return {
-      latest: clipboardItems[0] || null,
-      items: clipboardItems.slice()
+      latest: list[0] || null,
+      items: list
     };
   }
 
-  function setClipboard(rawText, rawSender) {
+  function setClipboard(rawText, rawSender, rawTarget = '') {
     const text = String(rawText || '').slice(0, MAX_CLIPBOARD_TEXT_LEN);
     const sender = String(rawSender || 'peer').trim().slice(0, 64) || 'peer';
-    if (clipboardItems.length > 0 && clipboardItems[0].text === text) {
+    const target = String(rawTarget || '').trim().slice(0, 64);
+    if (clipboardItems.length > 0 && clipboardItems[0].text === text && (clipboardItems[0].target || '') === target) {
       clipboardItems[0].sender = sender;
       clipboardItems[0].updatedAt = Date.now();
       return { item: clipboardItems[0], items: clipboardItems.slice() };
@@ -991,6 +996,7 @@ async function createFileShareServer(options = {}) {
       id: `clip-${Date.now()}-${clipboardSeq++}`,
       text,
       sender,
+      target,
       updatedAt: Date.now()
     };
     clipboardItems.unshift(item);
@@ -1023,6 +1029,135 @@ async function createFileShareServer(options = {}) {
       latest: null,
       items: []
     };
+  }
+
+  function clearClipboard() {
+    const cleared = clipboardItems.length;
+    clipboardItems.length = 0;
+    return {
+      cleared,
+      latest: null,
+      items: []
+    };
+  }
+
+  const MAX_KEYBOARD_EVENTS = 200;
+  const MAX_KEYBOARD_TEXT_LEN = 16384;
+  const ALLOWED_KEYBOARD_KEYS = new Set(['enter', 'send', 'backspace', 'newline', 'clear', 'tab']);
+  const keyboardEvents = [];
+  let keyboardSeq = 0;
+  const keyboardWaiters = new Set();
+  const activeKeyboardDevices = new Map();
+  const KEYBOARD_DEVICE_TTL_MS = 120000;
+
+  function setKeyboardPresence(rawDevice, enabled) {
+    const device = String(rawDevice || '').trim().slice(0, 64);
+    if (!device) {
+      const e = new Error('MISSING_DEVICE');
+      e.statusCode = 400;
+      throw e;
+    }
+    if (enabled) {
+      activeKeyboardDevices.set(device, Date.now());
+    } else {
+      activeKeyboardDevices.delete(device);
+      wakeKeyboardWaiters();
+    }
+    return getKeyboardTargets();
+  }
+
+  function getKeyboardTargets() {
+    const cutoff = Date.now() - KEYBOARD_DEVICE_TTL_MS;
+    const active = [];
+    for (const [name, ts] of activeKeyboardDevices.entries()) {
+      if (ts < cutoff) {
+        activeKeyboardDevices.delete(name);
+      } else {
+        active.push(name);
+      }
+    }
+    active.sort();
+    return { activeDevices: active };
+  }
+
+  function wakeKeyboardWaiters() {
+    for (const wake of Array.from(keyboardWaiters)) {
+      keyboardWaiters.delete(wake);
+      try { wake(); } catch {}
+    }
+  }
+
+  function pushKeyboardEvent(payload) {
+    const type = String((payload && payload.type) || '').trim().toLowerCase();
+    const target = String((payload && payload.target) || '').trim().slice(0, 64);
+    if (type === 'text') {
+      const text = typeof (payload && payload.text) === 'string' ? payload.text : '';
+      if (!text.length) {
+        const e = new Error('EMPTY_TEXT');
+        e.statusCode = 400;
+        throw e;
+      }
+      if (text.length > MAX_KEYBOARD_TEXT_LEN) {
+        const e = new Error('TEXT_TOO_LARGE');
+        e.statusCode = 413;
+        throw e;
+      }
+      keyboardEvents.push({ seq: ++keyboardSeq, type: 'text', text, target, ts: Date.now() });
+      if (payload.pressEnter === true) {
+        keyboardEvents.push({ seq: ++keyboardSeq, type: 'key', key: 'enter', target, ts: Date.now() });
+      }
+    } else if (type === 'key') {
+      const key = String((payload && payload.key) || '').trim().toLowerCase();
+      if (!ALLOWED_KEYBOARD_KEYS.has(key)) {
+        const e = new Error('INVALID_KEY');
+        e.statusCode = 400;
+        throw e;
+      }
+      keyboardEvents.push({ seq: ++keyboardSeq, type: 'key', key, target, ts: Date.now() });
+    } else {
+      const e = new Error('INVALID_KEYBOARD_EVENT');
+      e.statusCode = 400;
+      throw e;
+    }
+    if (keyboardEvents.length > MAX_KEYBOARD_EVENTS) {
+      keyboardEvents.splice(0, keyboardEvents.length - MAX_KEYBOARD_EVENTS);
+    }
+    wakeKeyboardWaiters();
+    return { seq: keyboardSeq };
+  }
+
+  function pollKeyboardEvents(sinceSeq, waitMs = 0, rawDevice = '') {
+    const device = String(rawDevice || '').trim().slice(0, 64);
+    if (device) {
+      activeKeyboardDevices.set(device, Date.now());
+    }
+    const since = Number.isFinite(Number(sinceSeq)) ? Math.floor(Number(sinceSeq)) : -1;
+    if (since < 0) {
+      return Promise.resolve({ latestSeq: keyboardSeq, events: [] });
+    }
+    const match = (ev) => ev.seq > since && (!ev.target || !device || ev.target === device);
+    const pending = keyboardEvents.filter(match);
+    const maxWait = Math.min(Math.max(0, Number(waitMs) || 0), 15000);
+    if (pending.length > 0 || maxWait <= 0) {
+      return Promise.resolve({ latestSeq: keyboardSeq, events: pending });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        keyboardWaiters.delete(finish);
+        if (device) activeKeyboardDevices.set(device, Date.now());
+        resolve({
+          latestSeq: keyboardSeq,
+          events: keyboardEvents.filter(match)
+        });
+      };
+      const timer = setTimeout(finish, maxWait);
+      if (timer.unref) timer.unref();
+      keyboardWaiters.add(finish);
+    });
   }
 
   function readJsonBody(req, maxBytes = 64 * 1024) {
@@ -1745,7 +1880,8 @@ async function createFileShareServer(options = {}) {
       }
 
       if (req.method === 'GET' && p === '/api/clipboard') {
-        sendJson(res, 200, { ok: true, ...getClipboard() });
+        const device = url.searchParams.get('device') || '';
+        sendJson(res, 200, { ok: true, ...getClipboard(device) });
         return;
       }
 
@@ -1761,7 +1897,8 @@ async function createFileShareServer(options = {}) {
           return;
         }
         const sender = typeof body.sender === 'string' ? body.sender : 'peer';
-        const resClip = setClipboard(text, sender);
+        const target = typeof body.target === 'string' ? body.target : '';
+        const resClip = setClipboard(text, sender, target);
         recordTransfer('clipboard', `${resClip.item.sender}: ${resClip.item.text.slice(0, 40)}`, resClip.item.text.length, null);
         sendJson(res, 200, { ok: true, ...resClip });
         return;
@@ -1783,6 +1920,36 @@ async function createFileShareServer(options = {}) {
 
       if (req.method === 'POST' && p === '/api/clipboard/clear') {
         const out = clearClipboard();
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/keyboard/send') {
+        const body = await readJsonBody(req, 64 * 1024);
+        const out = pushKeyboardEvent(body);
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/keyboard/targets') {
+        sendJson(res, 200, { ok: true, ...getKeyboardTargets() });
+        return;
+      }
+
+      if (req.method === 'POST' && p === '/api/keyboard/presence') {
+        const body = await readJsonBody(req, 16 * 1024);
+        const out = setKeyboardPresence(body && body.device, Boolean(body && body.enabled));
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
+
+      if (req.method === 'GET' && p === '/api/keyboard/poll') {
+        const sinceParam = url.searchParams.get('since');
+        const waitParam = url.searchParams.get('waitMs');
+        const device = url.searchParams.get('device') || '';
+        const since = sinceParam !== null ? Number(sinceParam) : -1;
+        const waitMs = waitParam !== null ? Number(waitParam) : 0;
+        const out = await pollKeyboardEvents(since, waitMs, device);
         sendJson(res, 200, { ok: true, ...out });
         return;
       }
@@ -1888,8 +2055,13 @@ async function createFileShareServer(options = {}) {
     setClipboard,
     deleteClipboardItem,
     clearClipboard,
+    pushKeyboardEvent,
+    pollKeyboardEvents,
+    getKeyboardTargets,
+    setKeyboardPresence,
     reconfigure,
     async close() {
+      wakeKeyboardWaiters();
       await new Promise((r) => server.close(r));
     }
   };

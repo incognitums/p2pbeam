@@ -123,6 +123,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
     private lateinit var quickBar: LinearLayout
     private lateinit var quickDestText: TextView
     private lateinit var btnQuickLogs: TextView
+    private lateinit var btnQuickType: TextView
     private lateinit var btnQuickDisconnect: TextView
     private lateinit var tabBar: LinearLayout
     private lateinit var btnTabRemote: TextView
@@ -1450,9 +1451,31 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { marginStart = d(6) }
         }
+        btnQuickType = FileViewUi.pillButton(
+            context = this,
+            text = "⌨️ Type",
+            bgHex = "#1E293B",
+            textSizeSp = 11.5f,
+            padHDp = 9,
+            padVDp = 4,
+            radiusDp = 8,
+        ) {
+            if (!isConnectedSession) {
+                Toast.makeText(this, "Connect to a PC first to use Remote Keyboard", Toast.LENGTH_SHORT).show()
+            } else {
+                showRemoteKeyboardSetupDialog()
+            }
+        }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = d(6) }
+        }
         quickBtnRow.addView(btnQuickLogs)
         quickBtnRow.addView(btnQuickStorage)
         quickBtnRow.addView(btnQuickClipboard)
+        quickBtnRow.addView(btnQuickType)
         quickBtnRow.addView(quickSpacer)
         quickBtnRow.addView(btnQuickDisconnect)
         quickBar.addView(quickInfoRow)
@@ -3725,6 +3748,12 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                 },
             ),
             SheetAction(
+                icon = "⌨️",
+                title = "Remote PC Keyboard",
+                subtitle = "Type from PC directly into any app on this phone (Thai, Enter, Backspace)",
+                onClick = { showRemoteKeyboardSetupDialog() },
+            ),
+            SheetAction(
                 icon = "📸",
                 title = "Photo / Folder Backup",
                 subtitle = if (PhotoBackupManager.isAutoBackupEnabled(applicationContext)) {
@@ -4363,6 +4392,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         tabBar.visibility = View.VISIBLE
         quickBar.visibility = if (showQuickBar) View.VISIBLE else View.GONE
         btnQuickLogs.visibility = View.VISIBLE
+        btnQuickType.visibility = View.VISIBLE
+        updateQuickTypeButtonUi()
         btnQuickDisconnect.visibility = View.VISIBLE
         btnQuickDisconnect.text = "Disconnect"
         btnQuickDisconnect.background = FileViewUi.ripplePill("#991B1B", FileViewUi.dp(this, 8).toFloat())
@@ -4414,6 +4445,7 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         tabBar.visibility = View.GONE
         quickBar.visibility = if (showQuickBar) View.VISIBLE else View.GONE
         btnQuickLogs.visibility = View.GONE
+        btnQuickType.visibility = View.GONE
         btnQuickDisconnect.visibility = View.GONE
         if (::btnSessionShare.isInitialized) btnSessionShare.visibility = View.GONE
         ensureValidLocalLocation()
@@ -8711,6 +8743,165 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         }
     }
 
+    private fun isRemoteKeyboardEnabled(): Boolean =
+        getSharedPreferences(P2pbeamImeService.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(P2pbeamImeService.PREF_REMOTE_KB_ENABLED, false)
+
+    private fun setRemoteKeyboardEnabled(enabled: Boolean) {
+        getSharedPreferences(P2pbeamImeService.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean(P2pbeamImeService.PREF_REMOTE_KB_ENABLED, enabled)
+            .apply()
+        updateQuickTypeButtonUi()
+    }
+
+    private fun updateQuickTypeButtonUi() {
+        if (!::btnQuickType.isInitialized) return
+        val enabled = isRemoteKeyboardEnabled()
+        btnQuickType.background = FileViewUi.ripplePill(
+            if (enabled) "#16A34A" else "#1E293B",
+            FileViewUi.dp(this, 8).toFloat(),
+        )
+        btnQuickType.setTextColor(Color.parseColor(if (enabled) "#FFFFFF" else "#E2E8F0"))
+    }
+
+    private fun pushKeyboardPresenceAsync(enabled: Boolean, onDone: ((Boolean) -> Unit)? = null) {
+        if (!isConnectedSession) {
+            onDone?.invoke(false)
+            return
+        }
+        val dev = android.os.Build.MODEL ?: "Android"
+        thread {
+            val ok = try {
+                val (code, json) = fileSharePostJson(
+                    "/api/keyboard/presence",
+                    JSONObject().put("device", dev).put("enabled", enabled),
+                )
+                code in 200..299 && json.optBoolean("ok", true)
+            } catch (_: Exception) {
+                false
+            }
+            if (onDone != null) {
+                runOnUiThread { onDone(ok) }
+            }
+        }
+    }
+
+    private fun showRemoteKeyboardSetupDialog() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+        val imeId = "$packageName/${P2pbeamImeService::class.java.name}"
+        val shortImeId = "$packageName/.P2pbeamImeService"
+        val isEnabledInSettings = runCatching {
+            imm?.enabledInputMethodList?.any {
+                it.packageName == packageName &&
+                    (it.serviceName == P2pbeamImeService::class.java.name || it.id == imeId || it.id == shortImeId)
+            } == true
+        }.getOrDefault(false)
+        val defaultIme = runCatching {
+            android.provider.Settings.Secure.getString(
+                contentResolver,
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD,
+            ).orEmpty()
+        }.getOrDefault("")
+        val isActiveKeyboard = defaultIme == imeId || defaultIme == shortImeId ||
+            defaultIme.startsWith("$packageName/")
+
+        val d = { v: Int -> FileViewUi.dp(this, v) }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(20), d(10), d(20), d(8))
+        }
+        val intro = TextView(this).apply {
+            text = "Type Thai or English on your PC (p2pbeam Console -> Keyboard tab) and send it directly into any app on this phone."
+            textSize = 13f
+            setTextColor(Color.parseColor("#CBD5E1"))
+        }
+        container.addView(intro)
+
+        val toggleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(d(12), d(10), d(12), d(10))
+            background = FileViewUi.ripplePill("#1E293B", d(10).toFloat())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = d(12) }
+        }
+        val toggleLabel = TextView(this).apply {
+            text = "Allow PC Remote Typing (ON / OFF)"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F8FAFC"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val toggleStatus = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = d(6) }
+        }
+        val sw = androidx.appcompat.widget.SwitchCompat(this).apply {
+            isChecked = isRemoteKeyboardEnabled()
+        }
+        fun refreshToggleStatus(enabled: Boolean, note: String = "") {
+            val base = if (enabled) {
+                "● Status: ON (Waiting for PC)"
+            } else {
+                "○ Status: OFF (Paused)"
+            }
+            toggleStatus.text = if (note.isNotEmpty()) "$base · $note" else base
+            toggleStatus.setTextColor(Color.parseColor(if (enabled) "#4ADE80" else "#FBBF24"))
+        }
+        refreshToggleStatus(sw.isChecked)
+        sw.setOnCheckedChangeListener { _, checked ->
+            setRemoteKeyboardEnabled(checked)
+            if (isConnectedSession) {
+                refreshToggleStatus(checked, "Syncing...")
+                pushKeyboardPresenceAsync(checked) { ok ->
+                    if (!isFinishing && !isDestroyed) {
+                        refreshToggleStatus(
+                            checked,
+                            if (ok) "PC notified" else "Will sync when keyboard opens",
+                        )
+                    }
+                }
+            } else {
+                refreshToggleStatus(checked, "Connect PC to send")
+            }
+        }
+        toggleRow.addView(toggleLabel)
+        toggleRow.addView(sw)
+        container.addView(toggleRow)
+        container.addView(toggleStatus)
+
+        val checklist = TextView(this).apply {
+            val c1 = if (isEnabledInSettings) "✓ Enabled in System Settings" else "○ Not enabled in System Settings yet"
+            val c2 = if (isActiveKeyboard) "✓ Currently Active Keyboard" else "○ Not active keyboard yet (tap 2. Switch Keyboard)"
+            text = "Live Checklist:\n$c1\n$c2\nDevice Name: ${android.os.Build.MODEL ?: "Android"}"
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(0, d(12), 0, d(4))
+        }
+        container.addView(checklist)
+
+        AlertDialog.Builder(this)
+            .setTitle("⌨️ Remote PC Keyboard")
+            .setView(container)
+            .setPositiveButton("1. Enable Keyboard") { _, _ ->
+                suppressNextAppLock = true
+                runCatching { startActivity(Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+                    .onFailure { Toast.makeText(this, "Open Settings > Language & input > Manage keyboards", Toast.LENGTH_LONG).show() }
+            }
+            .setNeutralButton("2. Switch Keyboard") { _, _ ->
+                imm?.showInputMethodPicker()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun showBackupRestoreDialog() {
         val stamp = java.text.SimpleDateFormat("yyyyMMdd", Locale.US).format(java.util.Date())
         AlertDialog.Builder(this)
@@ -8850,7 +9041,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
         fun loadHistory() {
             thread {
                 val res = runCatching {
-                    val conn = (URL("$fileShareUrl/api/clipboard").openConnection() as HttpURLConnection).apply {
+                    val devParam = java.net.URLEncoder.encode(Build.MODEL ?: "Android", "UTF-8")
+                    val conn = (URL("$fileShareUrl/api/clipboard?device=$devParam").openConnection() as HttpURLConnection).apply {
                         connectTimeout = 5000
                         readTimeout = 8000
                         setRequestProperty("Connection", "close")

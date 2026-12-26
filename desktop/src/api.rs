@@ -259,8 +259,17 @@ pub struct ClipboardItem {
     #[serde(default)]
     pub sender: String,
     #[serde(default)]
+    pub target: String,
+    #[serde(default)]
     #[allow(dead_code)]
     pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardTargetsResponse {
+    #[serde(default)]
+    pub active_devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -841,10 +850,11 @@ impl ApiClient {
         self.get_json("/api/clipboard")
     }
 
-    pub fn post_clipboard(&self, text: &str, sender: &str) -> Result<ClipboardResponse, String> {
+    pub fn post_clipboard(&self, text: &str, sender: &str, target: &str) -> Result<ClipboardResponse, String> {
         let body = serde_json::json!({
             "text": text,
             "sender": sender,
+            "target": target,
         });
         self.post_json("/api/clipboard", &body)
     }
@@ -856,6 +866,29 @@ impl ApiClient {
 
     pub fn clear_clipboard(&self) -> Result<ClipboardResponse, String> {
         self.post_json("/api/clipboard/clear", &EmptyBody {})
+    }
+
+    pub fn get_keyboard_targets(&self) -> Result<KeyboardTargetsResponse, String> {
+        self.get_json("/api/keyboard/targets")
+    }
+
+    pub fn send_keyboard_text(&self, text: &str, press_enter: bool, target: &str) -> Result<ActionResponse, String> {
+        let body = serde_json::json!({
+            "type": "text",
+            "text": text,
+            "pressEnter": press_enter,
+            "target": target,
+        });
+        self.post_json("/api/keyboard/send", &body)
+    }
+
+    pub fn send_keyboard_key(&self, key: &str, target: &str) -> Result<ActionResponse, String> {
+        let body = serde_json::json!({
+            "type": "key",
+            "key": key,
+            "target": target,
+        });
+        self.post_json("/api/keyboard/send", &body)
     }
 
     pub fn peer_client_airdrive_mount(&self, local_port: Option<u16>) -> Result<ActionResponse, String> {
