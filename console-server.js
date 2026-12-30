@@ -948,6 +948,16 @@ async function createServerConsole(options = {}) {
       dailyQuotaBytes: (fsCfg.dailyQuotaMb !== undefined ? Number(fsCfg.dailyQuotaMb) : 20480) * 1024 * 1024,
       allowLoopbackLanDirect,
       getLanDirect: () => (fileShareLanDirect ? fileShareLanDirect.getAnnouncement({ includeLoopback: allowLoopbackLanDirect }) : null),
+      resolveDeviceLabel: (deviceKey, fallbackName) => {
+        const k = String(deviceKey || '').trim().toLowerCase();
+        if (k) {
+          const entry = readTrustedDevices(state.trustedPath).find(
+            (d) => !d.error && String(d.key || '').trim().toLowerCase() === k && String(d.label || '').trim()
+          );
+          if (entry) return String(entry.label).trim();
+        }
+        return String(fallbackName || '').trim();
+      },
       onTransfer: (ev) => gateProc.pushLog('fileshare', `${ev.action} ${ev.path} (${ev.size} B)`),
       onPeerShare: async (ev) => {
         const key = String(ev.publicKeyHex || '').trim().toLowerCase();

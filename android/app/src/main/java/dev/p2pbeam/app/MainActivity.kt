@@ -4169,7 +4169,13 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
                         runOnUiThread {
                             if (code == 200 && json.optBoolean("ok")) {
                                 val nextPk = json.optString("publicKeyHex", "")
-                                if (nextPk.isNotBlank()) devicePublicKeyHex = nextPk
+                                if (nextPk.isNotBlank()) {
+                                    devicePublicKeyHex = nextPk
+                                    getSharedPreferences(P2pbeamImeService.PREFS_NAME, MODE_PRIVATE)
+                                        .edit()
+                                        .putString(P2pbeamImeService.PREF_DEVICE_KEY_HEX, nextPk)
+                                        .apply()
+                                }
                                 isConnectedSession = false
                                 isSharingActive = false
                                 activeSharePairCode = ""
@@ -4236,6 +4242,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             val pk = json.optString("publicKeyHex", "")
             if (pk.isNotBlank()) {
                 devicePublicKeyHex = pk
+                getSharedPreferences(P2pbeamImeService.PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(P2pbeamImeService.PREF_DEVICE_KEY_HEX, pk)
+                    .apply()
             }
             val tArr = json.optJSONArray("tunnels")
             val isLan = tArr != null && tArr.length() > 0 &&
@@ -8775,7 +8785,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             val ok = try {
                 val (code, json) = fileSharePostJson(
                     "/api/keyboard/presence",
-                    JSONObject().put("device", dev).put("enabled", enabled),
+                    JSONObject()
+                        .put("device", dev)
+                        .put("deviceKey", devicePublicKeyHex)
+                        .put("enabled", enabled),
                 )
                 code in 200..299 && json.optBoolean("ok", true)
             } catch (_: Exception) {
@@ -9042,7 +9055,8 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             thread {
                 val res = runCatching {
                     val devParam = java.net.URLEncoder.encode(Build.MODEL ?: "Android", "UTF-8")
-                    val conn = (URL("$fileShareUrl/api/clipboard?device=$devParam").openConnection() as HttpURLConnection).apply {
+                    val devKeyParam = java.net.URLEncoder.encode(devicePublicKeyHex, "UTF-8")
+                    val conn = (URL("$fileShareUrl/api/clipboard?device=$devParam&deviceKey=$devKeyParam").openConnection() as HttpURLConnection).apply {
                         connectTimeout = 5000
                         readTimeout = 8000
                         setRequestProperty("Connection", "close")
@@ -9202,7 +9216,10 @@ class MainActivity : AppCompatActivity(), TransferManager.Listener {
             btnSend.isEnabled = false
             thread {
                 val res = runCatching {
-                    val payload = JSONObject().put("text", text).put("sender", Build.MODEL ?: "Android")
+                    val payload = JSONObject()
+                        .put("text", text)
+                        .put("sender", Build.MODEL ?: "Android")
+                        .put("deviceKey", devicePublicKeyHex)
                     fileSharePostJson("/api/clipboard", payload)
                 }
                 runOnUiThread {

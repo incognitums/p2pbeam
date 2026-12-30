@@ -908,6 +908,63 @@ async function main() {
         clipA.items.some((i) => i.text === 'for-all') &&
         !clipB.items.some((i) => i.text === 'secret-A') &&
         clipB.items.some((i) => i.text === 'for-all'));
+
+      // Device alias resolution tests (deviceKey -> trusted device label)
+      const redmiKey = '292707c06c0000000000000000000000000000000000000000000000009f87eb';
+      const aliasSrv = await createFileShareServer({
+        port: 0,
+        shareDir: mcDir,
+        inboxDir: mcDir,
+        accessMode: 'full',
+        resolveDeviceLabel: (k, fallback) => (k === redmiKey ? 'redmi14c' : fallback)
+      });
+      try {
+        const fromPhone = JSON.parse(
+          (await postJson(aliasSrv.port, '/api/clipboard', {
+            text: 'from-phone',
+            sender: '2409BRN2CA',
+            deviceKey: redmiKey
+          })).buf.toString('utf8')
+        );
+        await postJson(aliasSrv.port, '/api/clipboard', {
+          text: 'for-redmi',
+          sender: 'PC',
+          target: 'redmi14c'
+        });
+        const clipRedmi = JSON.parse(
+          (await req(aliasSrv.port, `/api/clipboard?device=2409BRN2CA&deviceKey=${redmiKey}`)).buf.toString('utf8')
+        );
+        const clipOther = JSON.parse(
+          (await req(aliasSrv.port, '/api/clipboard?device=Realme5')).buf.toString('utf8')
+        );
+        await postJson(aliasSrv.port, '/api/keyboard/presence', {
+          device: '2409BRN2CA',
+          deviceKey: redmiKey,
+          enabled: true
+        });
+        const kbAliasTargets = JSON.parse(
+          (await req(aliasSrv.port, '/api/keyboard/targets')).buf.toString('utf8')
+        );
+        const kbAliasInit = JSON.parse(
+          (await req(aliasSrv.port, `/api/keyboard/poll?since=-1&waitMs=0&device=2409BRN2CA&deviceKey=${redmiKey}`)).buf.toString('utf8')
+        );
+        await postJson(aliasSrv.port, '/api/keyboard/send', {
+          type: 'text',
+          text: 'hello-redmi',
+          target: 'redmi14c'
+        });
+        const kbAliasPoll = JSON.parse(
+          (await req(aliasSrv.port, `/api/keyboard/poll?since=${kbAliasInit.latestSeq}&waitMs=0&device=2409BRN2CA&deviceKey=${redmiKey}`)).buf.toString('utf8')
+        );
+        check('Device alias resolution maps deviceKey to trusted label for clipboard and keyboard',
+          fromPhone.item && fromPhone.item.sender === 'redmi14c' &&
+          clipRedmi.items.some((i) => i.text === 'for-redmi') &&
+          !clipOther.items.some((i) => i.text === 'for-redmi') &&
+          kbAliasTargets.activeDevices.includes('redmi14c') &&
+          kbAliasPoll.events.length === 1 && kbAliasPoll.events[0].text === 'hello-redmi');
+      } finally {
+        await aliasSrv.close();
+      }
     } finally {
       await mcFullSrv.close();
       await mcRoSrv.close();

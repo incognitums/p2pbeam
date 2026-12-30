@@ -26,6 +26,7 @@ class P2pbeamImeService : InputMethodService() {
     companion object {
         const val PREFS_NAME = "p2pbeam"
         const val PREF_REMOTE_KB_ENABLED = "remote_keyboard_enabled"
+        const val PREF_DEVICE_KEY_HEX = "device_public_key_hex"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -48,6 +49,11 @@ class P2pbeamImeService : InputMethodService() {
     private fun isRemoteKeyboardEnabled(): Boolean =
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(PREF_REMOTE_KB_ENABLED, false)
+
+    private fun getDeviceKeyHex(): String =
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_DEVICE_KEY_HEX, "")
+            .orEmpty()
 
     private fun setRemoteKeyboardEnabled(enabled: Boolean) {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -185,6 +191,7 @@ class P2pbeamImeService : InputMethodService() {
                 }
                 val payload = JSONObject()
                     .put("device", Build.MODEL ?: "Android")
+                    .put("deviceKey", getDeviceKeyHex())
                     .put("enabled", enabled)
                     .toString()
                 conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
@@ -213,8 +220,9 @@ class P2pbeamImeService : InputMethodService() {
                 }
                 try {
                     val devName = java.net.URLEncoder.encode(Build.MODEL ?: "Android", "UTF-8")
+                    val devKey = java.net.URLEncoder.encode(getDeviceKeyHex(), "UTF-8")
                     val waitMs = if (lastSeq < 0) 0 else 12000
-                    val url = URL("$fileShareBase/api/keyboard/poll?since=$lastSeq&waitMs=$waitMs&device=$devName")
+                    val url = URL("$fileShareBase/api/keyboard/poll?since=$lastSeq&waitMs=$waitMs&device=$devName&deviceKey=$devKey")
                     val conn = (url.openConnection() as HttpURLConnection).apply {
                         connectTimeout = 4000
                         readTimeout = if (waitMs > 0) 16000 else 5000

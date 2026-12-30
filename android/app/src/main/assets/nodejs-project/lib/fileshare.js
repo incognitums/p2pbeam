@@ -870,6 +870,21 @@ async function createFileShareServer(options = {}) {
   let inboxReal = fs.existsSync(inboxDir) ? fs.realpathSync(inboxDir) : inboxDir;
   let shareGeneration = 1;
   let shareLabel = path.basename(shareReal) || shareReal;
+  const resolveDeviceLabelFn = typeof options.resolveDeviceLabel === 'function'
+    ? options.resolveDeviceLabel
+    : ((_, fallback) => String(fallback || '').trim());
+
+  function resolveDeviceNames(rawDevice = '', rawDeviceKey = '') {
+    const raw = String(rawDevice || '').trim().slice(0, 64);
+    const key = String(rawDeviceKey || '').trim().toLowerCase();
+    const resolved = String(resolveDeviceLabelFn(key, raw) || raw || '').trim().slice(0, 64);
+    const shortKey = key.slice(0, 10);
+    const canonical = resolved || raw || shortKey;
+    const aliases = new Set(
+      [canonical, raw, shortKey, key].filter(Boolean).map((s) => s.toLowerCase())
+    );
+    return { raw, key, resolved, shortKey, canonical, aliases };
+  }
 
   function reconfigure(next = {}) {
     const nextMode = next.accessMode;
@@ -972,10 +987,14 @@ async function createFileShareServer(options = {}) {
   const clipboardItems = [];
   let clipboardSeq = 1;
 
-  function getClipboard(rawDevice = '') {
-    const device = String(rawDevice || '').trim();
-    const list = device
-      ? clipboardItems.filter((it) => !it.target || it.target === device || it.sender === device)
+  function getClipboard(rawDevice = '', rawDeviceKey = '') {
+    const { aliases } = resolveDeviceNames(rawDevice, rawDeviceKey);
+    const list = aliases.size > 0
+      ? clipboardItems.filter((it) => {
+          const t = String(it.target || '').toLowerCase();
+          const s = String(it.sender || '').toLowerCase();
+          return !t || aliases.has(t) || aliases.has(s);
+        })
       : clipboardItems.slice();
     return {
       latest: list[0] || null,
@@ -983,9 +1002,9 @@ async function createFileShareServer(options = {}) {
     };
   }
 
-  function setClipboard(rawText, rawSender, rawTarget = '') {
+  function setClipboard(rawText, rawSender, rawTarget = '', rawDeviceKey = '') {
     const text = String(rawText || '').slice(0, MAX_CLIPBOARD_TEXT_LEN);
-    const sender = String(rawSender || 'peer').trim().slice(0, 64) || 'peer';
+    const sender = resolveDeviceNames(rawSender, rawDeviceKey).canonical || 'peer';
     const target = String(rawTarget || '').trim().slice(0, 64);
     if (clipboardItems.length > 0 && clipboardItems[0].text === text && (clipboardItems[0].target || '') === target) {
       clipboardItems[0].sender = sender;
@@ -1050,17 +1069,18 @@ async function createFileShareServer(options = {}) {
   const activeKeyboardDevices = new Map();
   const KEYBOARD_DEVICE_TTL_MS = 120000;
 
-  function setKeyboardPresence(rawDevice, enabled) {
-    const device = String(rawDevice || '').trim().slice(0, 64);
-    if (!device) {
+  function setKeyboardPresence(rawDevice, enabled, rawDeviceKey = '') {
+    const { canonical, raw } = resolveDeviceNames(rawDevice, rawDeviceKey);
+    if (!canonical) {
       const e = new Error('MISSING_DEVICE');
       e.statusCode = 400;
       throw e;
     }
     if (enabled) {
-      activeKeyboardDevices.set(device, Date.now());
+      activeKeyboardDevices.set(canonical, Date.now());
     } else {
-      activeKeyboardDevices.delete(device);
+      activeKeyboardDevices.delete(canonical);
+      if (raw && raw !== canonical) activeKeyboardDevices.delete(raw);
       wakeKeyboardWaiters();
     }
     return getKeyboardTargets();
@@ -1126,16 +1146,20 @@ async function createFileShareServer(options = {}) {
     return { seq: keyboardSeq };
   }
 
-  function pollKeyboardEvents(sinceSeq, waitMs = 0, rawDevice = '') {
-    const device = String(rawDevice || '').trim().slice(0, 64);
-    if (device) {
-      activeKeyboardDevices.set(device, Date.now());
+  function pollKeyboardEvents(sinceSeq, waitMs = 0, rawDevice = '', rawDeviceKey = '') {
+    const { canonical, aliases } = resolveDeviceNames(rawDevice, rawDeviceKey);
+    if (canonical) {
+      activeKeyboardDevices.set(canonical, Date.now());
     }
     const since = Number.isFinite(Number(sinceSeq)) ? Math.floor(Number(sinceSeq)) : -1;
     if (since < 0) {
       return Promise.resolve({ latestSeq: keyboardSeq, events: [] });
     }
-    const match = (ev) => ev.seq > since && (!ev.target || !device || ev.target === device);
+    const match = (ev) => {
+      if (ev.seq <= since) return false;
+      const t = String(ev.target || '').toLowerCase();
+      return !t || aliases.size === 0 || aliases.has(t);
+    };
     const pending = keyboardEvents.filter(match);
     const maxWait = Math.min(Math.max(0, Number(waitMs) || 0), 15000);
     if (pending.length > 0 || maxWait <= 0) {
@@ -1148,7 +1172,7 @@ async function createFileShareServer(options = {}) {
         settled = true;
         clearTimeout(timer);
         keyboardWaiters.delete(finish);
-        if (device) activeKeyboardDevices.set(device, Date.now());
+        if (canonical) activeKeyboardDevices.set(canonical, Date.now());
         resolve({
           latestSeq: keyboardSeq,
           events: keyboardEvents.filter(match)
@@ -1881,7 +1905,8 @@ async function createFileShareServer(options = {}) {
 
       if (req.method === 'GET' && p === '/api/clipboard') {
         const device = url.searchParams.get('device') || '';
-        sendJson(res, 200, { ok: true, ...getClipboard(device) });
+        const deviceKey = url.searchParams.get('deviceKey') || '';
+        sendJson(res, 200, { ok: true, ...getClipboard(device, deviceKey) });
         return;
       }
 
@@ -1898,7 +1923,8 @@ async function createFileShareServer(options = {}) {
         }
         const sender = typeof body.sender === 'string' ? body.sender : 'peer';
         const target = typeof body.target === 'string' ? body.target : '';
-        const resClip = setClipboard(text, sender, target);
+        const deviceKey = typeof body.deviceKey === 'string' ? body.deviceKey : '';
+        const resClip = setClipboard(text, sender, target, deviceKey);
         recordTransfer('clipboard', `${resClip.item.sender}: ${resClip.item.text.slice(0, 40)}`, resClip.item.text.length, null);
         sendJson(res, 200, { ok: true, ...resClip });
         return;
@@ -1938,7 +1964,11 @@ async function createFileShareServer(options = {}) {
 
       if (req.method === 'POST' && p === '/api/keyboard/presence') {
         const body = await readJsonBody(req, 16 * 1024);
-        const out = setKeyboardPresence(body && body.device, Boolean(body && body.enabled));
+        const out = setKeyboardPresence(
+          body && body.device,
+          Boolean(body && body.enabled),
+          body && body.deviceKey
+        );
         sendJson(res, 200, { ok: true, ...out });
         return;
       }
@@ -1947,9 +1977,10 @@ async function createFileShareServer(options = {}) {
         const sinceParam = url.searchParams.get('since');
         const waitParam = url.searchParams.get('waitMs');
         const device = url.searchParams.get('device') || '';
+        const deviceKey = url.searchParams.get('deviceKey') || '';
         const since = sinceParam !== null ? Number(sinceParam) : -1;
         const waitMs = waitParam !== null ? Number(waitParam) : 0;
-        const out = await pollKeyboardEvents(since, waitMs, device);
+        const out = await pollKeyboardEvents(since, waitMs, device, deviceKey);
         sendJson(res, 200, { ok: true, ...out });
         return;
       }
